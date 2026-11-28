@@ -135,6 +135,7 @@ you're idle it also learns each area's features by itself, one question at a tim
 
 ## Bosses (`sbo boss`)
 
+- `sbo boss tiers` shows the seven tiers from `help boss`. Search results and next-boss suggestions include the matching tier description.
 - `sbo boss find Hellbent` searches boss names and clues. Add a tier first to narrow the search, as in `sbo boss find 5 Hellbent`.
 - `sbo boss next 1 [text]` asks the game which tier 1 bosses you can still get credit for and shows the first match with its clue.
 - `sbo boss sync` saves your credited kills and first-kill dates for this character. Type `score` first if Oven hasn't seen your character name this session. `sbo boss status` shows the saved count, and search results show any saved kill dates.

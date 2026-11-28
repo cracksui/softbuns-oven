@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.96"
+M.version = "1.99.97"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -22716,8 +22716,25 @@ local function bossMatches(name, clue, query)
   return name:lower():find(query, 1, true) or clue:lower():find(query, 1, true)
 end
 
+local bossTiers = {
+  "Low level, almost no CPK risk",
+  "Lower level, CPK risk",
+  "High fourth class, little CPK risk, manageable",
+  "High fourth class, CPK risk, manageable",
+  "Standard archon boss, can be difficult, usually in CPK",
+  "Hard to reach, skilled group",
+  "Metaboss, rarely encountered",
+}
+
+function M.bossTiers()
+  local lines = {}
+  for tier, desc in ipairs(bossTiers) do lines[tier] = ("Tier %d - %s"):format(tier, desc) end
+  say(table.concat(lines, "\n"))
+end
+
 local function bossShow(name, tier, clue, date)
-  say(("[%s] %s%s - %s"):format(tier, name, date and (" (killed " .. date .. ")") or "", clue))
+  say(("[Tier %s: %s] %s%s - %s"):format(tier, bossTiers[tonumber(tier)], name,
+    date and (" (killed " .. date .. ")") or "", clue))
 end
 
 function M.bossFind(args)
@@ -22851,6 +22868,7 @@ M.CMDS = {
     end },
     { name = "sync", desc = "save your credited kills and their first-kill dates", run = function() return M.bossRequest() end },
     { name = "status", desc = "show your saved kill count", run = M.bossStatus },
+    { name = "tiers", desc = "show all seven boss tiers from help boss", run = M.bossTiers },
     { name = "where", desc = "ask the game about bosses in this area", run = function() return M.bossSend("boss where") end },
   } },
   { name = "wait", args = "<mob> <command>", desc = "wait for a mob in this room, then run a command once", run = M.startMobWait },

@@ -7052,6 +7052,11 @@ def boss_tracker():
     ''')
     o.lua('sbo.command("boss find 5 vanishing entirely")')
     assert "Sicsem the Bronze" in o.ev("messages[#messages]")
+    assert "Tier 5: Standard archon boss" in o.ev("messages[#messages]")
+    o.lua('sbo.command("boss tiers")')
+    assert "Tier 1 - Low level, almost no CPK risk" in o.ev("messages[#messages]")
+    assert "Tier 7 - Metaboss, rarely encountered" in o.ev("messages[#messages]")
+    assert not o.ev("sent[1]")
     o.lua('local n = #messages; sbo.command("boss find 3 archmage of fire"); assert(#messages == n + 1)')
 
     o.lua('sbo.command("boss sync")')
@@ -7088,6 +7093,7 @@ def boss_tracker():
            "  the bilious toad of ruin - 1 - The toad is easy to squish.",
            "A total of 2 bosses.")
     assert "the bilious toad of ruin" in o.ev("messages[#messages]")
+    assert "Tier 1: Low level, almost no CPK risk" in o.ev("messages[#messages]")
     assert o.ev("saves") == 1
     o.lua('sbo.command("boss where")')
     assert o.ev("sent[#sent]") == "boss where"
