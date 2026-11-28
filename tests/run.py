@@ -7036,6 +7036,64 @@ def upgrade_in_session():
     return f"from v{re.search(r'M.version = \"([^\"]+)\"', prev).group(1)}"
 
 
+@test
+def boss_tracker():
+    o = Oven()
+    o.lua('''
+      sbo.lastStatusPrompt = "<1496hp 1412sp 1570st>"
+      gmcp.char = {status = {state = "playing"}}
+      messages, sent, saves = {}, {}, 0
+      sbo.log = function(text) messages[#messages+1] = text end
+      sbo.saveSettings = function() saves = saves + 1 end
+      send = function(cmd)
+        sent[#sent+1] = cmd
+        sbo.onSend(nil, cmd)
+      end
+    ''')
+    o.lua('sbo.command("boss find 5 vanishing entirely")')
+    assert "Sicsem the Bronze" in o.ev("messages[#messages]")
+    o.lua('local n = #messages; sbo.command("boss find 3 archmage of fire"); assert(#messages == n + 1)')
+
+    o.lua('sbo.command("boss sync")')
+    assert "type score" in o.ev("messages[#messages]")
+    o.feed("Player Information for: Adventurer the Brave")
+    o.lua('sbo.command("boss sync")')
+    assert o.ev("sent[#sent]") == "boss killed"
+    o.feed("Bosses you have killed:",
+           "  Glamdrung, father of all trolls - 3 - Thu Nov 12 16:11:03 2026",
+           "[C]ontinue [R]edraw [B]ack [E]xit: ")
+    o.lua('send("c")')
+    o.feed("  a red dragon - 1 - Mon Nov  9 02:57:33 2026",
+           "A total of 2 bosses.")
+    assert o.ev("saves") == 1
+    assert "2 credited boss kills" in o.ev("messages[#messages]")
+    o.lua('sbo.command("boss find 1 a red dragon")')
+    assert "killed Mon Nov  9 02:57:33 2026" in o.ev("messages[#messages]")
+
+    o.lua('sbo.command("boss sync")')
+    o.feed("Bosses you have killed:", "A total of 1 boss.")
+    assert o.ev("saves") == 1
+    assert "count did not match" in o.ev("messages[#messages]")
+    o.lua('sbo.command("boss sync"); send("look")')
+    assert not o.ev("sbo.bossReply")
+    assert o.ev("saves") == 1
+    o.feed("Player Information for: Another the Brave")
+    o.lua('sbo.command("boss status")')
+    assert "no saved kills for this character" in o.ev("messages[#messages]")
+
+    o.lua('sbo.command("boss next 1 squish")')
+    assert o.ev("sent[#sent]") == "boss todo 1"
+    o.feed("Bosses you have not yet killed:",
+           "  the gorgon animator - 1 - Adventurers have seen the garden.",
+           "  the bilious toad of ruin - 1 - The toad is easy to squish.",
+           "A total of 2 bosses.")
+    assert "the bilious toad of ruin" in o.ev("messages[#messages]")
+    assert o.ev("saves") == 1
+    o.lua('sbo.command("boss where")')
+    assert o.ev("sent[#sent]") == "boss where"
+    assert not o.ev("sbo.bossReply")
+
+
 def previous_release():
     """The last committed Oven.lua that differs from the working copy."""
     for ref in ("HEAD", "HEAD~1"):

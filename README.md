@@ -133,6 +133,15 @@ hasn't found yet, it asks the game (walking to the right area first, if another 
 you're idle it also learns each area's features by itself, one question at a time
 (`sbo config map.wherelearn off` to stop).
 
+## Bosses (`sbo boss`)
+
+- `sbo boss find Hellbent` searches boss names and clues. Add a tier first to narrow the search, as in `sbo boss find 5 Hellbent`.
+- `sbo boss next 1 [text]` asks the game which tier 1 bosses you can still get credit for and shows the first match with its clue.
+- `sbo boss sync` saves your credited kills and first-kill dates for this character. Type `score` first if Oven hasn't seen your character name this session. `sbo boss status` shows the saved count, and search results show any saved kill dates.
+- `sbo boss where` asks the game about the current area and displays its reply as usual.
+
+If the game pages a kill or todo list, press `c` to continue to the total.
+
 ## Getting around (`sbo go`)
 
 One planner works out every trip (`sbo go`, the go ▸ links, `sbo quest go`, a double-click on the map): the
