@@ -1977,6 +1977,31 @@ def quest_shop_in_town_first():
 
 
 @test
+def quest_panel_resizes_with_dividers():
+    o = Oven()
+    o.lua("""sbo.cfg.questPins = { ["11"] = true, ["12"] = true }
+      sbo.quests["11"] = { name = "First quest" }
+      sbo.quests["12"] = { name = "Second quest" }
+      sbo.drawQuestTracker()
+      assert(sbo.questCards[1].css:find("1px solid rgba", 1, true))
+      assert(sbo.questCards[2].css:find("border-bottom: 0px", 1, true))
+      local grip = WIDGETS.ovenQuestResize
+      local w, h = sbo.questHud:get_width(), sbo.questHud:get_height()
+      MOUSE = { 100, 100 }
+      grip.click({button = "LeftButton"})
+      MOUSE = { 180, 230 }
+      grip.onMove()
+      grip.onRelease()
+      assert(sbo.questHud:get_width() == w + 80 and sbo.questHud:get_height() == h + 130)
+      sbo.drawQuestTracker()
+      assert(sbo.cfg.questHudDimensions[1] == w + 80 and sbo.questHud:get_height() == h + 130)
+      sbo.cfg.questPins = {}
+      sbo.drawQuestTracker()
+      assert(not grip.shown)
+    """)
+
+
+@test
 def quest_panel_scrolls():
     o = Oven()
     o.lua("""getMainWindowSize = function() return 1600, 400 end

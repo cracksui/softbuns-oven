@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.94"
+M.version = "1.99.95"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -3344,7 +3344,8 @@ function M.phaseLabel(ph)
     .. (ph.tags and (" · " .. table.concat(ph.tags, " · ")) or "")
 end
 
-local function questCardHtml(id, Q)
+local function questCardHtml(id, Q, wrap)
+  wrap = wrap or HUD_WRAP
   local html, widest = {}, 0
   local acts = {}   -- line → the step a click there goes to
   local function add(h, w) html[#html + 1] = h; widest = math.max(widest, w) end
@@ -3376,9 +3377,9 @@ local function questCardHtml(id, Q)
   local headW = 2 + math.max(ulen(idTxt) + 1, 6)
   if Q.total then head = head .. bar .. "&nbsp;&nbsp;"; headW = headW + 8 + math.max(6, ulen(string.format(" %d/%d", finished and Q.total or (Q.done or 0), Q.total))) + 2 end
   if finished then head = head .. span(C.plus, "✓ "); headW = headW + 2 end
-  local nameLines = hudWrap(name, HUD_WRAP - headW, 0)
+  local nameLines = hudWrap(name, wrap - headW, 0)
   local lastW = headW + ulen(nameLines[#nameLines] or "")
-  local together = timeHtml and lastW + 3 + timeW <= HUD_WRAP
+  local together = timeHtml and lastW + 3 + timeW <= wrap
   for i, nl in ipairs(nameLines) do
     local h = (i == 1) and head or string.rep("&nbsp;", headW)
     h = h .. span(finished and C.dim or C.item, nl)
@@ -3408,7 +3409,7 @@ local function questCardHtml(id, Q)
       if ph.done then
         -- done: stays in its place, greyed out - still a link (back to where it was)
         local label = M.phaseLabel(ph)
-        for _, l in ipairs(hudWrap(label, HUD_WRAP, ulen(tostring(ph.n)) + 2)) do
+        for _, l in ipairs(hudWrap(label, wrap, ulen(tostring(ph.n)) + 2)) do
           add("   " .. span(C.dim, l), ulen(l) + 3)
           acts[#html] = { id = id, n = ph.n }
         end
@@ -3421,7 +3422,7 @@ local function questCardHtml(id, Q)
         end
       else
         local label = M.phaseLabel(ph)
-        for i, l in ipairs(hudWrap(label, HUD_WRAP, ulen(tostring(ph.n)) + 2)) do
+        for i, l in ipairs(hudWrap(label, wrap, ulen(tostring(ph.n)) + 2)) do
           local mark = (i == 1) and (first and span(M.REC or C.title, " ▶ ") or "   ") or "   "
           add(mark .. span(first and C.item or C.text, l), ulen(l) + 3)
           acts[#html] = { id = id, n = ph.n }
@@ -3500,7 +3501,7 @@ local function questCardHtml(id, Q)
         if k > 1 then segs[#segs + 1] = { C.dim, " · " } end
         segs[#segs + 1] = w
       end
-      for _, ln in ipairs(segWrap(segs, HUD_WRAP, 6)) do
+      for _, ln in ipairs(segWrap(segs, wrap, 6)) do
         local h = {}
         for _, sg in ipairs(ln[1]) do h[#h + 1] = span(sg[1] or C.dim, sg[2]) end
         add("   " .. table.concat(h), ln[2] + 3)
@@ -3531,7 +3532,7 @@ local function questCardHtml(id, Q)
     local para = {}
     local function flush()
       if #para > 0 then
-        for _, ln in ipairs(segWrap(para, HUD_WRAP, 0)) do put(span(C.dim, " ") .. html(ln[1]), ln[2] + 1) end
+        for _, ln in ipairs(segWrap(para, wrap, 0)) do put(span(C.dim, " ") .. html(ln[1]), ln[2] + 1) end
         para = {}
       end
     end
@@ -3542,11 +3543,11 @@ local function questCardHtml(id, Q)
       elseif l:match("%S%s%s%s+%S") or l:match("^%s%s%s%s+%S") or l:match("^%s*[%*%-] ") or trim(l):match(":$") then
         flush()   -- list lines and "You can find:" headings keep their own line, spacing and all
         local line = rtrim(l)
-        if ulen(line) <= HUD_WRAP + 4 then
+        if ulen(line) <= wrap + 4 then
           local sg = segsOf(i, line)
           put(span(C.dim, " ") .. html(sg, true), ulen(line) + 1)
         else
-          for _, ln in ipairs(segWrap(segsOf(i, line), HUD_WRAP, 4)) do put(span(C.dim, " ") .. html(ln[1]), ln[2] + 1) end
+          for _, ln in ipairs(segWrap(segsOf(i, line), wrap, 4)) do put(span(C.dim, " ") .. html(ln[1]), ln[2] + 1) end
         end
       else
         for _, sg in ipairs(segsOf(i, trim(l))) do para[#para + 1] = sg end
@@ -3675,7 +3676,8 @@ function M.hudAny() return next(M.cfg.questPins or {}) ~= nil or next(M.cfg.mark
 end
 
 -- a mark's card: like a quest's - its title (folds it), the hint, what it grants, where (go ▸), unpin
-function M.markCardHtml(id, Mk)
+function M.markCardHtml(id, Mk, wrap)
+  wrap = wrap or HUD_WRAP
   local html, widest, acts = {}, 0, {}
   local function add(h, w, a) html[#html + 1] = h; widest = math.max(widest, w); acts[#html] = a end
   local key = id:sub(6)
@@ -3685,7 +3687,7 @@ function M.markCardHtml(id, Mk)
   add(head .. span(C.item, Mk.name or key) .. "&nbsp;&nbsp;" .. span(C.num, lv), 12 + ulen(Mk.name or key) + ulen(lv), { mark = key, fold = true })
   if folded then return html, widest, acts end
   for _, h in ipairs(Mk.hint or {}) do
-    for _, l in ipairs(hudWrap(h, HUD_WRAP, 3)) do add("   " .. span(C.text, l), ulen(l) + 3, { mark = key, fold = true }) end
+    for _, l in ipairs(hudWrap(h, wrap, 3)) do add("   " .. span(C.text, l), ulen(l) + 3, { mark = key, fold = true }) end
   end
   if Mk.quest then
     local Q = M.quests[tostring(Mk.quest)]
@@ -3702,14 +3704,14 @@ function M.markCardHtml(id, Mk)
   if Mk.grants then
     local g = Mk.grants:gsub("^Grants%s+", ""):gsub("%s*Grants%s+", " · "):gsub("%.%s*·", " ·"):gsub("%.$", "")
     local segs = { { C.key, "Reward " }, { C.num, g } }
-    for _, ln in ipairs(segWrap(segs, HUD_WRAP, 6)) do
+    for _, ln in ipairs(segWrap(segs, wrap, 6)) do
       local h = {}
       for _, sg in ipairs(ln[1]) do h[#h + 1] = span(sg[1] or C.dim, sg[2]) end
       add("   " .. table.concat(h), ln[2] + 3, { mark = key, fold = true })
     end
   end
   for _, r in ipairs(Mk.restrict or {}) do
-    for _, l in ipairs(hudWrap(r, HUD_WRAP, 3)) do add("   " .. span(C.minus, l), ulen(l) + 3) end
+    for _, l in ipairs(hudWrap(r, wrap, 3)) do add("   " .. span(C.minus, l), ulen(l) + 3) end
   end
   add("   <u>" .. span(C.dim, "✕ take it off the panel") .. "</u>", 25, { mark = key, unpin = true })
   return html, widest, acts
@@ -3731,6 +3733,7 @@ function M.drawQuestTracker()
     for _, b in ipairs({ M.ScrollUp, M.ScrollDown }) do pcall(function() b:hide() end) end
     for _, labs in pairs(M.questLines or {}) do for _, lab in ipairs(labs) do lab:hide() end end
     if M.questTitle then M.questTitle:hide() end
+    if M.questResize then M.questResize:hide() end
     return
   end
   table.sort(ids, function(a, b2) return tonumber(a) < tonumber(b2) end)
@@ -3763,6 +3766,10 @@ function M.drawQuestTracker()
   hintH = okH and tonumber(hintH)
   if hintH and hintH >= ch * 0.6 and hintH <= ch * 2 then lineH = hintH end
   M.questLineH = lineH
+  local windowW = getMainWindowSize()
+  local sizePref = M.cfg.questHudDimensions
+  local width = math.min(sizePref and sizePref[1] or HUD_COLS * cw + 24, windowW - 20)
+  local wrap = math.max(20, math.floor((width - 24) / cw) - (HUD_COLS - HUD_WRAP))
   local layout, widest, total = {}, 0, 2
   for i, id in ipairs(ids) do
     local card = M.questCards[i]
@@ -3772,8 +3779,8 @@ function M.drawQuestTracker()
     end
     hudCallbacks(card, id)
     local html, w, acts
-    if id:sub(1, 5) == "mark:" then html, w, acts = M.markCardHtml(id, (M.cfg.markPins or {})[id:sub(6)] or { name = id:sub(6) })
-    else html, w, acts = questCardHtml(id, M.quests[id] or {}) end
+    if id:sub(1, 5) == "mark:" then html, w, acts = M.markCardHtml(id, (M.cfg.markPins or {})[id:sub(6)] or { name = id:sub(6) }, wrap)
+    else html, w, acts = questCardHtml(id, M.quests[id] or {}, wrap) end
     -- a quest note ("step 1 done") at the top of the HUD for a few seconds
     if i == 1 and M.hudNote then
       table.insert(html, 1, span(C.title, "» " .. M.hudNote))
@@ -3784,7 +3791,7 @@ function M.drawQuestTracker()
     end
     widest = math.max(widest, w)
     card:setStyleSheet(string.format([[
-      background-color: transparent; border-bottom: %s;]], (i < #ids) and "1px solid rgba(255,255,255,28)" or "0px"))
+      background-color: transparent; border-bottom: %s;]], (i < #ids) and "1px solid rgba(255,255,255,68)" or "0px"))
     card:rawEcho("")
     -- its lines, each a label of its own
     M.questLines = M.questLines or {}
@@ -3813,9 +3820,7 @@ function M.drawQuestTracker()
     for _, lab in ipairs((M.questLines or {})[i] or {}) do lab:hide() end
   end
   M.questCardLayout = layout
-  -- a fixed width (wider only for a line that doesn't wrap, like a long quest name)
-  -- one width always (long lines wrap): it doesn't grow with whatever line is longest
-  M.questHudSize = { w = HUD_COLS * cw + 24, h = total }
+  M.questHudSize = { w = width, h = total }
   M.questHud:show()
   M.layoutQuestHud()   -- shows the cards that fit
   M.raiseQuestHud()
@@ -3831,7 +3836,7 @@ function M.raiseQuestHud()
     end
     for _, labs in pairs(M.questLines or {}) do for _, lab in ipairs(labs) do pcall(function() lab:raise() end) end end
     -- (by name: a missing scroll bar mustn't stop the rest - ipairs ends at the first nil)
-    for _, k in ipairs({ "ScrollUp", "ScrollDown", "questTitle" }) do
+    for _, k in ipairs({ "ScrollUp", "ScrollDown", "questTitle", "questResize" }) do
       local b = M[k]
       if b then pcall(function() b:raise() end) end
     end
@@ -3845,7 +3850,8 @@ function M.hudPress(ev, id, act)
   local ok, mx, my = pcall(getMousePosition)
   if not ok or not mx then M.questRefresh("all"); return end
   M.hudDrag = { mx = mx, my = my, x = M.questHud:get_x(), y = M.questHud:get_y(), moved = 0, started = os.time(),
-                id = id, act = act }
+                id = id, act = act,
+                w = M.questHud:get_width(), h = M.questHud:get_height() }
   pcall(function() M.questHud:setCursor("ClosedHand") end)
   -- some setups (e.g. Linux under WSL) don't deliver mouse-move events while the button is
   -- held, so also follow the cursor with a short timer until the button is released
@@ -3867,8 +3873,19 @@ function M.hudMove(ev)
   local dx, dy = mx - d.mx, my - d.my
   d.moved = math.max(d.moved, math.abs(dx) + math.abs(dy))
   if d.moved < 4 then return end   -- not a drag yet
-  M.cfg.questHudPos = { d.x + dx, d.y + dy }
-  M.layoutQuestHud()
+  if d.act and d.act.resize then
+    local w, h = getMainWindowSize()
+    local width = math.floor(math.min(w - 20, math.max(300, d.w + dx)))
+    local height = math.floor(math.min(h - 20, math.max(120, d.h + dy)))
+    local size = M.cfg.questHudDimensions
+    if size and size[1] == width and size[2] == height then return end
+    M.cfg.questHudDimensions = { width, height }
+    M.cfg.questHudPos = { d.x, d.y }
+    M.drawQuestTracker()
+  else
+    M.cfg.questHudPos = { d.x + dx, d.y + dy }
+    M.layoutQuestHud()
+  end
 end
 function M.hudRelease(ev)
   local d = M.hudDrag
@@ -3878,6 +3895,7 @@ function M.hudRelease(ev)
   if not d then return end
   if d.moved < 4 then
     -- a click, not a drag: the line's own link, else the card's click
+    if d.act and d.act.resize then return end
     if d.act then M.questAct(d.act) else M.questHudClick(d.id) end
   else
     M.saveSettings()            -- remember where it was dropped
@@ -3991,7 +4009,9 @@ function M.layoutQuestHud()
     local okT, t = pcall(getBorderTop); if okT and t then top = t end
   end
   local titleH = math.ceil(M.questLineH or 18) + 6
-  local w, h = M.questHudSize.w, M.questHudSize.h + titleH
+  local gripH = 15
+  local sizePref = M.cfg.questHudDimensions
+  local w, h = M.questHudSize.w, sizePref and sizePref[2] or M.questHudSize.h + titleH + gripH
   local _, Hwin = getMainWindowSize()
   Hwin = tonumber(Hwin) or 600
   local margin = 10
@@ -4008,7 +4028,7 @@ function M.layoutQuestHud()
   -- "▲ N more" / "▼ N more" bars to click (or the mouse wheel)
   local lay = M.questCardLayout or {}
   local total = M.questHudSize.h
-  local avail = Hwin - margin - y - titleH
+  local avail = math.min(h, Hwin - margin - y) - titleH - gripH
   local scroll = total > avail
   local first = scroll and math.max(1, math.min(M.questHudFirst or 1, #lay)) or 1
   M.questHudFirst = first
@@ -4056,7 +4076,7 @@ function M.layoutQuestHud()
   bar("ScrollUp", scroll and first > 1, y + 1 + titleH, string.format("▲ %d more", first - 1), -1)
   local downN = below + (clipped and 1 or 0)
   bar("ScrollDown", scroll and downN > 0, y + 1 + titleH + top + used, string.format("▼ %d more", math.max(1, below)), 1)
-  if scroll then h = titleH + top + used + ((downN > 0) and barH or 0) + 2 end
+  if scroll and not sizePref then h = titleH + top + used + ((downN > 0) and barH or 0) + gripH + 2 end
   -- the title bar: where to grab it
   if not M.questTitle then
     M.questTitle = Geyser.Label:new({ name = "ovenQuestTitle", x = 0, y = 0, width = 100, height = titleH })
@@ -4075,6 +4095,16 @@ function M.layoutQuestHud()
     font, fs, span(C.title, "⠿⠿ "), span(C.title, "Quests") .. span(C.text, "  (" .. n .. ")")
     .. (nm > 0 and (span(C.dim, " · ") .. span(C.title, "Marks") .. span(C.text, "  (" .. nm .. ")")) or "")))
   M.questTitle:move(x + 1, y + 1); M.questTitle:resize(w - 2, titleH); M.questTitle:show()
+  if not M.questResize then
+    M.questResize = Geyser.Label:new({ name = "ovenQuestResize", x = 0, y = 0, width = gripH, height = gripH })
+    M.questResize:setStyleSheet("background-color: transparent; qproperty-alignment: 'AlignCenter';")
+    M.questResize:rawEcho(span(C.dim, "◢"))
+    pcall(function() M.questResize:setToolTip("drag to resize the quest panel") end)
+    M.hudCallbacks(M.questResize, nil, { resize = true })
+    pcall(function() M.questResize:setCursor("SizeFDiag") end)
+  end
+  M.questResize:move(x + w - gripH - 2, y + h - gripH - 1)
+  M.questResize:show()
   M.questHud:move(x, y)
   M.questHud:resize(w, h)
 end
@@ -24046,6 +24076,7 @@ function M.init()
         if M.helpContainer then M.helpContainer:hide() end
         if M.questContainer then M.questContainer:hide() end
         if M.questHud then M.questHud:hide() end
+        if M.questResize then M.questResize:hide() end
         for _, c in ipairs(M.questCards or {}) do c:hide() end
         if M.mapPanel then M.mapPanel:hide() end
         if M.bar then M.bar:hide(); setBorderBottom(0) end

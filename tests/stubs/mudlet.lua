@@ -106,7 +106,8 @@ Geyser.ScrollBox={new=function(self,o,container) local t={name=o.name} CREATED[#
   function t:get_width() return 700 end function t:get_height() return 500 end function t:delete() DELETED[#DELETED+1]=t.name end return t end}
 Geyser.Label={new=function(self,o) local t={name=o.name}
   function t:setStyleSheet(s) t.css=s end function t:setCursor() end function t:show() t.shown=true end function t:hide() t.shown=false end
-  function t:resize(w,h) t.h=h end function t:move(x,y) t.y=y end
+  function t:resize(w,h) t.w=w; t.h=h end function t:move(x,y) t.x0=x; t.y0=y; t.y=y end
+  function t:get_width() return t.w or o.width end function t:get_height() return t.h or o.height end
   function t:rawEcho(m) t.html=m end function t:echo(m) t.text=m end
   function t:setClickCallback(f) t.click=f end function t:getSizeHint() return 600,400 end
   function t:setMoveCallback(f) t.onMove=f end function t:setReleaseCallback(f) t.onRelease=f end
