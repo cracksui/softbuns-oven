@@ -1963,14 +1963,13 @@ def quest_shop_in_town_first():
     import re as _re2
     h, w, a = o.ev("function() return sbo.questCardHtml('2452', sbo.quests['2452']) end")()
     assert not any("&amp;" in x for x in h.values()), list(h.values())
-    # bought it, but the one it's for hasn't been seen: no more "get it" (each click was another shop),
-    # sbo quest go says so instead of shopping
+    # Keep the explicit pickup link for another copy. The default quest Go should still report the unseen recipient.
     o.lua("""sbo.quests['2680'] = { name = 'Outbreak', total = 1, done = 0,
         phases = { { n = 5, text = "Locate and deliver a T-bone steak to an ogre cook" } } }
       sbo.cfg.questPins = { ['2680'] = true }; SAYS = {}""")
     h, w, a = o.ev("function() return sbo.questCardHtml('2680', sbo.quests['2680']) end")()
     plain = [_re.sub("<[^>]+>", "", x).replace("&nbsp;", " ") for x in h.values()]
-    assert not any(v.get for v in a.values()), ("no shop link while you have it", plain)
+    assert any(v.get for v in a.values()) and any("get another" in x for x in plain), plain
     assert any("you have it" in x for x in plain) and any("an ogre cook · not seen yet" in x for x in plain), plain
     o.lua("WALKS = {}; sbo.questGo('2680')")
     eq(list(o.ev("WALKS").values()), [], "sbo quest go: not to a shop")
@@ -5260,7 +5259,10 @@ def quest_delivery_shows_recorded_item_sources():
     html = o.ev("card()")
     assert "Room 10842" in html and "Quest item worn by a sandwalker" in html
     o.lua('sbo.carriedItems = function() return {["a sand-colored ring"] = ""} end')
-    assert "you have it" in o.ev("card()") and "Room 10842" not in o.ev("card()")
+    html = o.ev("card()")
+    assert "you have it" in html and "Room 10842" in html and "get another" in html
+    o.lua('sbo.questAct({id = "1039", n = 3, get = true})')
+    eq(o.ev("WALKED"), 10842, "Go can pick up another copy while carrying the item")
     o.lua('P.text = "Locate and deliver a ring of protection [Dungeon Avarice] to Lady Templeton"')
     assert "Look for it in Dungeon Avarice" in o.ev("card()")
 

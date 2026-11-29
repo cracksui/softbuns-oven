@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.108"
+M.version = "1.99.109"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -3444,11 +3444,11 @@ local function questCardHtml(id, Q, wrap)
           local okD, dRoom, _, getRoom, _, carrying, itemArea, source = pcall(M.questDeliverTarget, ph, id)
           if okD and ph.text:match("deliver .- to ") then
             if carrying then
-              -- you have it (bought, or in your last inventory): no more shopping - only where to take it
               add("   " .. span(C.plus, "✓ ") .. span(C.dim, "you have it"), 16)
-            elseif getRoom then
+            end
+            if getRoom then
               local nm = getRoomName(getRoom) or ("#" .. getRoom)
-              local label = "get it · " .. source
+              local label = (carrying and "get another · " or "get it · ") .. source
               destination(span(C.dim, "→ ") .. span(C.flag, nm)
                 .. "&nbsp;&nbsp;" .. span(C.dim, label), ulen(nm) + ulen(label) + 4, { id = id, n = ph.n, get = true })
             else
@@ -4398,10 +4398,11 @@ function M.questDeliverTarget(ph, qid)
     end
   end
   local want = bare(item)
-  for n in pairs(M.carriedItems() or {}) do
-    if bare(n) == want then return room, why, nil, nil, true, itemArea end
-  end
   if want == "" then return room, why, nil, nil, false, itemArea end
+  local carrying = false
+  for n in pairs(M.carriedItems() or {}) do
+    if bare(n) == want then carrying = true; break end
+  end
 
   local areaName = itemArea and itemArea:lower()
   local areaId
@@ -4444,7 +4445,7 @@ function M.questDeliverTarget(ph, qid)
       end
     end
   end
-  return room, why, pickup, reason, false, itemArea, source
+  return room, why, pickup, reason, carrying, itemArea, source
 end
 
 -- "your quest master", "the questmaster": not a name - whoever gave the quest
