@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.109"
+M.version = "1.99.110"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -21887,6 +21887,9 @@ local reagentTypes = {
   ["a silver runestone"] = "gem", ["a sunstone"] = "ethereal",
   ["a clear focusing crystal"] = "focus", ["a fragment of the astral plane"] = "astral",
   ["a bandage"] = "bandages", ["a roll of bandages"] = "bandages",
+  ["a charred brick"] = "fire", ["a clump of dried seaweed"] = "water",
+  ["a sylph in a bottle"] = "air", ["a quartz stone"] = "earth",
+  ["a white sapphire"] = "ethereal",
 }
 local function counts(lines)
   local result = {}
@@ -22006,9 +22009,10 @@ local function reagentShop(R, here, retry)
     local coverage, targets, best = {}, {}, 0
     for _, row in ipairs(M.dbRows("SELECT room, item FROM shop_items WHERE currency = 'gold'")) do
       local key = reagentTypes[row.item:lower()]
-      if row.room ~= here and needs[key] then
-        local found = coverage[row.room] or {}
-        coverage[row.room] = found
+      local room = tonumber(row.room)
+      if room and room ~= here and needs[key] then
+        local found = coverage[room] or {}
+        coverage[room] = found
         found[key] = true
       end
     end
@@ -22024,6 +22028,9 @@ local function reagentShop(R, here, retry)
       if not known or here == 10554 then return M.stopReagent("no known vendor stocks the missing reagents") end
       targets[1] = 10554  -- Grimaldi Magick in Rune
     end
+    if not R.allowTravel then
+      return M.stopReagent("no matching stock here · use sbo reagent travel to look for another shop")
+    end
     table.sort(targets)
     R.travel = true
     say("reagents: planning a trip to a reagent shop")
@@ -22033,7 +22040,9 @@ local function reagentShop(R, here, retry)
   end)
 end
 
-function M.startReagent()
+function M.startReagent(arg)
+  arg = trim(arg or ""):lower()
+  if arg ~= "" and arg ~= "travel" then return say("usage: sbo reagent [travel]") end
   if not M.mayAutoSend() then return end
   if M.reagentRun then
     if M.reagentRun.travel and not M.trip and not M.goAsk and not M.cap and not M.quietNext then M.stopReagent()
@@ -22042,7 +22051,7 @@ function M.startReagent()
   if M.trip or M.goAsk or M.walk or M.dirWalk or M.travel or M.running or M.limbo or M.cap or M.quietNext or M.fighting() then
     return say("finish or stop the current action before sbo reagent")
   end
-  local R = { started = now(), bought = {} }
+  local R = { started = now(), bought = {}, allowTravel = arg == "travel" }
   M.reagentRun = R
   readReagent(R, "score reagents", "reagents", function(lines)
     R.counts = counts(lines)
@@ -23460,7 +23469,7 @@ M.CMDS = {
     { name = "where", desc = "ask the game about bosses in this area", run = function() return M.bossSend("boss where") end },
   } },
   { name = "wait", args = "<mob> <command>", desc = "wait for a mob in this room, then run a command once", run = M.startMobWait },
-  { name = "reagent", desc = "refill reagents in batches that fit your inventory", run = function() return M.startReagent() end },
+  { name = "reagent", args = "[travel]", desc = "refill at the current shop; add travel to allow a trip to another shop", run = M.startReagent },
   { name = "limbo", desc = "find the down exit in Limbo Maze and accept the hermit's offer", run = function() return M.startLimbo() end },
   { name = "stop", desc = "stop a walk, or anything Oven is doing for you", run = function() return M.stopAll() end },
   { name = "travel", min = 3, desc = "the paid ways between towns Oven knows (Ganuk, balloons, passage) and their prices", run = function() return M.travelList() end },

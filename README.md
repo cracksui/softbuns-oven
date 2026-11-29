@@ -254,7 +254,8 @@ sbo go {what}                to a trainer, shop, quest, NPC, place, room #,
                              bookmark, or a "where is" feature (food, bank…):
                              the way that costs the least stamina (below)
 sbo wait <mob> <command>      check this room every five seconds and run the command once when the mob appears
-sbo reagent                  refill reagents in batches that fit your free inventory slots
+sbo reagent [travel]         refill at the current shop in batches that fit your inventory
+                             add travel to allow a trip if there is no matching stock here
 sbo limbo                    find down and say yes to the hermit; keeps searching until you leave Limbo
 sbo stop                     cancel Oven’s active actions and show elapsed time and progress
 sbo item {text}              find an item: what you have (and in which bag), what you've
