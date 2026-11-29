@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.107"
+M.version = "1.99.108"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -3441,17 +3441,22 @@ local function questCardHtml(id, Q, wrap)
               .. "&nbsp;&nbsp;" .. span(C.dim, "quest room"), ulen(nm) + 15, { id = id, n = ph.n })
           end
           -- a delivery: where to get it and where to take it, each its own link
-          local okD, dRoom, dWhy, getRoom, _, carrying = pcall(M.questDeliverTarget, ph, id)
+          local okD, dRoom, _, getRoom, _, carrying, itemArea, source = pcall(M.questDeliverTarget, ph, id)
           if okD and ph.text:match("deliver .- to ") then
             if carrying then
               -- you have it (bought, or in your last inventory): no more shopping - only where to take it
               add("   " .. span(C.plus, "✓ ") .. span(C.dim, "you have it"), 16)
             elseif getRoom then
               local nm = getRoomName(getRoom) or ("#" .. getRoom)
+              local label = "get it · " .. source
               destination(span(C.dim, "→ ") .. span(C.flag, nm)
-                .. "&nbsp;&nbsp;" .. span(C.dim, "get it"), ulen(nm) + 12, { id = id, n = ph.n, get = true })
+                .. "&nbsp;&nbsp;" .. span(C.dim, label), ulen(nm) + ulen(label) + 4, { id = id, n = ph.n, get = true })
+            else
+              local hint = itemArea and ("Look for it in " .. itemArea) or "Pickup location unknown"
+              add("   " .. span(C.dim, hint), ulen(hint) + 3)
             end
-            local who = ph.text:match("deliver .- to ([^,]+)") or "?"
+            local who = ph.text:match("deliver .- to ([^,%[]+)") or "?"
+            who = trim(who)
             if dRoom then
               destination(span(C.dim, "→ ") .. span(C.flag, who)
                 .. "&nbsp;&nbsp;" .. span(C.dim, "deliver"), ulen(who) + 12, { id = id, n = ph.n, deliver = true })
@@ -4270,15 +4275,16 @@ function M.questGuess(ph, qid)
   if not ph or not ph.text then return end
   -- an item to get that a shop you know sells (exactly that item): that shop
   local item = stepItem(ph.text)
-  -- a delivery you have the item for: the recipient, not the shop
   if item and ph.text:match("deliver .- to ") then
-    local okD, dRoom, dWhy, _, _, carrying = pcall(M.questDeliverTarget, ph, qid)
-    if okD and carrying then
-      if dRoom then return dRoom, dWhy end
-      return nil, "carrying"   -- you have it but haven't seen who it's for: not another shop
+    local okD, dRoom, dWhy, getRoom, getWhy, carrying = pcall(M.questDeliverTarget, ph, qid)
+    if okD then
+      if carrying then
+        if dRoom then return dRoom, dWhy end
+        return nil, "carrying"
+      end
+      if getRoom then return getRoom, getWhy end
     end
-  end
-  if item then
+  elseif item then
     local stepArea
     if ph.area then
       -- getAreaTable: area name → its number
@@ -4369,14 +4375,16 @@ end
 
 -- "Locate and deliver a T-bone steak to Taron, Lord Vendredi's assistant": where the recipient is
 -- (an NPC seen by that name, else - "<questmaster>'s assistant" - where you took the quest), and where to
--- get the item (a shop). Returns recipient room, why, shop room, why, carrying (in your last inventory)
+-- get the item. Returns recipient room and reason, pickup room and reason, carrying, item area and source label.
 function M.questDeliverTarget(ph, qid)
   local t = ph and ph.text or ""
   local item, who = t:match("deliver (.-) to ([^,]+)")
   if not item then return nil end
+  local itemArea = item:match("%[([^%]]+)%]")
   item = trim(item:gsub("%s*%[.-%]%s*", " "))
+  who = trim(who:gsub("%s*%[.-%]%s*", " "))
   local room, why
-  local q = trim(who):lower()
+  local q = who:lower()
   for _, r in ipairs(M.dbRows("SELECT room, text FROM room_npcs WHERE instr(lower(text), %s) > 0 ORDER BY last DESC", q)) do
     local id = tonumber(r.room)
     if id and roomExists(id) then room, why = id, r.text; break end
@@ -4389,14 +4397,54 @@ function M.questDeliverTarget(ph, qid)
       room, why = Q.masterRoom, "with " .. Q.master .. " (where you took the quest)"
     end
   end
-  local okS, shop, shopWhy = pcall(M.shopSelling, item)
-  local carrying = false
-  local have = M.carriedItems and M.carriedItems() or nil
-  local want = item:lower():gsub("^an? ", ""):gsub("^the ", "")
-  for n in pairs(have or {}) do
-    if n:lower():gsub("^an? ", ""):gsub("^the ", "") == want then carrying = true end
+  local want = bare(item)
+  for n in pairs(M.carriedItems() or {}) do
+    if bare(n) == want then return room, why, nil, nil, true, itemArea end
   end
-  return room, why, okS and shop or nil, shopWhy, carrying
+  if want == "" then return room, why, nil, nil, false, itemArea end
+
+  local areaName = itemArea and itemArea:lower()
+  local areaId
+  if areaName then
+    local area = M.areasNamed(areaName)[1]
+    areaId = area and area.id
+  end
+  local pickup, reason, source, best
+  local function consider(r, label, detail, priority)
+    local id = tonumber(r.room)
+    if not id or id <= 0 or not roomExists(id) then return end
+    local mappedArea = areaName and getRoomArea(id)
+    local name = mappedArea and M.areaNameOf(mappedArea)
+    local inArea = areaName and ((mappedArea and mappedArea == areaId) or (name and name:lower() == areaName)
+      or (r.area and r.area:lower() == areaName))
+    local rank = priority + (areaName and not inArea and 3 or 0)
+    if not best or rank < best then
+      pickup, reason, source, best = id, detail or label, label, rank
+    end
+  end
+  for _, r in ipairs(M.dbRows([[SELECT room, text, kind, holder FROM quest_targets
+      WHERE kind IN ('shop', 'worn') AND instr(lower(text), %s) > 0 ORDER BY t DESC, room]], want)) do
+    if bare(r.text) == want then
+      local label = r.kind == "worn" and "Quest item worn by " .. (r.holder or "a creature") or "Quest shop item"
+      consider(r, label, nil, 0)
+    end
+  end
+  if best ~= 0 then
+    local ok, shop, shopWhy = pcall(M.shopSelling, item, areaId)
+    if ok and shop then
+      consider({ room = shop }, shopWhy:find("likely sells", 1, true) and "Likely shop" or "Shop", shopWhy, 1)
+    end
+  end
+  if not best or best > 2 then
+    for _, r in ipairs(M.dbRows([[SELECT room, item, area, src FROM loot
+        WHERE room > 0 AND instr(lower(item), %s) > 0 ORDER BY t DESC, id DESC]], want)) do
+      if bare(r.item) == want then
+        consider(r, "Previously looted", r.src and ("Previously looted from " .. r.src), 2)
+        if best == 2 then break end
+      end
+    end
+  end
+  return room, why, pickup, reason, false, itemArea, source
 end
 
 -- "your quest master", "the questmaster": not a name - whoever gave the quest
@@ -4459,6 +4507,7 @@ function M.questGoStep(id, n, which, markOnly)
     if which == "get" or (not which and not carrying and getRoom) then room, why = getRoom, getWhy
     else room, why = dRoom, dWhy end
     if not room then
+      if which == "get" then return M.say("pickup location unknown for quest #" .. id .. " step " .. n) end
       return M.say(string.format("#%s step %d: %s hasn't been seen yet - find them once and Oven remembers",
         id, ph.n, ph.text:match("deliver .- to ([^,]+)") or "they"))
     end

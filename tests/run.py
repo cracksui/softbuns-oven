@@ -5222,6 +5222,50 @@ def formatting_off_no_compare():
 
 
 @test
+def quest_delivery_shows_recorded_item_sources():
+    o = Oven()
+    o.lua("""
+      MAPSTUB({[10861] = {}, [10842] = {}, [10478] = {}, [47421] = {}})
+      getAreaTable = function() return {["Desert Thorn"] = 1, Rune = 2, Templeton = 3} end
+      getRoomArea = function(id) return id == 10478 and 2 or id == 47421 and 3 or 1 end
+      getRoomAreaName = function(id) return ({"Desert Thorn", "Rune", "Templeton"})[id] end
+      getRoomName = function(id) return "Room " .. id end
+      sbo.mapRoom = 10478
+      P = sbo.phaseFromText("Locate and deliver a sand-colored ring [Desert Thorn] to Lady Templeton [Templeton].")
+      P.n = 3
+      sbo.quests["1039"] = {name = "Gifts for a Queen!", phases = {P}}
+      sbo.dbx("INSERT INTO room_npcs (room, key, text, last) VALUES (47421, 'lady templeton', 'Lady Templeton', 1)")
+      sbo.dbx("INSERT INTO shop_items (room, no, item, cost, currency) VALUES (10478, 1, 'A sand-colored ring', 100, 'gold')")
+      sbo.dbx("INSERT INTO loot (room, item, area, src, t) VALUES (10861, 'a sand-colored ring', 'Desert Thorn', 'a creature', 1)")
+      sbo.dbx("INSERT INTO loot (room, item, area, t) VALUES (10842, 'a damaged sand-colored ring', 'Desert Thorn', 9)")
+      sbo.mapShow = function(id) MARKED = id end
+      sbo.goTo = function(id) WALKED = id end
+      function card()
+        local h = sbo.questCardHtml("1039", sbo.quests["1039"])
+        return table.concat(h, " ")
+      end
+    """)
+    html = o.ev("card()")
+    assert html.index("Room 10861") < html.index("Previously looted")
+    assert "Room 10478" not in html and "deliver" in html
+    o.lua('sbo.questAct({id = "1039", n = 3, get = true, markOnly = true})')
+    eq((o.ev("MARKED"), o.ev("WALKED")), (10861, None), "Mark targets the pickup room without traveling")
+    o.lua('sbo.questAct({id = "1039", n = 3, get = true})')
+    eq(o.ev("WALKED"), 10861, "Go targets the pickup room")
+    o.lua('sbo.questAct({id = "1039", n = 3, deliver = true, markOnly = true})')
+    eq(o.ev("MARKED"), 47421, "delivery still targets the recipient")
+    o.lua("""
+      sbo.dbx("INSERT INTO quest_targets (kind, key, room, text, holder, t) VALUES ('worn', 'sand-colored ring', 10842, 'a sand-colored ring', 'a sandwalker', 1)")
+    """)
+    html = o.ev("card()")
+    assert "Room 10842" in html and "Quest item worn by a sandwalker" in html
+    o.lua('sbo.carriedItems = function() return {["a sand-colored ring"] = ""} end')
+    assert "you have it" in o.ev("card()") and "Room 10842" not in o.ev("card()")
+    o.lua('P.text = "Locate and deliver a ring of protection [Dungeon Avarice] to Lady Templeton"')
+    assert "Look for it in Dungeon Avarice" in o.ev("card()")
+
+
+@test
 def quest_go_game_room_first_then_shop():
     o = Oven()
     o.lua("""roomExists = function() return true end; getRoomName = function(id) return "Room " .. id end
