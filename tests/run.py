@@ -7117,6 +7117,11 @@ def reagent_refill_batches_live_shop_items_and_verifies_progress():
         callback()
       end
       sbo.command("reagent")
+      assert(#sent == 0 and not sbo.reagentRun)
+      sbo.command("reagent travel")
+      assert(#sent == 0 and not sbo.reagentRun)
+      sbo.reagentPurchasesPaused = false
+      sbo.command("reagent")
     """)
 
     def reply(command, *lines):

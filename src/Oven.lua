@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.110"
+M.version = "1.99.111"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -21880,6 +21880,7 @@ function M.quietly(cmd, kind, fn)
 end
 
 do
+M.reagentPurchasesPaused = true
 -- Match the shop's item names so item numbers and stock can change between shops.
 local reagentTypes = {
   ["a pinch of sulfur"] = "fire", ["a shimmering white fish scale"] = "water",
@@ -21965,6 +21966,7 @@ local function refill(R)
   for _, name in ipairs(left) do if R.stock[name] then key = name; break end end
   if not key then return M.stopReagent("the shop doesn't stock the remaining reagents") end
   readReagent(R, "inventory", "contents", function(lines)
+    if M.reagentPurchasesPaused then return M.stopReagent("automatic purchases are paused") end
     if M.currentRoom() ~= R.room then return M.stopReagent("left the shop") end
     local free = slots(lines)
     if not free then return M.stopReagent("couldn't read free inventory slots") end
@@ -22041,6 +22043,7 @@ local function reagentShop(R, here, retry)
 end
 
 function M.startReagent(arg)
+  if M.reagentPurchasesPaused then return say("reagents: automatic purchases are paused") end
   arg = trim(arg or ""):lower()
   if arg ~= "" and arg ~= "travel" then return say("usage: sbo reagent [travel]") end
   if not M.mayAutoSend() then return end
