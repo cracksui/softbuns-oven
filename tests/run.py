@@ -1154,15 +1154,18 @@ def quest_steps_are_links():
       sbo.questTarget = function(ph) return ROOMS[ph.n], 'abbot' end; sbo.questGuess = sbo.questTarget
       roomExists = function() return true end; getRoomName = function(id) return 'room ' .. id end
       getPath = function() return false end
-      WALKS = {}; sbo.mapWalkTo = function(id) WALKS[#WALKS+1] = id end; sbo.goTo = sbo.mapWalkTo""")
-    html_acts = o.ev("function() local h, w, a = sbo.questCardHtml('77', sbo.quests['77']) local out = {} for k, v in pairs(a) do out[#out+1] = k .. '=' .. (v.fold and 'fold' or v.n) end table.sort(out) return table.concat(out, ',') , #h end")
+      WALKS, MARKED = {}, {}; sbo.mapShow = function(id) MARKED[#MARKED+1] = id end
+      sbo.mapWalkTo = function(id) WALKS[#WALKS+1] = id end; sbo.goTo = sbo.mapWalkTo""")
+    html_acts = o.ev("function() local h, w, a = sbo.questCardHtml('77', sbo.quests['77']) local out = {} for k, v in pairs(a) do out[#out+1] = k .. '=' .. (v.fold and 'fold' or v.markOnly and 'mark' or v.n) end table.sort(out) return table.concat(out, ',') , #h end")
     acts, nlines = html_acts()
-    # line 1 the title; 2 step 1 (done); 3 step 2; 4 its "→ room 200  go ▸"
-    eq(acts, "1=fold,2=1,3=2,4=2", "the title folds; every step line, and the go line, is a link")
+    # The next step has separate Go and Mark lines.
+    eq(acts, "1=fold,2=1,3=2,4=2,5=mark", "the title, steps, Go and Mark are links")
     # each line is its own label: a click lands on exactly that line
     o.lua("""sbo.cfg.questPins = { ['77'] = true }; sbo.drawQuestTracker()
       getMousePosition = function() return 10, 10 end
       function CLICK(card, line) local l = WIDGETS['ovenQuestLine' .. card .. '_' .. line]; l.click({ button = 'LeftButton' }); sbo.hudRelease() end""")
+    o.lua("CLICK(1, 5)")
+    eq((list(o.ev("MARKED").values()), len(o.ev("WALKS"))), ([200], 0), "Mark highlights without walking")
     o.lua("CLICK(1, 2)")   # step 1 (finished)
     o.lua("CLICK(1, 4)")   # go ▸
     eq(list(o.ev("WALKS").values()), [100, 200], "a finished step still goes back to its place; go ▸ to the next")
@@ -1185,10 +1188,12 @@ def quest_steps_are_links():
         phases = { { n = 1, text = 'Find a lemon' } } } }, false)""")
     eq(o.ev("sbo.quests['78'].masterRoom"), 555, "the room you took it in")
     h, w, a = o.ev("function() return sbo.questCardHtml('78', sbo.quests['78']) end")()
-    last = max(a.keys())
+    last = max(k for k, v in a.items() if v.master and not v.markOnly)
     assert a[last].master and "the Abbot" in h[last] and "go ▸" in h[last], h[last]
     assert "&amp;" not in h[last], h[last]
-    o.lua("WALKS = {}; sbo.questGoMaster('78')")
+    o.lua("WALKS = {}; sbo.questAct({id = '78', master = true, markOnly = true})")
+    eq((o.ev("MARKED[#MARKED]"), len(o.ev("WALKS"))), (555, 0), "mark the questmaster without walking")
+    o.lua("sbo.questGoMaster('78')")
     eq(list(o.ev("WALKS").values()), [555], "back to the abbot")
     # "Return to your quest master": the abbot, back to the same room
     o.lua("WALKS = {}; sbo.quests['78'].turnIn = 'your quest master'; sbo.questGoMaster('78')")
@@ -1936,7 +1941,7 @@ def quest_shop_in_town_first():
     import re as _re
     h, w, a = o.ev("function() return sbo.questCardHtml('2452', sbo.quests['2452']) end")()
     plain = [_re.sub("<[^>]+>", "", x).replace("&nbsp;", " ") for x in h.values()]
-    get = [k for k, v in a.items() if v.get][0]; dl = [k for k, v in a.items() if v.deliver][0]
+    get = [k for k, v in a.items() if v.get and not v.markOnly][0]; dl = [k for k, v in a.items() if v.deliver and not v.markOnly][0]
     assert "room 28017" in plain[get - 1] and "get it" in plain[get - 1], plain
     assert "Taron" in plain[dl - 1] and "deliver" in plain[dl - 1], plain
     o.lua("sbo.questGoStep('2452', 1, 'deliver')")
@@ -4695,6 +4700,14 @@ def item_rows_go_to_their_room():
     assert links and all(t == "go ▸" for t in [x[1] for x in o.ev("ECHOLINKS").values()]), links
     o.lua("WALKS = {}; for _, l in ipairs(ECHOLINKS) do if type(l[2]) == 'function' then l[2]() end end")
     assert 300 in o.ev("WALKS").values(), list(o.ev("WALKS").values())
+    o.lua("""
+      WALKS, MARKED = {}, {}
+      sbo.mapShow = function(id) MARKED[#MARKED+1] = id end
+      for _, link in ipairs(sbo.viewHist[#sbo.viewHist].links) do
+        if link[1]:match("^mark ") then link[2]() end
+      end
+    """)
+    eq((list(o.ev("MARKED").values()), len(o.ev("WALKS"))), ([300, 400], 0), "mark the item locations without walking")
 
 
 @test
@@ -5231,7 +5244,7 @@ def quest_go_game_room_first_then_shop():
       sbo.questTargetCache = {}
       sbo.quests['2682'] = { name = 'Wine', total = 4, done = 3, phases = { { n = 4, text = 'Recover and Keep a bottle of Sepharian white wine' } } }
       local h, _, a = sbo.questCardHtml('2682', sbo.quests['2682'])
-      HTML = table.concat(h, "\\n"); GUESS = 0; for _, v in pairs(a) do if v.guess then GUESS = GUESS + 1 end end""")
+      HTML = table.concat(h, "\\n"); GUESS = 0; for _, v in pairs(a) do if v.guess and not v.markOnly then GUESS = GUESS + 1 end end""")
     html = o.ev("HTML")
     assert html.index("Room 62538") < html.index("Room 300") and "quest room" in html and "also" in html, html
     eq(o.ev("GUESS"), 1, "Oven's find is its own link")

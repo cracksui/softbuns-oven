@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.105"
+M.version = "1.99.106"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -3349,6 +3349,14 @@ local function questCardHtml(id, Q, wrap)
   local html, widest = {}, 0
   local acts = {}   -- line → the step a click there goes to
   local function add(h, w) html[#html + 1] = h; widest = math.max(widest, w) end
+  local function destination(h, w, act)
+    add(h, w)
+    acts[#html] = act
+    add("     <u>" .. span(C.slot, "mark") .. "</u>", 9)
+    local mark = { markOnly = true }
+    for k, v in pairs(act) do mark[k] = v end
+    acts[#html] = mark
+  end
   local name = Q.name or ("#" .. id)
   local finished = questFinished(Q)
   local bar = ""
@@ -3396,8 +3404,7 @@ local function questCardHtml(id, Q, wrap)
     local tail = (who and (" · return to " .. who) or "") .. " · stays until you quest complete"
     add(span(C.plus, " complete") .. span(C.dim, tail), 9 + ulen(tail))
     if who then
-      add("   " .. span(C.dim, "↩ ") .. span(C.item, who) .. "&nbsp;&nbsp;<u>" .. span(C.slot, "go ▸") .. "</u>", ulen(who) + 10)
-      acts[#html] = { id = id, master = true }
+      destination("   " .. span(C.dim, "↩ ") .. span(C.item, who) .. "&nbsp;&nbsp;<u>" .. span(C.slot, "go ▸") .. "</u>", ulen(who) + 10, { id = id, master = true })
     end
     -- hand it in: sends "quest complete <number>"
     local cmd = "quest complete " .. id
@@ -3417,8 +3424,7 @@ local function questCardHtml(id, Q, wrap)
         local gr = M.gmcpQuestRoom(id, ph.n)
         if gr then
           local nm = getRoomName(gr) or ("#" .. gr)
-          add("     " .. span(C.dim, "→ " .. nm) .. "&nbsp;&nbsp;<u>" .. span(C.dim, "go ▸") .. "</u>", ulen(nm) + 12)
-          acts[#html] = { id = id, n = ph.n }
+          destination("     " .. span(C.dim, "→ " .. nm) .. "&nbsp;&nbsp;<u>" .. span(C.dim, "go ▸") .. "</u>", ulen(nm) + 12, { id = id, n = ph.n })
         end
       else
         local label = M.phaseLabel(ph)
@@ -3433,9 +3439,8 @@ local function questCardHtml(id, Q, wrap)
           local gameRoom = M.gmcpQuestRoom(id, ph.n)
           if gameRoom then
             local nm = getRoomName(gameRoom) or ("#" .. gameRoom)
-            add("   " .. span(C.dim, "→ ") .. span(C.plus, nm) .. "&nbsp;&nbsp;<u>" .. span(C.slot, "go ▸") .. "</u>"
-              .. "&nbsp;&nbsp;" .. span(C.dim, "quest room"), ulen(nm) + 21)
-            acts[#html] = { id = id, n = ph.n }
+            destination("   " .. span(C.dim, "→ ") .. span(C.plus, nm) .. "&nbsp;&nbsp;<u>" .. span(C.slot, "go ▸") .. "</u>"
+              .. "&nbsp;&nbsp;" .. span(C.dim, "quest room"), ulen(nm) + 21, { id = id, n = ph.n })
           end
           -- a delivery: where to get it and where to take it, each its own link
           local okD, dRoom, dWhy, getRoom, _, carrying = pcall(M.questDeliverTarget, ph, id)
@@ -3445,15 +3450,13 @@ local function questCardHtml(id, Q, wrap)
               add("   " .. span(C.plus, "✓ ") .. span(C.dim, "you have it"), 16)
             elseif getRoom then
               local nm = getRoomName(getRoom) or ("#" .. getRoom)
-              add("   " .. span(C.dim, "→ ") .. span(C.flag, nm) .. "&nbsp;&nbsp;<u>" .. span(C.slot, "go ▸") .. "</u>"
-                .. "&nbsp;&nbsp;" .. span(C.dim, "get it"), ulen(nm) + 18)
-              acts[#html] = { id = id, n = ph.n, get = true }
+              destination("   " .. span(C.dim, "→ ") .. span(C.flag, nm) .. "&nbsp;&nbsp;<u>" .. span(C.slot, "go ▸") .. "</u>"
+                .. "&nbsp;&nbsp;" .. span(C.dim, "get it"), ulen(nm) + 18, { id = id, n = ph.n, get = true })
             end
             local who = ph.text:match("deliver .- to ([^,]+)") or "?"
             if dRoom then
-              add("   " .. span(C.dim, "→ ") .. span(C.flag, who) .. "&nbsp;&nbsp;<u>" .. span(C.slot, "go ▸") .. "</u>"
-                .. "&nbsp;&nbsp;" .. span(C.dim, "deliver"), ulen(who) + 18)
-              acts[#html] = { id = id, n = ph.n, deliver = true }
+              destination("   " .. span(C.dim, "→ ") .. span(C.flag, who) .. "&nbsp;&nbsp;<u>" .. span(C.slot, "go ▸") .. "</u>"
+                .. "&nbsp;&nbsp;" .. span(C.dim, "deliver"), ulen(who) + 18, { id = id, n = ph.n, deliver = true })
             else
               add("   " .. span(C.dim, "→ " .. who .. " · not seen yet"), ulen(who) + 16)
             end
@@ -3463,26 +3466,23 @@ local function questCardHtml(id, Q, wrap)
           local ok, room, why = pcall(M.questGuess, ph, id)
           if ok and room and room ~= gameRoom then
             local nm = getRoomName(room) or ("#" .. room)
-            add("   " .. span(C.dim, "→ ") .. span(C.flag, nm) .. "&nbsp;&nbsp;<u>" .. span(C.slot, "go ▸") .. "</u>"
-              .. (gameRoom and ("&nbsp;&nbsp;" .. span(C.dim, "also")) or ""), ulen(nm) + (gameRoom and 16 or 10))
-            acts[#html] = { id = id, n = ph.n, guess = gameRoom and true or nil }
+            destination("   " .. span(C.dim, "→ ") .. span(C.flag, nm) .. "&nbsp;&nbsp;<u>" .. span(C.slot, "go ▸") .. "</u>"
+              .. (gameRoom and ("&nbsp;&nbsp;" .. span(C.dim, "also")) or ""), ulen(nm) + (gameRoom and 16 or 10), { id = id, n = ph.n, guess = gameRoom and true or nil })
           end
           end
         end
           -- a creature the step names that Oven has seen: light up where it roams
           local okF, fname = pcall(M.questFindName, ph.text)
           if okF and fname then
-            add("   " .. span(C.dim, "⌕ ") .. span(C.flag, fname) .. "&nbsp;&nbsp;<u>" .. span(C.slot, "go ▸") .. "</u>",
-              ulen(fname) + 10)
-            acts[#html] = { id = id, n = ph.n, find = fname }
+            destination("   " .. span(C.dim, "⌕ ") .. span(C.flag, fname) .. "&nbsp;&nbsp;<u>" .. span(C.slot, "go ▸") .. "</u>",
+              ulen(fname) + 10, { id = id, n = ph.n, find = fname })
           end
         first = false
       end
     end
     local who = M.questReturnTo(Q)
     if who then
-      add("   " .. span(C.dim, "↩ " .. who) .. "&nbsp;&nbsp;<u>" .. span(C.dim, "go ▸") .. "</u>", ulen(who) + 10)
-      acts[#html] = { id = id, master = true }
+      destination("   " .. span(C.dim, "↩ " .. who) .. "&nbsp;&nbsp;<u>" .. span(C.dim, "go ▸") .. "</u>", ulen(who) + 10, { id = id, master = true })
     end
   else
     add(span(C.dim, " (click to load its steps)"), 27)
@@ -3741,7 +3741,7 @@ function M.drawQuestTracker()
   if not M.questHud then
     M.questHud = Geyser.Label:new({ name = "ovenQuestHud", x = 0, y = 0, width = 300, height = 60 })
     hudCallbacks(M.questHud, nil)
-    pcall(function() M.questHud:setToolTip("drag to move · click a quest's title to fold it · click a step (or go ▸) to walk there, finished steps too · click elsewhere on a quest to open or fold its hint · click a finished quest to clear it · mouse wheel scrolls") end)
+    pcall(function() M.questHud:setToolTip("drag to move · click a quest's title to fold it · click a step (or go ▸) to walk there, finished steps too · click mark to highlight the destination · click elsewhere on a quest to open or fold its hint · click a finished quest to clear it · mouse wheel scrolls") end)
   end
   local alpha = math.floor(255 * math.max(0, math.min(100, tonumber(M.cfg.questHudOpacity) or 100)) / 100 + 0.5)
   M.questHud:setStyleSheet(string.format([[
@@ -3928,18 +3928,18 @@ function M.questAct(a)
     -- find ▸: light up where it's been seen, and go to the latest sighting (sbo go's trip, y/n for a long one)
     if a.find then
       local room = M.mapHighlightAll(a.find)
-      if room and room ~= M.mapRoom then M.goTo(room) end
+      if room and not a.markOnly and room ~= M.mapRoom then M.goTo(room) end
       return
     end
-    if a.master then return M.questGoMaster(a.id) end
-    if a.get or a.deliver then return M.questGoStep(a.id, a.n, a.get and "get" or "deliver") end
-    if a.guess then return M.questGoStep(a.id, a.n, "guess") end
+    if a.master then return M.questGoMaster(a.id, a.markOnly) end
+    if a.get or a.deliver then return M.questGoStep(a.id, a.n, a.get and "get" or "deliver", a.markOnly) end
+    if a.guess then return M.questGoStep(a.id, a.n, "guess", a.markOnly) end
     if a.hint then return M.questHudClick(a.id) end   -- the card's own click: opens or folds the hint
     if a.turnIn then
       if not M.inGame(M.lastStatusPrompt or M.lastPromptText) then return M.say("not in the game - nothing sent") end
       return M.sendOwn("quest complete " .. a.id, true)
     end
-    return M.questGoStep(a.id, a.n)
+    return M.questGoStep(a.id, a.n, nil, a.markOnly)
   end
 end
 
@@ -4386,7 +4386,7 @@ end
 
 -- back to whoever gave the quest (or the one to return to): the room you took it in; else where that questmaster
 -- was when you took another quest from them; else the room they were last seen in; else by name
-function M.questGoMaster(id)
+function M.questGoMaster(id, markOnly)
   local Q = M.quests[tostring(id)] or {}
   local who = M.questReturnTo(Q)
   local function bare(n) return (n or ""):lower():gsub("^the ", "") end
@@ -4407,15 +4407,17 @@ function M.questGoMaster(id)
     end
   end
   if room then
+    if markOnly then return M.mapShow(room) end
     M.say(string.format("#%s → %s · %s #%d (%s)", id, who or "the questmaster", getRoomName(room) or "?", room, why))
     return M.goTo(room)
   end
   if not who then return M.say("quest " .. id .. ": Oven doesn't know who gave it (quest info " .. id .. " says)") end
+  if markOnly then return M.mapHighlightAll(bare(who)) end
   return M.mapRun(bare(who))
 end
 
 -- one step of a quest, done or not: walk to where it is
-function M.questGoStep(id, n, which)
+function M.questGoStep(id, n, which, markOnly)
   local Q = M.quests[tostring(id)]
   local ph
   for _, p in ipairs(Q and Q.phases or {}) do if p.n == n then ph = p end end
@@ -4442,6 +4444,7 @@ function M.questGoStep(id, n, which)
     return M.say(string.format("#%s step %d: \"%s\" - couldn't place %s yet (see the NPC or room once and try again)",
       id, ph.n, ph.text, #names > 0 and ("'" .. table.concat(names, "' / '") .. "'") or "it"))
   end
+  if markOnly then return M.mapShow(room) end
   M.say(string.format("#%s step %d%s → %s · %s #%d", id, ph.n, ph.done and " (done)" or "", why or "?", getRoomName(room) or "?", room))
   M.goTo(room)
 end
@@ -23929,7 +23932,9 @@ function M.itemFind(q)
     if id and roomExists(id) then
       local go = { function() M.mapWalkTo(id) end, "go to " .. (r.name or ("#" .. id)) }
       for i = first, #out do out[i].link = go end
-      links[#links + 1] = { "go to " .. (r.name or ("#" .. id)) .. " (" .. r.item .. ")", go[1] }
+      local shop = r.name or ("#" .. id)
+      links[#links + 1] = { "go to " .. shop .. " (" .. r.item .. ")", go[1] }
+      links[#links + 1] = { "mark " .. shop .. " on map", function() M.mapShow(id) end }
     end
   end
   -- picked up: the latest few
@@ -23945,6 +23950,7 @@ function M.itemFind(q)
       local go = { function() M.mapWalkTo(id) end, "go to where " .. r.item .. " was picked up" }
       for i = first, #out do out[i].link = go end
       links[#links + 1] = { go[2], go[1] }
+      links[#links + 1] = { "mark where " .. r.item .. " was picked up", function() M.mapShow(id) end }
     end
   end
   -- quests that ask for it
