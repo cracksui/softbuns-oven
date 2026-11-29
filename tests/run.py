@@ -1156,15 +1156,22 @@ def quest_steps_are_links():
       getPath = function() return false end
       WALKS, MARKED = {}, {}; sbo.mapShow = function(id) MARKED[#MARKED+1] = id end
       sbo.mapWalkTo = function(id) WALKS[#WALKS+1] = id end; sbo.goTo = sbo.mapWalkTo""")
-    html_acts = o.ev("function() local h, w, a = sbo.questCardHtml('77', sbo.quests['77']) local out = {} for k, v in pairs(a) do out[#out+1] = k .. '=' .. (v.fold and 'fold' or v.markOnly and 'mark' or v.n) end table.sort(out) return table.concat(out, ',') , #h end")
+    html_acts = o.ev("function() local h, w, a = sbo.questCardHtml('77', sbo.quests['77']) local out = {} for k, v in pairs(a) do out[#out+1] = k .. '=' .. (v.fold and 'fold' or v.n) end table.sort(out) return table.concat(out, ',') , #h end")
     acts, nlines = html_acts()
-    # The next step has separate Go and Mark lines.
-    eq(acts, "1=fold,2=1,3=2,4=2,5=mark", "the title, steps, Go and Mark are links")
+    eq((acts, nlines), ("1=fold,2=1,3=2,4=2", 4), "Go and Mark share the fourth line")
     # each line is its own label: a click lands on exactly that line
     o.lua("""sbo.cfg.questPins = { ['77'] = true }; sbo.drawQuestTracker()
       getMousePosition = function() return 10, 10 end
       function CLICK(card, line) local l = WIDGETS['ovenQuestLine' .. card .. '_' .. line]; l.click({ button = 'LeftButton' }); sbo.hudRelease() end""")
-    o.lua("CLICK(1, 5)")
+    o.lua("""
+      for _, label in ipairs({WIDGETS.ovenQuestMark1_4, WIDGETS.ovenQuestLine1_4}) do
+        label.move = function(self, x, y) self.x, self.y = x, y end
+      end
+      sbo.layoutQuestHud()
+    """)
+    eq(o.ev("WIDGETS.ovenQuestMark1_4.y"), o.ev("WIDGETS.ovenQuestLine1_4.y"), "Mark shares the Go row")
+    assert o.ev("WIDGETS.ovenQuestMark1_4.x > WIDGETS.ovenQuestLine1_4.x")
+    o.lua("WIDGETS.ovenQuestMark1_4.click({ button = 'LeftButton' }); sbo.hudRelease()")
     eq((list(o.ev("MARKED").values()), len(o.ev("WALKS"))), ([200], 0), "Mark highlights without walking")
     o.lua("CLICK(1, 2)")   # step 1 (finished)
     o.lua("CLICK(1, 4)")   # go ▸
@@ -1178,6 +1185,7 @@ def quest_steps_are_links():
     eq(list(o.ev("CUR").values()), ["PointingHand", "OpenHand"], "a link line, a plain line")
     # the title line folds the quest (and unfolds it)
     o.lua("CLICK(1, 1); sbo.drawQuestTracker = function() end")
+    assert not o.ev("WIDGETS.ovenQuestMark1_4.shown"), "folding hides the Mark button"
     eq((len(o.ev("WALKS")), o.ev("sbo.cfg.questFolded['77']")), (2, True), "folded, no walk")
     eq(o.ev("#select(1, sbo.questCardHtml('77', sbo.quests['77']))"), 1, "folded: the title alone")
     o.lua("sbo.questAct({ id = '77', fold = true })")

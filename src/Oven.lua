@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.106"
+M.version = "1.99.107"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -3350,12 +3350,10 @@ local function questCardHtml(id, Q, wrap)
   local acts = {}   -- line → the step a click there goes to
   local function add(h, w) html[#html + 1] = h; widest = math.max(widest, w) end
   local function destination(h, w, act)
-    add(h, w)
+    -- Leave room between Go and the destination for the Mark label.
+    add("   <u>" .. span(C.slot, "go ▸") .. "</u>" .. string.rep("&nbsp;", 8) .. h, w + 15)
+    act.canMark = true
     acts[#html] = act
-    add("     <u>" .. span(C.slot, "mark") .. "</u>", 9)
-    local mark = { markOnly = true }
-    for k, v in pairs(act) do mark[k] = v end
-    acts[#html] = mark
   end
   local name = Q.name or ("#" .. id)
   local finished = questFinished(Q)
@@ -3404,7 +3402,7 @@ local function questCardHtml(id, Q, wrap)
     local tail = (who and (" · return to " .. who) or "") .. " · stays until you quest complete"
     add(span(C.plus, " complete") .. span(C.dim, tail), 9 + ulen(tail))
     if who then
-      destination("   " .. span(C.dim, "↩ ") .. span(C.item, who) .. "&nbsp;&nbsp;<u>" .. span(C.slot, "go ▸") .. "</u>", ulen(who) + 10, { id = id, master = true })
+      destination(span(C.dim, "↩ ") .. span(C.item, who), ulen(who) + 4, { id = id, master = true })
     end
     -- hand it in: sends "quest complete <number>"
     local cmd = "quest complete " .. id
@@ -3424,7 +3422,7 @@ local function questCardHtml(id, Q, wrap)
         local gr = M.gmcpQuestRoom(id, ph.n)
         if gr then
           local nm = getRoomName(gr) or ("#" .. gr)
-          destination("     " .. span(C.dim, "→ " .. nm) .. "&nbsp;&nbsp;<u>" .. span(C.dim, "go ▸") .. "</u>", ulen(nm) + 12, { id = id, n = ph.n })
+          destination(span(C.dim, "→ " .. nm), ulen(nm) + 6, { id = id, n = ph.n })
         end
       else
         local label = M.phaseLabel(ph)
@@ -3439,8 +3437,8 @@ local function questCardHtml(id, Q, wrap)
           local gameRoom = M.gmcpQuestRoom(id, ph.n)
           if gameRoom then
             local nm = getRoomName(gameRoom) or ("#" .. gameRoom)
-            destination("   " .. span(C.dim, "→ ") .. span(C.plus, nm) .. "&nbsp;&nbsp;<u>" .. span(C.slot, "go ▸") .. "</u>"
-              .. "&nbsp;&nbsp;" .. span(C.dim, "quest room"), ulen(nm) + 21, { id = id, n = ph.n })
+            destination(span(C.dim, "→ ") .. span(C.plus, nm)
+              .. "&nbsp;&nbsp;" .. span(C.dim, "quest room"), ulen(nm) + 15, { id = id, n = ph.n })
           end
           -- a delivery: where to get it and where to take it, each its own link
           local okD, dRoom, dWhy, getRoom, _, carrying = pcall(M.questDeliverTarget, ph, id)
@@ -3450,13 +3448,13 @@ local function questCardHtml(id, Q, wrap)
               add("   " .. span(C.plus, "✓ ") .. span(C.dim, "you have it"), 16)
             elseif getRoom then
               local nm = getRoomName(getRoom) or ("#" .. getRoom)
-              destination("   " .. span(C.dim, "→ ") .. span(C.flag, nm) .. "&nbsp;&nbsp;<u>" .. span(C.slot, "go ▸") .. "</u>"
-                .. "&nbsp;&nbsp;" .. span(C.dim, "get it"), ulen(nm) + 18, { id = id, n = ph.n, get = true })
+              destination(span(C.dim, "→ ") .. span(C.flag, nm)
+                .. "&nbsp;&nbsp;" .. span(C.dim, "get it"), ulen(nm) + 12, { id = id, n = ph.n, get = true })
             end
             local who = ph.text:match("deliver .- to ([^,]+)") or "?"
             if dRoom then
-              destination("   " .. span(C.dim, "→ ") .. span(C.flag, who) .. "&nbsp;&nbsp;<u>" .. span(C.slot, "go ▸") .. "</u>"
-                .. "&nbsp;&nbsp;" .. span(C.dim, "deliver"), ulen(who) + 18, { id = id, n = ph.n, deliver = true })
+              destination(span(C.dim, "→ ") .. span(C.flag, who)
+                .. "&nbsp;&nbsp;" .. span(C.dim, "deliver"), ulen(who) + 12, { id = id, n = ph.n, deliver = true })
             else
               add("   " .. span(C.dim, "→ " .. who .. " · not seen yet"), ulen(who) + 16)
             end
@@ -3466,23 +3464,23 @@ local function questCardHtml(id, Q, wrap)
           local ok, room, why = pcall(M.questGuess, ph, id)
           if ok and room and room ~= gameRoom then
             local nm = getRoomName(room) or ("#" .. room)
-            destination("   " .. span(C.dim, "→ ") .. span(C.flag, nm) .. "&nbsp;&nbsp;<u>" .. span(C.slot, "go ▸") .. "</u>"
-              .. (gameRoom and ("&nbsp;&nbsp;" .. span(C.dim, "also")) or ""), ulen(nm) + (gameRoom and 16 or 10), { id = id, n = ph.n, guess = gameRoom and true or nil })
+            destination(span(C.dim, "→ ") .. span(C.flag, nm)
+              .. (gameRoom and ("&nbsp;&nbsp;" .. span(C.dim, "also")) or ""), ulen(nm) + (gameRoom and 10 or 4), { id = id, n = ph.n, guess = gameRoom and true or nil })
           end
           end
         end
           -- a creature the step names that Oven has seen: light up where it roams
           local okF, fname = pcall(M.questFindName, ph.text)
           if okF and fname then
-            destination("   " .. span(C.dim, "⌕ ") .. span(C.flag, fname) .. "&nbsp;&nbsp;<u>" .. span(C.slot, "go ▸") .. "</u>",
-              ulen(fname) + 10, { id = id, n = ph.n, find = fname })
+            destination(span(C.dim, "⌕ ") .. span(C.flag, fname),
+              ulen(fname) + 4, { id = id, n = ph.n, find = fname })
           end
         first = false
       end
     end
     local who = M.questReturnTo(Q)
     if who then
-      destination("   " .. span(C.dim, "↩ " .. who) .. "&nbsp;&nbsp;<u>" .. span(C.dim, "go ▸") .. "</u>", ulen(who) + 10, { id = id, master = true })
+      destination(span(C.dim, "↩ " .. who), ulen(who) + 4, { id = id, master = true })
     end
   else
     add(span(C.dim, " (click to load its steps)"), 27)
@@ -3719,6 +3717,11 @@ end
 
 -- the HUD: a frame, with one card per pinned quest inside it (each its own click area)
 M.questCardHtml = questCardHtml
+function M.hideQuestLine(lab)
+  lab:hide()
+  if lab.questMark then lab.questMark:hide() end
+end
+
 function M.drawQuestTracker()
   if M.questContainer then M.questContainer:hide() end   -- the framed window of 0.14.0
   local pins = M.cfg.questPins or {}
@@ -3731,7 +3734,7 @@ function M.drawQuestTracker()
     if M.questHud then M.questHud:hide() end
     for _, c in ipairs(M.questCards) do c:hide() end
     for _, b in ipairs({ M.ScrollUp, M.ScrollDown }) do pcall(function() b:hide() end) end
-    for _, labs in pairs(M.questLines or {}) do for _, lab in ipairs(labs) do lab:hide() end end
+    for _, labs in pairs(M.questLines or {}) do for _, lab in ipairs(labs) do M.hideQuestLine(lab) end end
     if M.questTitle then M.questTitle:hide() end
     if M.questResize then M.questResize:hide() end
     return
@@ -3804,11 +3807,23 @@ function M.drawQuestTracker()
         lab:setStyleSheet("background-color: transparent; padding: 0px 8px; margin: 0px; qproperty-alignment: 'AlignVCenter | AlignLeft';")
         labs[j] = lab
       end
-      hudCallbacks(lab, id, (acts or {})[j])
-      lab:rawEcho(string.format("<div style=\"white-space: pre; font-family: '%s', monospace; font-size: %dpt;\">%s</div>",
-        font, size, h))
+      local act = acts and acts[j]
+      hudCallbacks(lab, id, act)
+      local lineHtml = string.format("<div style=\"white-space: pre; font-family: '%s', monospace; font-size: %dpt;\">%%s</div>", font, size)
+      lab:rawEcho(lineHtml:format(h))
+      lab.questMarkWidth = act and act.canMark and cw or nil
+      if lab.questMarkWidth then
+        if not lab.questMark then
+          lab.questMark = Geyser.Label:new({ name = "ovenQuestMark" .. i .. "_" .. j, x = 0, y = 0, width = 32, height = 16 })
+          lab.questMark:setStyleSheet("background-color: transparent; padding: 0px; qproperty-alignment: 'AlignVCenter | AlignHCenter';")
+        end
+        local mark = { markOnly = true }
+        for k, v in pairs(act) do mark[k] = v end
+        hudCallbacks(lab.questMark, id, mark)
+        lab.questMark:rawEcho(lineHtml:format("<u>" .. span(C.slot, "mark") .. "</u>"))
+      elseif lab.questMark then lab.questMark:hide() end
     end
-    for j = #html + 1, #labs do labs[j]:hide() end
+    for j = #html + 1, #labs do M.hideQuestLine(labs[j]) end
     M.questLineCount = M.questLineCount or {}
     M.questLineCount[i] = #html
     local h = math.ceil(#html * lineH) + 9
@@ -3817,7 +3832,7 @@ function M.drawQuestTracker()
   end
   for i = #ids + 1, #M.questCards do
     M.questCards[i]:hide()
-    for _, lab in ipairs((M.questLines or {})[i] or {}) do lab:hide() end
+    for _, lab in ipairs((M.questLines or {})[i] or {}) do M.hideQuestLine(lab) end
   end
   M.questCardLayout = layout
   M.questHudSize = { w = width, h = total }
@@ -3834,7 +3849,12 @@ function M.raiseQuestHud()
       local c = M.questCards and M.questCards[i]
       if c then pcall(function() c:raise() end) end
     end
-    for _, labs in pairs(M.questLines or {}) do for _, lab in ipairs(labs) do pcall(function() lab:raise() end) end end
+    for _, labs in pairs(M.questLines or {}) do
+      for _, lab in ipairs(labs) do
+        pcall(function() lab:raise() end)
+        if lab.questMark then pcall(function() lab.questMark:raise() end) end
+      end
+    end
     -- (by name: a missing scroll bar mustn't stop the rest - ipairs ends at the first nil)
     for _, k in ipairs({ "ScrollUp", "ScrollDown", "questTitle", "questResize" }) do
       local b = M[k]
@@ -4049,12 +4069,18 @@ function M.layoutQuestHud()
           local ly = cy + 4 + (j - 1) * lh
           if j <= ((M.questLineCount or {})[i] or 0) and ly + lh <= cy + hh + 1 then
             lab:move(x + 1, math.floor(ly)); lab:resize(w - 2, math.ceil(lh)); lab:show()
-          else lab:hide() end
+            local cw = lab.questMarkWidth
+            if cw then
+              lab.questMark:move(x + 9 + math.floor(8 * cw), math.floor(ly))
+              lab.questMark:resize(math.ceil(6 * cw), math.ceil(lh))
+              lab.questMark:show()
+            end
+          else M.hideQuestLine(lab) end
         end
         used = used + hh; lastShown = i
       else
         c:hide()
-        for _, lab in ipairs((M.questLines or {})[i] or {}) do lab:hide() end
+        for _, lab in ipairs((M.questLines or {})[i] or {}) do M.hideQuestLine(lab) end
       end
     end
   end
@@ -22359,6 +22385,7 @@ function M.legacyCommand(args)
     elseif sub == "hide" then
       if M.questHud then M.questHud:hide() end
       for _, c in ipairs(M.questCards or {}) do c:hide() end
+      for _, labs in pairs(M.questLines or {}) do for _, lab in ipairs(labs) do M.hideQuestLine(lab) end end
       return
     elseif sub == "hud" and (val == "left" or val == "right") then
       M.cfg.questHudSide = val; M.cfg.questHudPos = nil; M.saveSettings(); M.drawQuestTracker(); return say("quest HUD on the " .. val)
@@ -25122,6 +25149,7 @@ function M.init()
         if M.questHud then M.questHud:hide() end
         if M.questResize then M.questResize:hide() end
         for _, c in ipairs(M.questCards or {}) do c:hide() end
+        for _, labs in pairs(M.questLines or {}) do for _, lab in ipairs(labs) do M.hideQuestLine(lab) end end
         if M.mapPanel then M.mapPanel:hide() end
         if M.bar then M.bar:hide(); setBorderBottom(0) end
         if M.sbar then M.sbar:hide() end
