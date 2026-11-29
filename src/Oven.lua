@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.100"
+M.version = "1.99.101"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -22951,10 +22951,7 @@ local function showVendorResults(V, problem)
   local width = M.cfg.window and M.viewCols() or columns("main")
   local out = { header("gear", "", width, ("Bazaar upgrades  (%s–%s gp)"):format(commas(V.min), commas(V.max))) }
   if problem then out[#out + 1] = { { C.flag, problem } } end
-  local checked = 0
-  for _ in pairs(V.checked) do checked = checked + 1 end
-  if V.complete then checked = #V.candidates end
-  out[#out + 1] = { { C.dim, ("%d of %d database candidates checked"):format(checked, #V.candidates) } }
+  out[#out + 1] = { { C.dim, ("%d of %d database candidates checked"):format(V.checkedCount, #V.candidates) } }
 
   local links, count = {}, 0
   for _, group in ipairs({ "Upgrades", "Trade-offs", "Needs inspection" }) do
@@ -23015,62 +23012,81 @@ local function vendorTimeout(V, seconds)
   end)
 end
 
-local function sendVendorSearch(V, query)
-  V.rows, V.pager, V.reply, V.searching = 0, false, nil, true
-  V.cmd = "vendor search " .. query
-  vendorTimeout(V, 15)
-  M.sendOwn(V.cmd, false)
-end
-
--- Use a literal word fragment from the listing's short name. The server
--- searches short descriptions as well as keywords. Match the full name locally.
-local function vendorQueries(candidates)
-  local groups, queries = {}, {}
+-- Each fragment is wrapped in two wildcards, so two literal characters
+-- meet the game's four-character minimum.
+local function vendorFragments(candidates)
+  local fragments = {}
   for _, pair in ipairs(candidates) do
-    local word = ""
-    for part in pair.name:gmatch("[%w]+") do if #part > #word then word = part end end
-    if #word >= 2 then
-      local query = "*" .. word:lower():sub(1, 38) .. "*"
-      if not groups[query] then
-        groups[query] = {}
-        queries[#queries + 1] = query
+    local key = pair.name:lower()
+    for word in key:gmatch("%w+") do
+      for i = 1, #word - 1 do
+        for j = i + 1, math.min(#word, i + 37) do
+          local f = word:sub(i, j)
+          fragments[f] = fragments[f] or {}
+          fragments[f][key] = true
+        end
       end
-      groups[query][#groups[query] + 1] = pair.name:lower()
     end
   end
-  return queries, groups
+  return fragments
 end
 
-local function nextVendorSearch(V)
-  V.index = V.index + 1
-  local q = V.queries[V.index]
-  if not q then
-    local checked = 0
-    for _ in pairs(V.checked) do checked = checked + 1 end
-    local problem = checked < #V.candidates and "Some candidates could not be checked against a complete vendor reply." or nil
-    return M.vendorStop(problem)
-  end
-  V.searching = false
-  if V.timer then killTimer(V.timer) end
-  V.timer = tempTimer(0.5, function()
+local function scheduleVendorSearch(V, fragment)
+  V.searching, V.fragment = false, fragment
+  if V.timer then killTimer(V.timer); V.timer = nil end
+  local function sendSearch()
     if M.vendorSearch ~= V then return end
     local why = M.busyWhy(M.lastStatusPrompt or M.lastPromptText)
     if why then return M.vendorStop("Vendor search stopped: " .. why) end
-    sendVendorSearch(V, q)
-  end)
+    V.rows, V.pager, V.reply, V.searching = 0, false, nil, true
+    V.cmd = "vendor search *" .. fragment .. "*"
+    M.vendorReadyAt = now() + 7
+    vendorTimeout(V, 15)
+    M.sendOwn(V.cmd, false)
+  end
+  local delay = (M.vendorReadyAt or 0) - now()
+  if delay <= 0 and not M.inLine then return sendSearch() end
+  V.timer = tempTimer(math.max(0.05, delay), sendSearch)
+end
+
+local function nextVendorSearch(V)
+  local best, most = nil, 0
+  for fragment, names in pairs(V.fragments) do
+    if #fragment >= V.minimum and not V.tried[fragment] then
+      local count = 0
+      for key in pairs(names) do if not V.checked[key] then count = count + 1 end end
+      if count > most or (count == most and best and
+          (#fragment > #best or (#fragment == #best and fragment < best))) then
+        best, most = fragment, count
+      end
+    end
+  end
+  if not best then
+    local problem = V.checkedCount < #V.candidates and "Some candidates could not be checked against a complete vendor reply." or nil
+    return M.vendorStop(problem)
+  end
+  return scheduleVendorSearch(V, best)
 end
 
 local function finishVendorSearch(V, count, cap)
-  local full = count == V.rows and (not cap or count < cap)
-  if V.index == 0 then
-    if full and count > 0 then
-      V.complete = true
-      return M.vendorStop()
+  local fragment = V.fragment
+  V.tried[fragment] = true
+  V.searches = V.searches + 1
+  if count == V.rows and (not cap or count < cap) then
+    for key in pairs(V.fragments[fragment]) do
+      if not V.checked[key] then
+        V.checked[key] = true
+        V.checkedCount = V.checkedCount + 1
+      end
     end
-    V.queries, V.groups = vendorQueries(V.candidates)
-    M.say(("checking Bazaar stock with %d narrower searches"):format(#V.queries))
-  elseif full then
-    for _, key in ipairs(V.groups[V.queries[V.index]]) do V.checked[key] = true end
+  elseif cap and count >= cap then
+    -- Any substring of a capped query would return at least the same listings.
+    for i = 1, #fragment do
+      for j = i + 1, #fragment do V.tried[fragment:sub(i, j)] = true end
+    end
+  end
+  if V.searches % 5 == 0 and V.checkedCount < #V.candidates then
+    M.say(("%d of %d Bazaar candidates checked after %d searches"):format(V.checkedCount, #V.candidates, V.searches))
   end
   nextVendorSearch(V)
 end
@@ -23092,6 +23108,16 @@ function M.vendorLine(text, prompt)
   local V = M.vendorSearch
   if not V or not V.searching then return end
   local t = trim(text)
+  local wait = tonumber(t:match("^You will be able to search for vendor items again in (%d+) seconds?%.$"))
+  if wait then
+    M.vendorReadyAt = math.max(M.vendorReadyAt or 0, now() + wait + 1)
+    if not V.cooldownNoted then
+      V.cooldownNoted = true
+      M.say("Bazaar search is on cooldown - waiting to retry")
+    end
+    scheduleVendorSearch(V, V.fragment)
+    return true
+  end
   if t:match("^%[C%]ontinue %[R%]edraw %[B%]ack %[E%]xit:") then
     V.pager = true
     vendorTimeout(V, 120)
@@ -23102,7 +23128,7 @@ function M.vendorLine(text, prompt)
     finishVendorSearch(V, vendorNumber(n), vendorNumber(max))
     return true
   end
-  if t:match("^No items .*found") or t:match("^No matching items") then
+  if t:match("^No items .*found") or t:match("^No matching items") or t:match("^There are no items matching") then
     finishVendorSearch(V, 0)
     return true
   end
@@ -23124,10 +23150,13 @@ function M.vendorLine(text, prompt)
     if not V.pager then
       if V.reply and V.reply:match("^You had better stand up") then
         M.vendorStop(V.reply)
-      elseif V.index > 0 or V.rows > 0 or V.reply then
+      elseif V.reply == "Unacceptable use of wildcards." then
+        if #V.fragment == V.minimum and V.minimum < 4 then V.minimum = V.minimum + 1 end
+        finishVendorSearch(V, -1)
+      elseif V.rows > 0 then
         finishVendorSearch(V, -1)
       else
-        M.vendorStop("The game did not return vendor listings.")
+        M.vendorStop(V.reply or "The game did not return vendor listings.")
       end
     end
   elseif t ~= "" and not V.reply then V.reply = t end
@@ -23158,10 +23187,11 @@ function M.vendorUpgrades(args)
     end
   end
   if #candidates == 0 then return M.say("no wearable upgrade candidates in the item database") end
-  local V = { min = lo, max = hi, candidates = candidates, names = names, index = 0, checked = {}, offers = {}, seen = {} }
+  local V = { min = lo, max = hi, candidates = candidates, names = names, fragments = vendorFragments(candidates),
+    checked = {}, checkedCount = 0, tried = {}, minimum = 2, searches = 0, offers = {}, seen = {} }
   M.vendorSearch = V
   M.say(("checking Bazaar stock for %d database candidates"):format(#candidates))
-  sendVendorSearch(V, "****")
+  nextVendorSearch(V)
 end
 end
 
@@ -23812,7 +23842,7 @@ function M.stopAll()
   local function units(n, unit) return n .. " " .. unit .. (n == 1 and "" or "s") end
 
   if M.bossStop() then report("BOSS") end
-  if M.vendorStop(nil, true) then report("BAZAAR") end
+  if M.vendorStop("Bazaar search stopped.") then stopped = true end
   local W, R, L = M.mobWait, M.reagentRun, M.limbo
   if W then M.stopMobWait(); report("WAIT", W.started, units(W.checks or 0, "room check"), W.mob) end
   if R then M.stopReagent(); report("REAGENT", R.started, M.reagentStopStats(R)) end

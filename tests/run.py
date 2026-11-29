@@ -4238,15 +4238,19 @@ def vendor_upgrades_uses_every_candidate():
         end
         report = table.concat(text, "\\n")
       end
-      function startVendor()
-        sbo.command("vendor upgrades 10,000 250,000")
-        assert(sent[#sent] == "vendor search ****")
-      end
       function fireVendorTimer()
         local id = assert(sbo.vendorSearch.timer)
-        local callback = timers[id][2]
+        local timer = timers[id]
         timers[id] = nil
-        callback()
+        CLOCK_OFFSET = CLOCK_OFFSET + timer[1]
+        timer[2]()
+        return timer[1]
+      end
+      function startVendor()
+        local sentBefore = #sent
+        sbo.command("vendor upgrades 10,000 250,000")
+        if #sent == sentBefore then fireVendorTimer() end
+        assert(sent[#sent] == "vendor search *claw*")
       end
     """)
     o.lua("startVendor()")
@@ -4256,7 +4260,8 @@ def vendor_upgrades_uses_every_candidate():
         "* Item 'the claws of a dracolich' [100,000 gp], found with vendor #60: 'Someone's shop', leased by Seller.",
         "* Item 'the claws of a dracolich' [100,000 gp], found with vendor #61: 'The shop', leased by Clan 166, A Clan.",
         "* Item 'the claws of a dracolich' [130,000 gp], found with vendor #52: 'The shop', leased by Seller.",
-        "A total of [5] items out of a maximum of 2500.",
+        "* Item 'an ordinary claw' [150,000 gp], found with vendor #2: 'A Shop', leased by Seller.",
+        "A total of [6] items out of a maximum of 2500.",
     )
     o.lua("runTimers()")
     report = o.ev("report")
@@ -4265,10 +4270,26 @@ def vendor_upgrades_uses_every_candidate():
     assert "Needs inspection" in report and "Check this copy's relics" in report
     assert "vendor #60" in report and "vendor #61" in report and "vendor #52" in report
     assert "Clan 166, A Clan" in report and "Someone's shop" in report
+    assert "an ordinary claw" not in report
 
     o.lua("startVendor()")
-    o.feed("You must provide a longer search string.", "[SAFE]<1653hp 1686sp 1600st>")
-    o.lua("fireVendorTimer()")
+    sent = o.ev("#sent")
+    o.feed("You will be able to search for vendor items again in 6 seconds.",
+           "[SAFE]<1653hp 1686sp 1600st>")
+    assert o.ev("#sent") == sent
+    assert o.ev("sbo.vendorSearch.checkedCount") == 0
+    assert o.ev("fireVendorTimer()") >= 6.99
+    assert o.ev("#sent") == sent + 1 and o.ev("sent[#sent]") == "vendor search *claw*"
+    o.feed("You will be able to search for vendor items again in 1 second.")
+    assert o.ev("#sent") == sent + 1
+    assert o.ev("fireVendorTimer()") > 6
+    assert o.ev("sent[#sent]") == "vendor search *claw*"
+    o.feed(
+        "* Item 'Divusmors' Clawguards' [250,000 gp], found with vendor #38: 'A Shop', leased by Seller.",
+        "A total of [1] item out of a maximum of 1.",
+    )
+    assert o.ev("sbo.vendorSearch.checkedCount") == 0
+    assert o.ev("fireVendorTimer()") > 6
     assert o.ev("sent[#sent]") == "vendor search *clawguards*"
     o.feed(
         "* Item 'Divusmors' Clawguards' [250,000 gp], found with vendor #38: 'A Shop', leased by Seller.",
@@ -4280,19 +4301,19 @@ def vendor_upgrades_uses_every_candidate():
     o.lua("fireVendorTimer()")
     assert o.ev("sent[#sent]") == "vendor search *dracolich*"
     o.feed("A total of [2] items out of a maximum of 2500.")
-    o.lua("runTimers()")
-    assert "1 of 2 database candidates checked" in o.ev("report")
-    assert "could not be checked" in o.ev("report")
-
-    o.lua("startVendor()")
-    o.feed(
-        "* Item 'Divusmors' Clawguards' [10,000 gp], found with vendor #38: 'A Shop', leased by Seller.",
-        "A total of [1] item out of a maximum of 1.",
-    )
-    o.lua("fireVendorTimer()")
-    assert o.ev("sent[#sent]") == "vendor search *clawguards*"
+    assert o.ev("sbo.vendorSearch.checkedCount") == 1
     o.lua('sbo.command("stop")')
     assert not o.ev("sbo.vendorSearch")
+    assert "1 of 2 database candidates checked" in o.ev("report")
+    assert o.ev("report").count("250,000 gp  vendor #38") == 1
+
+    o.lua("startVendor()")
+    o.feed("Unacceptable use of wildcards.", "Type 'HELP VENDOR' for more information.",
+           "[SAFE]<1653hp 1686sp 1600st>")
+    assert o.ev("sbo.vendorSearch.checkedCount") == 0
+    o.lua("fireVendorTimer()")
+    assert o.ev("sent[#sent]") != "vendor search *claw*"
+    o.lua('sbo.command("stop")')
 
     o.lua('startVendor(); send("look")')
     assert "interrupted" in o.ev("report")
