@@ -193,8 +193,9 @@ stat's points, as value × weight, for both items).
 
 **Upgrades.** `sbo eq upgrades` checks the gear you carry (including bags you've looked in).
 Add `all` to search everything Oven has seen, or a weapon type such as `hook` to compare just that
-type. It ranks individual swaps by the change in melee damage per round and effective HP, using
-your last `eq`, item requirements, and set bonuses. It tests each position for paired slots.
+type. By default it ranks armor protection or weapon damage per hit first, then uses other stats
+to break ties. It uses your last `eq`, item requirements, and set bonuses, and tests each position
+for paired slots.
 Use `offense`, `defense`, `casting`, or `recovery` to rank by one goal. Check any flagged
 requirements and effects before replacing your gear. Martial arts comparisons include an
 illustrative active round when the swap changes weapon compatibility. Click a suggestion or use
@@ -211,6 +212,11 @@ weaknesses, which the game reports as you log in (a sahuagin's *maladapted*: dis
 matching resistances on gear count for more.
 
 Armor comparisons show the estimated damage change for hits to each affected body part. Swaps that improve offense at the cost of armor protection appear under **Offense trade-offs**. Use `sbo upgrades offense` to rank by offense alone.
+
+**Bazaar.** `sbo vendor upgrades 10000 250000` checks which wearable candidates from your item database
+are for sale within an inclusive gold range. It keeps separate offers and shows the vendor, price, and
+gear comparison. If a broad search is incomplete, Oven checks narrower names and reports coverage.
+Press `c` through any game pager or `sbo stop` to cancel.
 
 ## What Oven reads from the game's data (GMCP)
 

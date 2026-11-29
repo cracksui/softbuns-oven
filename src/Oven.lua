@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.99"
+M.version = "1.99.100"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -6777,17 +6777,25 @@ function M.combatModel(old, new)
   -- each location weighed by the damage a blow there does (help 1085: head 120%… tail 50%);
   -- every location equally likely to be hit (no help page says otherwise)
   local n, m1, m2 = 0, 0, 0
-  res.armorHits = {}
+  res.armorHits, res.armorGain = {}, 0
   for loc, ar in pairs(locs) do
     local mod = M.BODY_DAMAGE[loc] or 1
     local ar2 = ar + d("ar") + d("ar-" .. loc)
+    local delta = math.max(0, ar2) - math.max(0, ar)
+    res.armorGain = res.armorGain + math.max(0, delta)
+    if delta < 0 then res.armorLoss = true end
     local before, after = math.max(0, 1 - ar * rate), math.max(0, 1 - ar2 * rate)
     n = n + mod
     m1, m2 = m1 + mod * before, m2 + mod * after
-    if before ~= after then
-      res.armorHits[#res.armorHits + 1] = { loc = loc, before = before, after = after }
-      if after > before then res.armorLoss = true end
+    if delta ~= 0 then
+      res.armorHits[#res.armorHits + 1] = { loc = loc, before = before, after = after, ar = delta }
     end
+  end
+  -- In an older profile without location totals, the net AR of the worn slot is still known.
+  if not next(locs) then
+    local loc = M.arLocationFor(new and new.worn or old and old.worn)
+    local delta = d("ar") + (loc and d("ar-" .. loc) or 0)
+    res.armorGain, res.armorLoss = math.max(0, delta), delta < 0
   end
   -- resilience (help 1920: "absolute melee damage reduction"): a flat amount off each hit, against how
   -- hard you're actually hit (learned from your fights)
@@ -6930,12 +6938,16 @@ function M.swapCategories(m)
   table.sort(armorHits, function(a, b) return a.loc < b.loc end)
   local armor = {}
   for _, hit in ipairs(armorHits) do
-    local color = hit.after > hit.before and C.minus or C.plus
+    local color = hit.ar < 0 and C.minus or C.plus
     if #armor > 0 then armor[#armor + 1] = { C.dim, " · " } end
-    if hit.before > 0 then
-      armor[#armor + 1] = { color, ("%s hit damage %+.1f%%"):format(hit.loc, (hit.after / hit.before - 1) * 100) }
-    else
-      armor[#armor + 1] = { color, ("%s hit damage 0→%.1f%% gets through"):format(hit.loc, hit.after * 100) }
+    armor[#armor + 1] = { color, ("%s AR %+g"):format(hit.loc, hit.ar) }
+    if hit.before ~= hit.after then
+      armor[#armor + 1] = { C.dim, " · " }
+      if hit.before > 0 then
+        armor[#armor + 1] = { color, ("%s hit damage %+.1f%%"):format(hit.loc, (hit.after / hit.before - 1) * 100) }
+      else
+        armor[#armor + 1] = { color, ("%s hit damage 0→%.1f%% gets through"):format(hit.loc, hit.after * 100) }
+      end
     end
   end
   if #armor > 0 then out[#out + 1] = { "Armor", armor } end
@@ -7476,6 +7488,103 @@ function M.itemUsable(it, atLevel)
   return true, nil, unknown
 end
 
+function M.upgradeStock()
+  local byWorn, wearing, isWorn = {}, {}, {}
+  for _, r in ipairs(M.dbRows("SELECT name, worn, level FROM items WHERE worn IS NOT NULL AND worn != '' ORDER BY name")) do
+    byWorn[r.worn] = byWorn[r.worn] or {}
+    table.insert(byWorn[r.worn], r)
+  end
+  local wielding = false
+  for _, n in ipairs(M.eqNames or {}) do
+    isWorn[n] = true
+    local it = M.items[n]
+    if it and it.worn then wearing[#wearing + 1] = it end
+    if it and it.weapon then wielding = true end
+  end
+  if not wielding and ((M.cfg.char or {}).combat or {}).weapon == "fists" then
+    wearing[#wearing + 1] = M.FISTS
+  end
+  return { byWorn = byWorn, wearing = wearing, isWorn = isWorn }
+end
+
+function M.rankUpgrade(cur, it, w, opt, unknown)
+  local role = opt.role
+  local v, m = M.upgradeValue(cur, it, w, role, opt.level)
+  if not v then return end
+  local missingWeapon = m.incompleteWeapon == true or (it.type == "weapon" and not it.weapon)
+  local missingArmor = (it.type == "armor" and tonumber(it.ar) == nil)
+    or (cur.type == "armor" and tonumber(cur.ar) == nil)
+  local damage = not missingWeapon and m.offense and m.offense.parts.damage
+  local needsInspection = missingWeapon or (not role and missingArmor)
+  local review = needsInspection
+  local damageDelta = damage and damage[2] - damage[1] or 0
+  local primary, tradeoff = 0, false
+
+  if not role then
+    if it.weapon or it.type == "weapon" then
+      primary = damageDelta
+      if not damage then needsInspection, review = true, true end
+    else
+      primary = m.armorGain or 0
+    end
+    v = v + (m.casting and m.casting.pct or 0) + (m.recovery and m.recovery.pct or 0)
+    if m.armorLoss then
+      if primary > 0.05 or v > 0.05 or m.unscoredGain or
+          (m.offense and not m.offense.unreliable and m.offense.pct > 0.05) then
+        tradeoff = true
+      elseif not opt.kind then return end
+    elseif primary < -0.05 and not opt.kind then
+      return
+    end
+  end
+
+  if math.abs(primary) <= 0.05 then primary = 0 end
+  local active = m.offense and m.offense.martialActive
+  local alt = active and (role == "offense" and active or
+    (not role and v + (active - m.offense.pct) * opt.offenseWeight))
+  local borderline = alt and (math.min(v, alt) <= 0.05 and math.max(v, alt) > 0.05)
+  local tie = math.abs(primary) <= 0.05
+  review = review or (tie and (borderline == true or (v <= 0.05 and m.unscoredGain)))
+  if primary > 0.05 or (tie and v > 0.05) or tradeoff or opt.kind or review then
+    return { old = cur.name, name = it.name, primary = primary, score = v, model = m,
+      unknown = unknown, review = review, tradeoff = tradeoff, needsInspection = needsInspection }
+  end
+end
+
+-- Keep every valid item/slot pair here. The upgrade page chooses one per slot;
+-- the Bazaar lookup needs every candidate, even when several fit the same slot.
+function M.upgradePairs(stock, w, opt)
+  local out = {}
+  opt.offenseWeight = M.roleMix().offense or 1
+  for i, cur in ipairs(stock.wearing) do
+    for _, row in ipairs(stock.byWorn[cur.worn] or {}) do
+      local it, level = M.items[row.name], tonumber(row.level)
+      if it and not stock.isWorn[row.name] and (not opt.carried or opt.carried[row.name])
+          and (not opt.limit or not level or level <= opt.limit)
+          and (opt.source ~= "eqdb" or M.fromEqdb(it))
+          and (not opt.kind or M.weaponKind(it) == opt.kind) then
+        local usable, _, unknown = M.itemUsable(it, opt.level)
+        if usable and (not opt.future or (level and level > opt.currentLimit) or not M.itemUsable(it, opt.currentLevel)) then
+          local pair = M.rankUpgrade(cur, it, w, opt, unknown)
+          if pair then
+            pair.i = i
+            out[#out + 1] = pair
+          end
+        end
+      end
+    end
+  end
+  table.sort(out, function(a, b)
+    if a.review ~= b.review then return not a.review end
+    if (#a.unknown == 0) ~= (#b.unknown == 0) then return #a.unknown == 0 end
+    if a.primary ~= b.primary then return a.primary > b.primary end
+    if a.score ~= b.score then return a.score > b.score end
+    if a.i ~= b.i then return a.i < b.i end
+    return a.name < b.name
+  end)
+  return out
+end
+
 function M.upgradeLines(width, all, role, src, maxLvl, kind)
   local bname, w = M.activeBuild()
   local myLvl = tonumber((M.cfg.char or {}).total or (M.cfg.char or {}).level)
@@ -7492,23 +7601,8 @@ function M.upgradeLines(width, all, role, src, maxLvl, kind)
     out[#out + 1] = { { C.dim, "type i (and look in your bags) so Oven knows what you carry - or sbo upgrades all for everything you've seen" } }
     return out
   end
-  local byWorn = {}
-  for _, r in ipairs(M.dbRows("SELECT name, worn, level FROM items WHERE worn IS NOT NULL AND worn != '' ORDER BY name")) do
-    byWorn[r.worn] = byWorn[r.worn] or {}
-    table.insert(byWorn[r.worn], r)
-  end
-  local wearing, isWorn = {}, {}
-  local wielding = false
-  for _, n in ipairs(M.eqNames or {}) do
-    isWorn[n] = true
-    local it = M.items[n]
-    if it and it.worn then wearing[#wearing + 1] = it end
-    if it and it.weapon then wielding = true end
-  end
-  -- fighting unarmed: weapons are weighed against your fists
-  if not wielding and ((M.cfg.char or {}).combat or {}).weapon == "fists" then
-    wearing[#wearing + 1] = M.FISTS
-  end
+  local stock = M.upgradeStock()
+  local wearing = stock.wearing
   if #wearing == 0 then out[#out + 1] = { { C.dim, "type eq and look at your gear first (sbo eq learn does it in one go)" } }; return out end
   if not M.combatModel(nil, nil) then
     out[#out + 1] = { { C.dim, "type eq once: Oven works out what each swap changes from the numbers it shows (damage, accuracy, AR…)" } }
@@ -7517,43 +7611,9 @@ function M.upgradeLines(width, all, role, src, maxLvl, kind)
   local shown = 0
   local links = {}
   M.lastUpgrades = {}
-  local mix = M.roleMix()
   local function section(atLevel, hi, future)
-  local pairsToRank = {}
-  for i, cur in ipairs(wearing) do
-    for _, r in ipairs(byWorn[cur.worn] or {}) do
-      local it, rl = M.items[r.name], tonumber(r.level)
-      if it and not isWorn[r.name] and (all or carried[r.name])
-          and (not hi or not rl or rl <= hi)
-          and (src ~= "eqdb" or M.fromEqdb(it))
-          and (not kind or M.weaponKind(it) == kind) then
-        local usable, _, unknown = M.itemUsable(it, atLevel)
-        if usable and (not future or (rl and rl > lvl) or not M.itemUsable(it, myLvl)) then
-          local v, m = M.upgradeValue(cur, it, w, role, atLevel)
-          if v then
-            local active = m.offense and m.offense.martialActive
-            local alt = active and (role == "offense" and active or
-              (not role and v + (active - m.offense.pct) * (mix.offense or 1)))
-            local borderline = alt and (math.min(v, alt) <= 0.05 and math.max(v, alt) > 0.05)
-            local review = m.incompleteWeapon == true or borderline == true or (v <= 0.05 and m.unscoredGain)
-            local tradeoff = not role and m.armorLoss and m.offense and not m.offense.unreliable and m.offense.pct > 0.05
-            if v > 0.05 or kind or review or tradeoff then
-              pairsToRank[#pairsToRank + 1] = { i = i, name = r.name, score = tradeoff and m.offense.pct or v,
-                model = m, unknown = unknown, review = review, tradeoff = tradeoff }
-            end
-          end
-        end
-      end
-    end
-  end
-  -- Rank every candidate/position pair, then keep the strongest distinct swaps.
-  table.sort(pairsToRank, function(a, b)
-    if a.review ~= b.review then return not a.review end
-    if (#a.unknown == 0) ~= (#b.unknown == 0) then return #a.unknown == 0 end
-    if a.score ~= b.score then return a.score > b.score end
-    if a.i ~= b.i then return a.i < b.i end
-    return a.name < b.name
-  end)
+  local pairsToRank = M.upgradePairs(stock, w, { level = atLevel, limit = hi, future = future,
+    currentLevel = myLvl, currentLimit = lvl, role = role, source = src, kind = kind, carried = carried })
   local picked, used, tradeoffs, usedTradeoffs = {}, {}, {}, {}
   for _, pair in ipairs(pairsToRank) do
     if pair.tradeoff then
@@ -7587,7 +7647,7 @@ function M.upgradeLines(width, all, role, src, maxLvl, kind)
         split[#split + 1] = { pv and pv > 0 and C.plus or (pv and pv < 0 and C.minus or C.dim),
           pv and ((pv > 0 and "▲ " or pv < 0 and "▼ " or "") .. string.format("%.1f%%   ", math.abs(pv))) or "unavailable   " }
       end
-      if pair.review then split[#split + 1] = { C.flag, "Review effects" } end
+      if pair.review then split[#split + 1] = { C.flag, pair.needsInspection and "Needs inspection" or "Review effects" } end
       if #pair.unknown > 0 then
         split[#split + 1] = { C.flag, "Check requirements: " .. table.concat(pair.unknown, ", ") }
       end
@@ -7710,7 +7770,7 @@ function M.upgradeLines(width, all, role, src, maxLvl, kind)
   end
   if shown > 0 then
     out[#out + 1] = { { C.dim, "each swap uses your current gear and eq numbers; offense assumes a neutral opponent" } }
-    out[#out + 1] = { { C.dim, "default ranking uses damage per round and effective hp (sbo eq build role … to lean)" } }
+    out[#out + 1] = { { C.dim, "default ranking uses armor or weapon hit damage first; other stats break ties" } }
     out[#out + 1] = { { C.dim, "review effects means the measured gain depends on incomplete combat data or the swap adds unscored benefits" } }
     out[#out + 1] = { { C.dim, "click one below (or sbo upgrades <number>) for the full comparison" } }
   end
@@ -11671,8 +11731,8 @@ function M.gmcpHandlersList()
     registerAnonymousEventHandler("gmcp.room.info", function() pcall(M.onFightRoom) end),
     -- a new connection: read your aliases again at its first prompt
     registerAnonymousEventHandler("sysConnectionEvent", function() M.aliasesRead, M.aliasesAsked = nil, nil; M.stopLimbo(); M.limboMap = nil; M.stopReagent(); M.stopMobWait() end),
-    registerAnonymousEventHandler("sysDisconnectionEvent", function() M.bossStop(); M.bossCharacter = nil end),
-    registerAnonymousEventHandler("sysConnectionEvent", function() M.bossStop(); M.bossCharacter = nil end),
+    registerAnonymousEventHandler("sysDisconnectionEvent", function() M.bossStop(); M.bossCharacter = nil; M.vendorStop(nil, true) end),
+    registerAnonymousEventHandler("sysConnectionEvent", function() M.bossStop(); M.bossCharacter = nil; M.vendorStop(nil, true) end),
     registerAnonymousEventHandler("gmcp.char.status", function() pcall(M.onGmcpStatus) end),
     -- HP / SP / ST as they change (mid-fight too): redraw the bar
     registerAnonymousEventHandler("gmcp.char.vitals", function() if M.cfg.bar then pcall(M.drawBar) end end),
@@ -11856,6 +11916,7 @@ function M.onSend(_, cmd)
   cmd = M.expandAlias(cmd)
   pcall(M.recordCommand, cmd)
   if M.bossReply then M.bossOnSend(tostring(cmd or "")) end
+  if M.vendorSearch then M.vendorOnSend(cmd) end
   pcall(M.dummyNoteSend, cmd)
   pcall(M.eqdbNoteSend, cmd)
   pcall(M.tempNoteSend, cmd)
@@ -14459,6 +14520,7 @@ function M.onLineWork()
   local prompt = isPromptLine()
   pcall(M.recordLine, line, prompt)
   M.bossLine(line, prompt)
+  if M.vendorSearch and M.vendorLine(line, prompt) and M.cfg.enabled then pcall(deleteLine); return end
   if prompt then
     local pl = M.parsePrompt(line)
     if #pl.vals > 0 or pl.ship then M.lastStatusPrompt = line end
@@ -22010,8 +22072,9 @@ function M.pickupVerdict(it)
   local _, w = M.activeBuild()
   local worn = M.wornLike(it, w)
   if not worn then return end
-  local v, m = M.upgradeValue(worn, it, w)
-  if not v or v <= 0.05 then return end
+  local pair = M.rankUpgrade(worn, it, w, { offenseWeight = M.roleMix().offense or 1 }, {})
+  if not pair or pair.tradeoff or pair.review then return end
+  local m = pair.model
   local bits = {}
   for _, cat in ipairs(M.swapCategories(m)) do
     local t = {}
@@ -22876,6 +22939,232 @@ function M.bossLine(text, prompt)
 end
 end
 
+---------------------------------------------------------------------------
+-- Match database upgrades against the Bazaar's current asking prices.
+---------------------------------------------------------------------------
+do
+local function vendorNumber(s)
+  return s and s:match("^%d[%d,]*$") and tonumber((s:gsub(",", "")))
+end
+
+local function showVendorResults(V, problem)
+  local width = M.cfg.window and M.viewCols() or columns("main")
+  local out = { header("gear", "", width, ("Bazaar upgrades  (%s–%s gp)"):format(commas(V.min), commas(V.max))) }
+  if problem then out[#out + 1] = { { C.flag, problem } } end
+  local checked = 0
+  for _ in pairs(V.checked) do checked = checked + 1 end
+  if V.complete then checked = #V.candidates end
+  out[#out + 1] = { { C.dim, ("%d of %d database candidates checked"):format(checked, #V.candidates) } }
+
+  local links, count = {}, 0
+  for _, group in ipairs({ "Upgrades", "Trade-offs", "Needs inspection" }) do
+    local heading
+    for _, pair in ipairs(V.candidates) do
+      local it = M.items[pair.name]
+      local copyDependent = it and #(it.relicAffects or {}) > 0
+      local category = pair.tradeoff and "Trade-offs" or
+        (pair.review or #pair.unknown > 0 or copyDependent) and "Needs inspection" or "Upgrades"
+      local offers = V.offers[pair.name:lower()]
+      if group == category and offers then
+        if not heading then out[#out + 1] = { { C.title, group } }; heading = true end
+        count = count + 1
+        table.sort(offers, function(a, b)
+          if a.price ~= b.price then return a.price < b.price end
+          return a.vendor < b.vendor
+        end)
+        out[#out + 1] = { { C.item, pair.name }, { C.dim, " replaces " }, { C.item, pair.old } }
+        if #pair.unknown > 0 then
+          out[#out + 1] = { { C.flag, "  Check requirements: " .. table.concat(pair.unknown, ", ") } }
+        end
+        if copyDependent then out[#out + 1] = { { C.flag, "  Check this copy's relics." } } end
+        for _, cat in ipairs(M.swapCategories(pair.model)) do
+          local row = { { C.key, "  " .. cat[1] .. " " } }
+          addAll(row, cat[2])
+          out[#out + 1] = row
+        end
+        for _, offer in ipairs(offers) do
+          out[#out + 1] = { { C.num, "  " .. commas(offer.price) .. " gp" },
+            { C.text, ("  vendor #%d · %s · %s"):format(offer.vendor, offer.shop, offer.owner) } }
+        end
+        local old, name = pair.old, pair.name
+        links[#links + 1] = { "Compare " .. name, function() M.compareUpgrade(old, name) end }
+      end
+    end
+  end
+  if count == 0 then out[#out + 1] = { { C.text, "No matching offers in the captured listings." } }
+  else out[#out + 1] = { { C.dim, "Compared using database stats. Inspect the listed copy for rolled stats and relics." } } end
+  M.viewOut(out, links)
+end
+
+function M.vendorStop(problem, quiet)
+  local V = M.vendorSearch
+  if not V then return end
+  M.vendorSearch = nil
+  if V.timer then killTimer(V.timer) end
+  if not quiet then
+    if M.inLine then tempTimer(0, function() showVendorResults(V, problem) end)
+    else showVendorResults(V, problem) end
+  end
+  return true
+end
+
+local function vendorTimeout(V, seconds)
+  if V.timer then killTimer(V.timer) end
+  V.timer = tempTimer(seconds, function()
+    if M.vendorSearch == V then M.vendorStop("Vendor search timed out.") end
+  end)
+end
+
+local function sendVendorSearch(V, query)
+  V.rows, V.pager, V.reply, V.searching = 0, false, nil, true
+  V.cmd = "vendor search " .. query
+  vendorTimeout(V, 15)
+  M.sendOwn(V.cmd, false)
+end
+
+-- Use a literal word fragment from the listing's short name. The server
+-- searches short descriptions as well as keywords. Match the full name locally.
+local function vendorQueries(candidates)
+  local groups, queries = {}, {}
+  for _, pair in ipairs(candidates) do
+    local word = ""
+    for part in pair.name:gmatch("[%w]+") do if #part > #word then word = part end end
+    if #word >= 2 then
+      local query = "*" .. word:lower():sub(1, 38) .. "*"
+      if not groups[query] then
+        groups[query] = {}
+        queries[#queries + 1] = query
+      end
+      groups[query][#groups[query] + 1] = pair.name:lower()
+    end
+  end
+  return queries, groups
+end
+
+local function nextVendorSearch(V)
+  V.index = V.index + 1
+  local q = V.queries[V.index]
+  if not q then
+    local checked = 0
+    for _ in pairs(V.checked) do checked = checked + 1 end
+    local problem = checked < #V.candidates and "Some candidates could not be checked against a complete vendor reply." or nil
+    return M.vendorStop(problem)
+  end
+  V.searching = false
+  if V.timer then killTimer(V.timer) end
+  V.timer = tempTimer(0.5, function()
+    if M.vendorSearch ~= V then return end
+    local why = M.busyWhy(M.lastStatusPrompt or M.lastPromptText)
+    if why then return M.vendorStop("Vendor search stopped: " .. why) end
+    sendVendorSearch(V, q)
+  end)
+end
+
+local function finishVendorSearch(V, count, cap)
+  local full = count == V.rows and (not cap or count < cap)
+  if V.index == 0 then
+    if full and count > 0 then
+      V.complete = true
+      return M.vendorStop()
+    end
+    V.queries, V.groups = vendorQueries(V.candidates)
+    M.say(("checking Bazaar stock with %d narrower searches"):format(#V.queries))
+  elseif full then
+    for _, key in ipairs(V.groups[V.queries[V.index]]) do V.checked[key] = true end
+  end
+  nextVendorSearch(V)
+end
+
+function M.vendorOnSend(cmd)
+  local V = M.vendorSearch
+  if not V then return end
+  local text = trim(tostring(cmd or "")):lower()
+  if V.cmd and text == V.cmd then V.cmd = nil; return end
+  if V.pager and text == "c" then
+    V.pager = false
+    vendorTimeout(V, 15)
+    return
+  end
+  M.vendorStop("Vendor search interrupted by another command.")
+end
+
+function M.vendorLine(text, prompt)
+  local V = M.vendorSearch
+  if not V or not V.searching then return end
+  local t = trim(text)
+  if t:match("^%[C%]ontinue %[R%]edraw %[B%]ack %[E%]xit:") then
+    V.pager = true
+    vendorTimeout(V, 120)
+    return
+  end
+  local n, max = t:match("^A total of %[(%d[%d,]*)%] items? out of a maximum of (%d[%d,]*)%.$")
+  if n then
+    finishVendorSearch(V, vendorNumber(n), vendorNumber(max))
+    return true
+  end
+  if t:match("^No items .*found") or t:match("^No matching items") then
+    finishVendorSearch(V, 0)
+    return true
+  end
+  local name, gold, vendor, shop, owner = t:match("^%* Item '(.*)' %[(%d[%d,]*) gp%], found with vendor #(%d+): '(.*)', leased by (.+)%.$")
+  if name then
+    V.rows = V.rows + 1
+    local price, key = vendorNumber(gold), name:lower()
+    if V.names[key] and price >= V.min and price <= V.max then
+      local offerKey = key .. "|" .. vendor .. "|" .. price
+      if not V.seen[offerKey] then
+        V.seen[offerKey] = true
+        V.offers[key] = V.offers[key] or {}
+        table.insert(V.offers[key], { price = price, vendor = tonumber(vendor), shop = shop, owner = owner })
+      end
+    end
+    return true
+  end
+  if prompt or t:match("^.-<%d+hp%s+%d+sp%s+%d+st>$") then
+    if not V.pager then
+      if V.reply and V.reply:match("^You had better stand up") then
+        M.vendorStop(V.reply)
+      elseif V.index > 0 or V.rows > 0 or V.reply then
+        finishVendorSearch(V, -1)
+      else
+        M.vendorStop("The game did not return vendor listings.")
+      end
+    end
+  elseif t ~= "" and not V.reply then V.reply = t end
+end
+
+function M.vendorUpgrades(args)
+  local lo, hi = args:match("^(%S+)%s+(%S+)$")
+  lo, hi = vendorNumber(lo), vendorNumber(hi)
+  if not lo or not hi or lo > hi then return M.say("usage: sbo vendor upgrades <min gp> <max gp>") end
+  if M.vendorSearch then return M.say("a Bazaar search is already running - sbo stop cancels it") end
+  if M.bossReply then return M.say("wait for the boss reply before searching the Bazaar") end
+  local why = M.busyWhy(M.lastStatusPrompt or M.lastPromptText)
+  if why then return M.say("can't search the Bazaar while " .. why) end
+  if not M.mayAutoSend() then return end
+  local c = M.cfg.char or {}
+  local level = tonumber(c.total or c.level)
+  local stock = M.upgradeStock()
+  if #stock.wearing == 0 or not M.combatModel(nil, nil) then
+    return M.say("type eq and let Oven inspect your equipped gear first")
+  end
+  local _, w = M.activeBuild()
+  local candidates, names = {}, {}
+  for _, pair in ipairs(M.upgradePairs(stock, w, { level = level, limit = M.wearMax(level) })) do
+    local key = pair.name:lower()
+    if not names[key] then
+      names[key] = true
+      candidates[#candidates + 1] = pair
+    end
+  end
+  if #candidates == 0 then return M.say("no wearable upgrade candidates in the item database") end
+  local V = { min = lo, max = hi, candidates = candidates, names = names, index = 0, checked = {}, offers = {}, seen = {} }
+  M.vendorSearch = V
+  M.say(("checking Bazaar stock for %d database candidates"):format(#candidates))
+  sendVendorSearch(V, "****")
+end
+end
+
 local function legacy(cmd) return M.legacyCommand(cmd) end
 
 -- each entry: name, args (shown), desc, run(rest); a group has subs (and may have run for no sub)
@@ -22889,6 +23178,9 @@ M.CMDS = {
       if who and (r:sub(1, 1) == "@" or M.isFriend(who)) then return M.friendWhere(who, true) end
       return M.mapRun(r, true)
     end },
+  { name = "vendor", desc = "match your database upgrades against Bazaar stock", subs = {
+    { name = "upgrades", args = "<min gp> <max gp>", desc = "find offers in this price range", run = M.vendorUpgrades },
+  } },
   { name = "boss", desc = "look up bosses and track kills credited by Materia Magica", subs = {
     { name = "find", args = "[tier] <text>", desc = "search the catalog by name or clue", run = M.bossFind },
     { name = "next", args = "<tier> [text]", desc = "show the first eligible boss matching your search", run = function(r)
@@ -23520,6 +23812,7 @@ function M.stopAll()
   local function units(n, unit) return n .. " " .. unit .. (n == 1 and "" or "s") end
 
   if M.bossStop() then report("BOSS") end
+  if M.vendorStop(nil, true) then report("BAZAAR") end
   local W, R, L = M.mobWait, M.reagentRun, M.limbo
   if W then M.stopMobWait(); report("WAIT", W.started, units(W.checks or 0, "room check"), W.mob) end
   if R then M.stopReagent(); report("REAGENT", R.started, M.reagentStopStats(R)) end

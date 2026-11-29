@@ -4163,6 +4163,143 @@ def upgrade_armor_tradeoffs():
 
 
 @test
+def upgrade_primary_stats_first():
+    o = Oven()
+    o.lua("""
+      sbo.noteCombat({ "100 Damage: (+90 from weapon) (+10 from skill & strength)",
+                        "75 Accuracy: (+24 from weapon) (+25 from weapon skill)",
+                        "22% Critical Hit chance:" })
+      sbo.cfg.char.total = 230
+      sbo.cfg.maxes = { hp = 1600 }
+      sbo.cfg.arLoc = { torso = 50, arms = 35 }
+      local function armor(name, ar, accuracy)
+        sbo.remember({ name = name, type = "armor", worn = "on the body", level = 100,
+          ar = ar, affects = { { "accuracy", tostring(accuracy) } } })
+      end
+      local function weapon(name, damage, accuracy)
+        sbo.remember({ name = name, type = "weapon", worn = "wielded as a weapon", level = 100,
+          weapon = { name = "hook", stats = {
+            { "Damage", tostring(damage + 10), { { tostring(damage), "weapon" }, { "+10", "skill & strength" } } },
+            { "Accuracy", tostring(accuracy + 25), { { tostring(accuracy), "weapon" }, { "+25", "weapon skill" } } }
+          } } })
+      end
+      armor("old breastplate", 22, 0)
+      armor("more armor", 25, -15)
+      armor("less extra armor", 24, 80)
+      armor("worse armor", 12, 95)
+      weapon("old hook", 90, 24)
+      weapon("heavy hitter", 95, 8)
+      weapon("accurate hook", 94, 45)
+      weapon("weak hook", 85, 60)
+      sbo.eqNames = { "old breastplate", "old hook" }
+      function ranked()
+        local _, w = sbo.activeBuild()
+        return sbo.upgradePairs(sbo.upgradeStock(), w, { level = 230, limit = 230 })
+      end
+    """)
+    pairs = list(o.ev("ranked()").values())
+    armor = [p for p in pairs if p.old == "old breastplate" and not p.tradeoff]
+    hooks = [p for p in pairs if p.old == "old hook"]
+    assert [p.name for p in armor] == ["more armor", "less extra armor"]
+    assert [p.name for p in hooks] == ["heavy hitter", "accurate hook"]
+    assert next(p for p in pairs if p.name == "worse armor").tradeoff
+    o.lua("""
+      sbo.remember({ name = "equal armor, better recovery", type = "armor", worn = "on the body",
+        level = 100, ar = 22, affects = { { "hp-regen", "20" } } })
+    """)
+    assert any(p.name == "equal armor, better recovery" for p in o.ev("ranked()").values())
+
+
+@test
+def vendor_upgrades_uses_every_candidate():
+    o = Oven()
+    o.lua("""
+      sbo.lastStatusPrompt = "<1653hp 1686sp 1600st>"
+      gmcp.char = { status = { state = "playing" } }
+      sbo.cfg.char = { total = 234, combat = { damage = 168, accuracy = 75 } }
+      sbo.cfg.maxes = { hp = 1653 }
+      sbo.cfg.arLoc = { torso = 52, arms = 33 }
+      local function armor(name, ar, relics)
+        sbo.remember({ name = name, type = "armor", worn = "on the body", level = 110,
+          ar = ar, relicAffects = relics })
+      end
+      armor("worn breastplate", 22)
+      armor("Divusmors' Clawguards", 25)
+      armor("the claws of a dracolich", 23, { { "hp", "3" } })
+      sbo.eqNames = { "worn breastplate" }
+      sent = {}
+      send = function(cmd) sent[#sent+1] = cmd; sbo.onSend(nil, cmd) end
+      sbo.viewOut = function(lines)
+        local text = {}
+        for _, row in ipairs(lines) do
+          local parts = {}
+          for _, seg in ipairs(row) do parts[#parts+1] = seg[2] end
+          text[#text+1] = table.concat(parts)
+        end
+        report = table.concat(text, "\\n")
+      end
+      function startVendor()
+        sbo.command("vendor upgrades 10,000 250,000")
+        assert(sent[#sent] == "vendor search ****")
+      end
+      function fireVendorTimer()
+        local id = assert(sbo.vendorSearch.timer)
+        local callback = timers[id][2]
+        timers[id] = nil
+        callback()
+      end
+    """)
+    o.lua("startVendor()")
+    o.feed(
+        "* Item 'Divusmors' Clawguards' [240,000 gp], found with vendor #38: 'A Shop', leased by Seller.",
+        "* Item 'Divusmors' Clawguards' [2,000,000 gp], found with vendor #39: 'Another Shop', leased by Seller.",
+        "* Item 'the claws of a dracolich' [100,000 gp], found with vendor #60: 'Someone's shop', leased by Seller.",
+        "* Item 'the claws of a dracolich' [100,000 gp], found with vendor #61: 'The shop', leased by Clan 166, A Clan.",
+        "* Item 'the claws of a dracolich' [130,000 gp], found with vendor #52: 'The shop', leased by Seller.",
+        "A total of [5] items out of a maximum of 2500.",
+    )
+    o.lua("runTimers()")
+    report = o.ev("report")
+    assert "2 of 2 database candidates checked" in report
+    assert "Divusmors' Clawguards" in report and "240,000 gp" in report and "2,000,000 gp" not in report
+    assert "Needs inspection" in report and "Check this copy's relics" in report
+    assert "vendor #60" in report and "vendor #61" in report and "vendor #52" in report
+    assert "Clan 166, A Clan" in report and "Someone's shop" in report
+
+    o.lua("startVendor()")
+    o.feed("You must provide a longer search string.", "[SAFE]<1653hp 1686sp 1600st>")
+    o.lua("fireVendorTimer()")
+    assert o.ev("sent[#sent]") == "vendor search *clawguards*"
+    o.feed(
+        "* Item 'Divusmors' Clawguards' [250,000 gp], found with vendor #38: 'A Shop', leased by Seller.",
+        "[C]ontinue [R]edraw [B]ack [E]xit:",
+    )
+    o.lua('send("c")')
+    assert o.ev("sbo.vendorSearch")
+    o.feed("A total of [1] item out of a maximum of 2500.")
+    o.lua("fireVendorTimer()")
+    assert o.ev("sent[#sent]") == "vendor search *dracolich*"
+    o.feed("A total of [2] items out of a maximum of 2500.")
+    o.lua("runTimers()")
+    assert "1 of 2 database candidates checked" in o.ev("report")
+    assert "could not be checked" in o.ev("report")
+
+    o.lua("startVendor()")
+    o.feed(
+        "* Item 'Divusmors' Clawguards' [10,000 gp], found with vendor #38: 'A Shop', leased by Seller.",
+        "A total of [1] item out of a maximum of 1.",
+    )
+    o.lua("fireVendorTimer()")
+    assert o.ev("sent[#sent]") == "vendor search *clawguards*"
+    o.lua('sbo.command("stop")')
+    assert not o.ev("sbo.vendorSearch")
+
+    o.lua('startVendor(); send("look")')
+    assert "interrupted" in o.ev("report")
+    assert not o.ev("sbo.vendorSearch")
+
+
+@test
 def upgrades_up_to_a_level():
     # sbo upgrades eqdb 175: what you can wear now, then what's better up to that level in its own section
     o = Oven()
