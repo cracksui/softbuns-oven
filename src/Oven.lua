@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.104"
+M.version = "1.99.105"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -18750,6 +18750,31 @@ function M.runTargets(q)
   return order, fromNotes
 end
 
+-- Names verified against the map and the game's where-is and signpost listings.
+M.goDestinations = {
+  ["arien'dyth"] = { run = "ariendyth" },
+  ["desert thorn"] = { run = "desertthorn" },
+  ["emperor's crossroads"] = { run = "emperorscrossroads" },
+  ["frost giant's keep"] = { run = "frostgiantskeep" },
+  ["hall of honor"] = { run = "hallofhonor" },
+  ["new kolvir"] = { run = "newkolvir" },
+  ["new rigel"] = { run = "newrigel" },
+  ["pirate's cove"] = { run = "piratescove" },
+  ["rune forest"] = { run = "runeforest" },
+  ["sigil underground"] = { area = "Sigil Underground" },
+  ["smuggler's gulch"] = { run = "smugglersgulch" },
+  ["tavern of the boars"] = { run = "tavernoftheboars" },
+  ["temple crypt"] = { room = 23834, where = "crypts", area = "Towne of Rune" },
+  ["the desert oasis"] = { run = "desertoasis" },
+  ["the towne of new rigel"] = { run = "newrigel" },
+  ["the towne of xaventry"] = { run = "xaventry" },
+  ["tower of art"] = { run = "towerofart" },
+  ["towne of decara"] = { run = "decara" },
+  ["towne of rune"] = { run = "rune" },
+  ["traveler's retreat"] = { run = "travelersretreat" },
+}
+M.goDestinations["temple crypts"] = M.goDestinations["temple crypt"]
+
 -- planned: from sbo go (a run's name is then a destination, planned like any trip); sbo run <name> and the
 -- run links just run it
 function M.mapRun(arg, planned) return M.withPathMemo(M.mapRunNow, arg, planned) end
@@ -18760,16 +18785,17 @@ function M.mapRunNow(arg, planned)
   if q == "" then return say("usage: sbo go <trainer|shop|quest|… or part of a name or room # >  (sbo map find <what> lists them)") end
   if q == "stop" then return M.command("map stop") end
   if tonumber(q) then return M.goTo(tonumber(q)) end
-  local keyword = q:lower()
+  local name = q:lower():gsub("%s+", " ")
+  local dest = not all and M.goDestinations[name]
   local runs = not all and M.runNames() or {}
-  local function goSign(sign)
+  local sign = runs[name] and name or (dest and runs[dest.run] and dest.run)
+  if sign then
     -- a signpost run's name (sbo go sigil): where that run ends - planned like any trip (rides, runs, the
     -- question first), not just walked
     local e = M.runData().ends[sign]
     if e and M.cfg.map and M.mapRoom and (roomExists(e) or M.isWildRoom(e)) then return M.goTo(e) end
     return M.runFrom(sign)
   end
-  if runs[keyword] then return goSign(keyword) end
   if not M.cfg.map then return say("map following is off - sbo config map on first") end
   local here = M.mapRoom or M.currentRoom()
   if not here then return say("Oven doesn't know where you are yet - move one room first") end
@@ -18785,85 +18811,51 @@ function M.mapRunNow(arg, planned)
     M.goWhereDone = nil
     if not ok then say("couldn't plan: " .. tostring(err)) end
   end
-  local single = keyword:match("^[%w%-]+$")
-  local targets, fromNotes
-  local words = " " .. keyword:gsub("[^%w%-]+", " "):gsub("^ ", ""):gsub(" $", "") .. " "
-  local tryAlias = not single and not all and not M.goWhereDone
-  if tryAlias then
-    targets, fromNotes = M.runTargets(q)
-    for _, target in ipairs(targets) do
-      if target.rank == 0 or target.rank == 0.6 or (getRoomName(target.id) or ""):lower() == keyword then
-        tryAlias = false
-        break
-      end
-    end
-  end
-  local list, feature, listSaysNo
-  if not all and not M.goWhereDone and not inWilds and area and (single or tryAlias) and not M.busyWhy(M.lastStatusPrompt) then
-    list = M.whereList(area)
-    if list == nil then
-      return M.quietly("where is", "where", function()
-        if M.whereList(area) ~= nil then M.mapRunNow(arg, planned) else goOn() end
+  if dest and dest.room then
+    if roomExists(dest.room) then return M.goTo(dest.room) end
+    if not M.goWhereDone and not inWilds and area == dest.area and not M.busyWhy(M.lastStatusPrompt) then
+      return M.quietly("where is " .. dest.where, "where", function(lines)
+        local dirs = M.whereDirs(lines, dest.where)
+        local function atLandmark()
+          M.notifyWalk("at the crypts landmark - the entrance is not mapped yet")
+        end
+        if dirs then return M.walkDirs(dirs, atLandmark) end
+        for _, line in ipairs(lines or {}) do
+          if trim(line) == "It is right in front of you." then return atLandmark() end
+        end
+        say("the game did not give directions to " .. dest.where)
       end)
     end
-    feature = single and list and M.whereListHas(list, keyword)
-    listSaysNo = not feature
+    return say("Temple Crypt entrance is not mapped - use where is crypts in the Towne of Rune")
   end
-  if tryAlias then
-    local choices, chosenWhere, chosenRun = {}, nil, nil
-    for _, f in ipairs(list or {}) do
-      if words:find(" " .. f .. " ", 1, true) then
-        choices[#choices + 1], chosenWhere = "where is " .. f, f
-      end
+  local listSaysNo = false
+  if not all and not M.goWhereDone and not inWilds and area and q:match("^[%w%-]+$") and not M.busyWhy(M.lastStatusPrompt) then
+    local list = M.whereList(area)
+    listSaysNo = list == false or (list and not M.whereListHas(list, q)) or false
+    if list == nil then
+      return M.quietly("where is", "where", function() M.mapRunNow(arg, planned) end)
     end
-    local compact = words:gsub(" ", "")
-    for name in pairs(runs) do
-      if name == compact or words:find(" " .. name .. " ", 1, true) then
-        choices[#choices + 1], chosenRun = "run " .. name, name
-      end
-    end
-    if #choices > 1 then
-      table.sort(choices)
-      return say("which destination? " .. table.concat(choices, ", "))
-    end
-    if chosenRun then return goSign(chosenRun) end
-    feature = chosenWhere
-  end
-  if feature then
-    return M.quietly("where is " .. feature, "where", function(lines)
-      local dirs = M.whereDirs(lines, feature)
-      local atFeature = false
-      if tryAlias and not dirs then
-        for _, line in ipairs(lines or {}) do
-          if trim(line) == "It is right in front of you." then atFeature = true; break end
+    local f = list and M.whereListHas(list, q)
+    if f then
+      return M.quietly("where is " .. f, "where", function(lines)
+        local dirs = M.whereDirs(lines, f)
+        if dirs then
+          M.say("where is " .. f .. ": " .. dirs .. " - walking it")
+          return M.walkDirs(dirs, function() M.notifyWalk("arrived") end)
         end
-      end
-      if not dirs and not atFeature then return goOn() end
-      if tryAlias then
-        local landing = atFeature and here or M.followDirs(here, dirs)
-        local exits = landing and roomExists(landing) and getRoomExits(landing)
-        local entrance
-        local requested = keyword:gsub("^the ", ""):gsub("s$", "")
-        for direction, id in pairs(exits or {}) do
-          if roomExists(id) then
-            local _, zone = M.placeOf(id)
-            local recorded = M.dbRow("SELECT zone FROM room_xy WHERE room = %s", id)
-            local name = ((recorded and recorded.zone) or zone or ""):lower():gsub("^the ", "")
-            if name ~= "" and name ~= (area or ""):lower():gsub("^the ", "")
-                and name:gsub("s$", "") == requested then
-              if entrance then entrance = nil; break end
-              entrance = DIR_FULL[direction] or direction
-            end
-          end
-        end
-        if entrance then dirs = dirs and (dirs .. ", " .. entrance) or entrance end
-      end
-      if not dirs then return M.notifyWalk("arrived at " .. feature) end
-      M.say("where is " .. feature .. ": " .. dirs .. " - walking it")
-      return M.walkDirs(dirs, function() M.notifyWalk("arrived") end)
-    end)
+        goOn()
+      end)
+    end
   end
-  if not targets then targets, fromNotes = M.runTargets(q) end
+  local targets, fromNotes = M.runTargets(dest and dest.area or q)
+  if dest and dest.area then
+    local exact = {}
+    for _, target in ipairs(targets) do
+      if target.rank == 0 or target.rank == 0.6 then exact[#exact + 1] = target end
+    end
+    if #exact == 0 then return say("no mapped destination for " .. dest.area) end
+    targets = exact
+  end
   if #targets == 0 or (not fromNotes and #M.whereAreas(q) > 0) then
     -- a feature the game knows by name in the place you're in (where is food): its path, walked
     if not all and not listSaysNo and not M.goWhereDone and (#M.whereAreas(q) > 0 or #targets == 0) and q:match("^[%w%-]+$") and M.whereGo(q) then return end

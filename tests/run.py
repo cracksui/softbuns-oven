@@ -6375,16 +6375,12 @@ def go_asks_where_is_first():
 
 
 @test
-def go_resolves_learned_shorthand():
+def go_resolves_verified_destinations():
     o = Oven()
     o.lua("""
-      MAPSTUB({[10452] = {w = 10584}, [10584] = {n = 23834}, [23834] = {s = 10584}})
-      getRoomExits = function(r)
-        return ({[10452] = {west = 10584}, [10584] = {north = 23834}})[r] or {}
-      end
-      getRoomArea = function(id) return id == 23834 and 2 or 1 end
-      getRoomAreaName = function(id) return id == 2 and "Temple Crypt" or "Towne of Rune" end
-      getRoomName = function(id) return id == 23834 and "Entrance to the Crypts" or "room" end
+      MAPSTUB({[10452] = {w = 10584}, [10584] = {}, [15572481] = {}})
+      getRoomArea = function(id) return id == 15572481 and 2 or 1 end
+      getRoomAreaName = function(id) return id == 2 and "Sigil Underground" or "Towne of Rune" end
       sbo.cfg.map = true; sbo.mapRoom = 10452
       gmcp.room = {info = {num = "10452", wilds = "false", zone = "Towne of Rune"}}
       sbo.busyWhy = function() end
@@ -6392,27 +6388,40 @@ def go_resolves_learned_shorthand():
       sbo.walkDirs = function(dirs) WALKED = dirs end
       sbo.runFrom = function(name) RUN = name end
       sbo.runNames = function() return {sigil = true, towerofart = true} end
-      sbo.runTargets = function() return {} end
-      sbo.dbx("INSERT INTO where_features (area, feature) VALUES ('Towne of Rune', 'crypts')")
+      sbo.goTo = function(ids) GONE = type(ids) == "table" and ids[1] or ids end
       sbo.command("go Temple Crypts")
     """)
-    eq(o.ev("ASKED"), "where is crypts", "known local shorthand")
+    eq(o.ev("ASKED"), "where is crypts", "verified Rune shorthand works without learned features")
     o.lua('QFN({"You sense that crypts may be located w."})')
-    eq(o.ev("WALKED"), "w, north", "mapped crossing from the Rune landmark")
-    o.lua('getRoomExits = function() return {west = 10584} end; QFN({"You sense that crypts may be located w."})')
     eq(o.ev("WALKED"), "w", "landmark only when there is no mapped entrance")
-    o.lua('ASKED = nil; sbo.command("go Sigil Underground")')
-    eq((o.ev("RUN"), o.ev("ASKED")), ("sigil", None), "whole-word signpost shorthand")
-    o.lua('RUN = nil; sbo.command("go Tower of Art")')
-    eq(o.ev("RUN"), "towerofart", "compact signpost name")
-    o.lua('RUN = nil; sbo.command("go Sigil Crypts")')
-    assert not o.ev("RUN") and not o.ev("ASKED")
     o.lua("""
-      sbo.runTargets = function() return {{id = 23834, why = "Temple Crypts", rank = 0.6}}, true end
-      sbo.goTo = function(ids) GONE = ids[1] end
+      ASKED = nil
+      gmcp.room.info.zone = "Sigil"
       sbo.command("go Temple Crypts")
     """)
-    eq((o.ev("GONE"), o.ev("ASKED")), (23834, None), "exact mapped area takes precedence")
+    assert not o.ev("ASKED") and not o.ev("GONE")
+    o.lua("""
+      local known = roomExists
+      roomExists = function(id) return id == 23834 or known(id) end
+      sbo.command("go Temple Crypts")
+    """)
+    eq((o.ev("GONE"), o.ev("ASKED")), (23834, None), "mapped entrance is the destination")
+    o.lua('GONE = nil; sbo.command("go Sigil Underground")')
+    assert not o.ev("GONE") and not o.ev("RUN")
+    o.lua("""
+      sbo.runTargets = function(q)
+        assert(q:lower() == "sigil underground")
+        return {{id = 15572481, why = "Sigil Underground (a way in)", rank = 0.6}}, true
+      end
+      sbo.command("go Sigil Underground")
+    """)
+    eq((o.ev("GONE"), o.ev("RUN")), (15572481, None), "use the separate underground map area")
+    o.lua('sbo.command("go Sigil")')
+    eq(o.ev("RUN"), "sigil", "exact signpost name still works")
+    o.lua('sbo.command("go Tower of Art")')
+    eq(o.ev("RUN"), "towerofart", "verified signpost alias")
+    o.lua('RUN = nil; sbo.runTargets = function() return {} end; sbo.command("go Sigil Crypts")')
+    assert not o.ev("RUN") and not o.ev("ASKED")
 
 
 @test
