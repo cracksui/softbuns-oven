@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.97"
+M.version = "1.99.99"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -6777,12 +6777,17 @@ function M.combatModel(old, new)
   -- each location weighed by the damage a blow there does (help 1085: head 120%… tail 50%);
   -- every location equally likely to be hit (no help page says otherwise)
   local n, m1, m2 = 0, 0, 0
+  res.armorHits = {}
   for loc, ar in pairs(locs) do
     local mod = M.BODY_DAMAGE[loc] or 1
-    n = n + mod
     local ar2 = ar + d("ar") + d("ar-" .. loc)
-    m1 = m1 + mod * math.max(0, 1 - ar * rate)
-    m2 = m2 + mod * math.max(0, 1 - ar2 * rate)
+    local before, after = math.max(0, 1 - ar * rate), math.max(0, 1 - ar2 * rate)
+    n = n + mod
+    m1, m2 = m1 + mod * before, m2 + mod * after
+    if before ~= after then
+      res.armorHits[#res.armorHits + 1] = { loc = loc, before = before, after = after }
+      if after > before then res.armorLoss = true end
+    end
   end
   -- resilience (help 1920: "absolute melee damage reduction"): a flat amount off each hit, against how
   -- hard you're actually hit (learned from your fights)
@@ -6909,7 +6914,7 @@ function M.swapCategories(m)
   if m.defense then
     local d = {}
     if m.defense.through then
-      arrow(d, "of a hit gets through", m.defense.through[1] * 100, m.defense.through[2] * 100, pctFmt, "%")
+      arrow(d, "avg. hit gets through", m.defense.through[1] * 100, m.defense.through[2] * 100, pctFmt, "%")
       -- less getting through is better: colour it that way round
       if d[#d] and m.defense.through[2] < m.defense.through[1] then d[#d][1] = C.plus elseif d[#d] then d[#d][1] = C.minus end
     end
@@ -6920,6 +6925,20 @@ function M.swapCategories(m)
       out[#out + 1] = { "Defense", d }
     end
   end
+  local armorHits = {}
+  for _, hit in ipairs(m.armorHits or {}) do armorHits[#armorHits + 1] = hit end
+  table.sort(armorHits, function(a, b) return a.loc < b.loc end)
+  local armor = {}
+  for _, hit in ipairs(armorHits) do
+    local color = hit.after > hit.before and C.minus or C.plus
+    if #armor > 0 then armor[#armor + 1] = { C.dim, " · " } end
+    if hit.before > 0 then
+      armor[#armor + 1] = { color, ("%s hit damage %+.1f%%"):format(hit.loc, (hit.after / hit.before - 1) * 100) }
+    else
+      armor[#armor + 1] = { color, ("%s hit damage 0→%.1f%% gets through"):format(hit.loc, hit.after * 100) }
+    end
+  end
+  if #armor > 0 then out[#out + 1] = { "Armor", armor } end
   local r = {}
   -- each with its own change (not the two averaged)
   local function regen(label, R)
@@ -7517,8 +7536,10 @@ function M.upgradeLines(width, all, role, src, maxLvl, kind)
               (not role and v + (active - m.offense.pct) * (mix.offense or 1)))
             local borderline = alt and (math.min(v, alt) <= 0.05 and math.max(v, alt) > 0.05)
             local review = m.incompleteWeapon == true or borderline == true or (v <= 0.05 and m.unscoredGain)
-            if v > 0.05 or kind or review then
-              pairsToRank[#pairsToRank + 1] = { i = i, name = r.name, score = v, model = m, unknown = unknown, review = review }
+            local tradeoff = not role and m.armorLoss and m.offense and not m.offense.unreliable and m.offense.pct > 0.05
+            if v > 0.05 or kind or review or tradeoff then
+              pairsToRank[#pairsToRank + 1] = { i = i, name = r.name, score = tradeoff and m.offense.pct or v,
+                model = m, unknown = unknown, review = review, tradeoff = tradeoff }
             end
           end
         end
@@ -7533,9 +7554,13 @@ function M.upgradeLines(width, all, role, src, maxLvl, kind)
     if a.i ~= b.i then return a.i < b.i end
     return a.name < b.name
   end)
-  local picked, used = {}, {}
+  local picked, used, tradeoffs, usedTradeoffs = {}, {}, {}, {}
   for _, pair in ipairs(pairsToRank) do
-    if not picked[pair.i] and not used[pair.name] then
+    if pair.tradeoff then
+      if not tradeoffs[pair.i] and not usedTradeoffs[pair.name] then
+        tradeoffs[pair.i], usedTradeoffs[pair.name] = pair, true
+      end
+    elseif not picked[pair.i] and not used[pair.name] then
       picked[pair.i], used[pair.name] = pair, true
     end
   end
@@ -7543,14 +7568,12 @@ function M.upgradeLines(width, all, role, src, maxLvl, kind)
   if not kind then
     for _, pair in ipairs(pairsToRank) do
       local pick = picked[pair.i]
-      if pick and not pick.review and pair.review and not used[pair.name] and not reviewAlternatives[pair.i] then
+      if pick and not pick.review and pair.review and not pair.tradeoff and not used[pair.name] and not reviewAlternatives[pair.i] then
         reviewAlternatives[pair.i], used[pair.name] = pair, true
       end
     end
   end
-  for i, cur in ipairs(wearing) do
-    local pair = picked[i]
-    if pair then
+  local function show(cur, pair, alt)
       local best, bm = pair.name, pair.model
       shown = shown + 1
       local bestIt = M.items[best]
@@ -7633,7 +7656,6 @@ function M.upgradeLines(width, all, role, src, maxLvl, kind)
       if bm and bm.estNames and #bm.estNames > 0 then
         out[#out + 1] = { { C.dim, pad("", 26) .. pad("", 10) .. "not calculated: " .. table.concat(bm.estNames, ", ") } }
       end
-      local alt = reviewAlternatives[i]
       if alt then
         local notes = table.concat(alt.model.estNames, ", ")
         if alt.model.offense and alt.model.offense.martialActive then
@@ -7647,8 +7669,17 @@ function M.upgradeLines(width, all, role, src, maxLvl, kind)
       end
       local n, a, z = shown, cur.name, best
       links[#links + 1] = { string.format("%d. compare %s → %s", n, a, z), function() M.compareUpgrade(a, z, atLevel) end }
+  end
+  for i, cur in ipairs(wearing) do
+    if picked[i] then show(cur, picked[i], reviewAlternatives[i]) end
+  end
+  if next(tradeoffs) then
+    out[#out + 1] = {}
+    out[#out + 1] = { { C.title, "Offense trade-offs" } }
+    for i, cur in ipairs(wearing) do
+      if tradeoffs[i] then show(cur, tradeoffs[i]) end
     end
-   end
+  end
   end
   if maxLvl then
     -- sbo upgrades eqdb 175: what you can wear now, then what's worth aiming for up to that level

@@ -4127,6 +4127,42 @@ def help_facts_laid_out():
 
 
 @test
+def upgrade_armor_tradeoffs():
+    o = Oven()
+    o.lua("""
+      sbo.cfg.char = { total = 220, combat = { damage = 168, accuracy = 75 } }
+      sbo.cfg.maxes = { hp = 1588 }
+      sbo.cfg.arLoc = { head = 53, torso = 52, arms = 33, legs = 48, tail = 50 }
+      sbo.cfg.arRate = 0.75
+      local function armor(name, ar, affects)
+        sbo.remember({ name = name, type = "armor", worn = "on the body", level = 45, ar = ar, affects = affects })
+      end
+      armor("a knight's breastplate", 22)
+      armor("orc platemail", 7, { { "ar-torso", "3" }, { "accuracy", "5" } })
+      armor("a reinforced breastplate", 23)
+      sbo.eqNames = { "a knight's breastplate" }
+      function upgrades(role)
+        local lines = {}
+        for _, row in ipairs(sbo.upgradeLines(100, true, role)) do
+          local line = {}
+          for _, seg in ipairs(row) do line[#line + 1] = seg[2] end
+          lines[#lines + 1] = table.concat(line)
+        end
+        return table.concat(lines, "\\n")
+      end
+    """)
+    main, tradeoffs = o.ev("upgrades(nil)").split("Offense trade-offs")
+    assert "a reinforced breastplate" in main and "orc platemail" not in main, main
+    assert "orc platemail" in tradeoffs and "torso hit damage +14.8%" in tradeoffs, tradeoffs
+    assert "avg. hit gets through" in tradeoffs, tradeoffs
+    eq(o.ev("sbo.lastUpgrades[2].best"), "orc platemail", "trade-off keeps the compare link")
+    offense = o.ev("upgrades('offense')")
+    assert "orc platemail" in offense and "Offense trade-offs" not in offense, offense
+    defense = o.ev("upgrades('defense')")
+    assert "a reinforced breastplate" in defense and "orc platemail" not in defense, defense
+
+
+@test
 def upgrades_up_to_a_level():
     # sbo upgrades eqdb 175: what you can wear now, then what's better up to that level in its own section
     o = Oven()

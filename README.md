@@ -210,6 +210,8 @@ names no number, 10% is assumed - `sbo eq build set weapon:staff 20` sets your o
 weaknesses, which the game reports as you log in (a sahuagin's *maladapted*: disease resistance -25), make
 matching resistances on gear count for more.
 
+Armor comparisons show the estimated damage change for hits to each affected body part. Swaps that improve offense at the cost of armor protection appear under **Offense trade-offs**. Use `sbo upgrades offense` to rank by offense alone.
+
 ## What Oven reads from the game's data (GMCP)
 
 Materia Magica sends some things as data alongside the text, and Oven uses that wherever it can: your level and
