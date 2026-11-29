@@ -4140,6 +4140,7 @@ def upgrade_armor_tradeoffs():
       armor("a knight's breastplate", 22)
       armor("orc platemail", 7, { { "ar-torso", "3" }, { "accuracy", "5" } })
       armor("a reinforced breastplate", 23)
+      armor("a New Kolvir breastplate", 16, { { "stamina", "68" } })
       sbo.eqNames = { "a knight's breastplate" }
       function upgrades(role)
         local lines = {}
@@ -4155,6 +4156,13 @@ def upgrade_armor_tradeoffs():
     assert "a reinforced breastplate" in main and "orc platemail" not in main, main
     assert "orc platemail" in tradeoffs and "torso hit damage +14.8%" in tradeoffs, tradeoffs
     assert "avg. hit gets through" in tradeoffs, tradeoffs
+    o.lua("""
+      local _, w = sbo.activeBuild()
+      local pairs = sbo.upgradePairs(sbo.upgradeStock(), w, { level = 220, limit = 220 })
+      for _, pair in ipairs(pairs) do
+        assert(pair.name ~= "a New Kolvir breastplate", "unscored stamina masked an armor loss")
+      end
+    """)
     eq(o.ev("sbo.lastUpgrades[2].best"), "orc platemail", "trade-off keeps the compare link")
     offense = o.ev("upgrades('offense')")
     assert "orc platemail" in offense and "Offense trade-offs" not in offense, offense

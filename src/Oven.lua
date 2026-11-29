@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.101"
+M.version = "1.99.102"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -7529,7 +7529,7 @@ function M.rankUpgrade(cur, it, w, opt, unknown)
     end
     v = v + (m.casting and m.casting.pct or 0) + (m.recovery and m.recovery.pct or 0)
     if m.armorLoss then
-      if primary > 0.05 or v > 0.05 or m.unscoredGain or
+      if primary > 0.05 or v > 0.05 or
           (m.offense and not m.offense.unreliable and m.offense.pct > 0.05) then
         tradeoff = true
       elseif not opt.kind then return end
