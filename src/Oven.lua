@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.102"
+M.version = "1.99.103"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -7562,7 +7562,8 @@ function M.upgradePairs(stock, w, opt)
       if it and not stock.isWorn[row.name] and (not opt.carried or opt.carried[row.name])
           and (not opt.limit or not level or level <= opt.limit)
           and (opt.source ~= "eqdb" or M.fromEqdb(it))
-          and (not opt.kind or M.weaponKind(it) == opt.kind) then
+          and (not opt.kind or M.weaponKind(it) == opt.kind)
+          and (not opt.accept or opt.accept(it)) then
         local usable, _, unknown = M.itemUsable(it, opt.level)
         if usable and (not opt.future or (level and level > opt.currentLimit) or not M.itemUsable(it, opt.currentLevel)) then
           local pair = M.rankUpgrade(cur, it, w, opt, unknown)
@@ -22947,49 +22948,126 @@ local function vendorNumber(s)
   return s and s:match("^%d[%d,]*$") and tonumber((s:gsub(",", "")))
 end
 
+local function vendorSlot(it)
+  if it.weapon or it.type == "weapon" then return "weapon" end
+  local worn = (it.worn or ""):lower():gsub(" the ", " ")
+  local slot = M.slotByName[worn] or M.slotByName["worn " .. worn]
+  return slot and slot.key or worn
+end
+
+local function vendorFilters(args)
+  local filters = {}
+  while args ~= "" do
+    local key, rest = args:match("^(%a+)%s+(.+)$")
+    if not key then return end
+    key = key:lower()
+    if filters[key] or (key ~= "weapon" and key ~= "slot" and key ~= "attr") then return end
+    local value
+    if rest:sub(1, 1) == '"' then value, args = rest:match('^"([^"]+)"%s*(.*)$')
+    else value, args = rest:match("^(%S+)%s*(.*)$") end
+    if not value then return end
+    filters[key] = value:lower()
+  end
+  if filters.weapon then
+    local known
+    for _, kind in ipairs(M.WEAPON_KINDS) do if kind == filters.weapon then known = true; break end end
+    if not known then return end
+  end
+  if filters.slot and filters.slot ~= "weapon" then
+    local known
+    for _, slot in ipairs(M.slotTable) do if slot.key:lower() == filters.slot then known = true; break end end
+    if not known then return end
+  end
+  if filters.attr and not filters.attr:match("^[%w_*?%-]+$") then return end
+  return filters
+end
+
+local function vendorAttributeMatches(it, pattern)
+  local matches, seen = {}, {}
+  for key in pairs(M.itemFeatures(it)) do
+    local attr = key:match("^attr:(.+)$")
+    if attr and attr:lower():match(pattern) then matches[#matches + 1] = attr; seen[attr:lower()] = true end
+  end
+  for attr in (it.attrs or ""):gmatch("[%w_%-]+") do
+    local key = attr:lower()
+    if not seen[key] and key:match(pattern) then
+      matches[#matches + 1], seen[key] = attr, true
+    end
+  end
+  table.sort(matches)
+  return matches
+end
+
 local function showVendorResults(V, problem)
   local width = M.cfg.window and M.viewCols() or columns("main")
   local out = { header("gear", "", width, ("Bazaar upgrades  (%s–%s gp)"):format(commas(V.min), commas(V.max))) }
   if problem then out[#out + 1] = { { C.flag, problem } } end
+  if V.pager then out[#out + 1] = { { C.dim, "Press e if the game is still waiting at its pager." } } end
   out[#out + 1] = { { C.dim, ("%d of %d database candidates checked"):format(V.checkedCount, #V.candidates) } }
+  if V.filterLabel ~= "" then out[#out + 1] = { { C.dim, V.filterLabel } } end
 
-  local links, count = {}, 0
-  for _, group in ipairs({ "Upgrades", "Trade-offs", "Needs inspection" }) do
-    local heading
-    for _, pair in ipairs(V.candidates) do
-      local it = M.items[pair.name]
-      local copyDependent = it and #(it.relicAffects or {}) > 0
-      local category = pair.tradeoff and "Trade-offs" or
-        (pair.review or #pair.unknown > 0 or copyDependent) and "Needs inspection" or "Upgrades"
-      local offers = V.offers[pair.name:lower()]
-      if group == category and offers then
-        if not heading then out[#out + 1] = { { C.title, group } }; heading = true end
-        count = count + 1
-        table.sort(offers, function(a, b)
-          if a.price ~= b.price then return a.price < b.price end
-          return a.vendor < b.vendor
-        end)
-        out[#out + 1] = { { C.item, pair.name }, { C.dim, " replaces " }, { C.item, pair.old } }
-        if #pair.unknown > 0 then
-          out[#out + 1] = { { C.flag, "  Check requirements: " .. table.concat(pair.unknown, ", ") } }
-        end
-        if copyDependent then out[#out + 1] = { { C.flag, "  Check this copy's relics." } } end
-        for _, cat in ipairs(M.swapCategories(pair.model)) do
-          local row = { { C.key, "  " .. cat[1] .. " " } }
-          addAll(row, cat[2])
-          out[#out + 1] = row
-        end
-        for _, offer in ipairs(offers) do
-          out[#out + 1] = { { C.num, "  " .. commas(offer.price) .. " gp" },
-            { C.text, ("  vendor #%d · %s · %s"):format(offer.vendor, offer.shop, offer.owner) } }
-        end
-        local old, name = pair.old, pair.name
-        links[#links + 1] = { "Compare " .. name, function() M.compareUpgrade(old, name) end }
+  local groups, slots, links = {}, {}, {}
+  for _, pair in ipairs(V.candidates) do
+    if V.offers[pair.name:lower()] then
+      if not groups[pair.slot] then
+        slots[#slots + 1] = pair.slot
+        groups[pair.slot] = {}
       end
+      table.insert(groups[pair.slot], pair)
     end
   end
-  if count == 0 then out[#out + 1] = { { C.text, "No matching offers in the captured listings." } }
-  else out[#out + 1] = { { C.dim, "Compared using database stats. Inspect the listed copy for rolled stats and relics." } } end
+  table.sort(slots)
+  for _, slot in ipairs(slots) do
+    out[#out + 1] = {}
+    out[#out + 1] = { { C.title, (slot:gsub("^%l", string.upper)) } }
+    for _, pair in ipairs(groups[slot]) do
+      local it = M.items[pair.name]
+      local copyDependent = it and #(it.relicAffects or {}) > 0
+      local status = pair.tradeoff and "Trade-off" or
+        (pair.review or #pair.unknown > 0 or copyDependent) and "Needs inspection" or nil
+      local offers = V.offers[pair.name:lower()]
+      table.sort(offers, function(a, b)
+        if a.price ~= b.price then return a.price < b.price end
+        return a.vendor < b.vendor
+      end)
+      out[#out + 1] = {}
+      out[#out + 1] = { { C.key, pad("  Wearing", 13) }, { C.item, pair.old } }
+      local row = { { C.key, pad("  For sale", 13) }, { C.item, pair.name } }
+      if status then row[#row + 1] = { C.flag, "  [" .. status .. "]" } end
+      out[#out + 1] = row
+      if pair.attributes then
+        out[#out + 1] = { { C.key, pad("  Attributes", 13) }, { C.text, table.concat(pair.attributes, ", ") } }
+      end
+      if #pair.unknown > 0 then
+        out[#out + 1] = { { C.flag, "  Check requirements: " .. table.concat(pair.unknown, ", ") } }
+      end
+      if copyDependent then out[#out + 1] = { { C.flag, "  Check this copy's relics." } } end
+      for _, cat in ipairs(M.swapCategories(pair.model)) do
+        local units, unit = {}, {}
+        for _, seg in ipairs(cat[2]) do
+          if seg[2] == " · " then units[#units + 1], unit = unit, {} else unit[#unit + 1] = seg end
+        end
+        if #unit > 0 then units[#units + 1] = unit end
+        for i, line in ipairs(flowUnits(units, math.max(20, width - 13))) do
+          local label = { { C.key, pad("  " .. (i == 1 and cat[1] or ""), 13) } }
+          addAll(label, line)
+          out[#out + 1] = label
+        end
+      end
+      for _, offer in ipairs(offers) do
+        out[#out + 1] = { { C.key, pad("  Price", 13) }, { C.num, commas(offer.price) .. " gp" } }
+        out[#out + 1] = { { C.key, pad("  Vendor", 13) },
+          { C.text, ("#%d · %s · %s"):format(offer.vendor, offer.shop, offer.owner) } }
+      end
+      local old, name = pair.old, pair.name
+      links[#links + 1] = { "Compare " .. name, function() M.compareUpgrade(old, name) end }
+    end
+  end
+  if #links == 0 then out[#out + 1] = { { C.text, "No matching offers in the captured listings." } }
+  else
+    out[#out + 1] = {}
+    out[#out + 1] = { { C.dim, "Compared using database stats. Inspect the listed copy for rolled stats and relics." } }
+  end
   M.viewOut(out, links)
 end
 
@@ -23038,7 +23116,7 @@ local function scheduleVendorSearch(V, fragment)
     if M.vendorSearch ~= V then return end
     local why = M.busyWhy(M.lastStatusPrompt or M.lastPromptText)
     if why then return M.vendorStop("Vendor search stopped: " .. why) end
-    V.rows, V.pager, V.reply, V.searching = 0, false, nil, true
+    V.rows, V.pageAt, V.pager, V.reply, V.searching = 0, 0, false, nil, true
     V.cmd = "vendor search *" .. fragment .. "*"
     M.vendorReadyAt = now() + 7
     vendorTimeout(V, 15)
@@ -23097,7 +23175,7 @@ function M.vendorOnSend(cmd)
   local text = trim(tostring(cmd or "")):lower()
   if V.cmd and text == V.cmd then V.cmd = nil; return end
   if V.pager and text == "c" then
-    V.pager = false
+    V.pager, V.pageAt = false, V.rows
     vendorTimeout(V, 15)
     return
   end
@@ -23119,9 +23197,14 @@ function M.vendorLine(text, prompt)
     return true
   end
   if t:match("^%[C%]ontinue %[R%]edraw %[B%]ack %[E%]xit:") then
-    V.pager = true
-    vendorTimeout(V, 120)
-    return
+    if not V.pager and V.rows > V.pageAt then
+      V.pager = true
+      if V.timer then killTimer(V.timer) end
+      V.timer = tempTimer(0.15, function()
+        if M.vendorSearch == V and V.searching and V.pager then M.sendOwn("c", false) end
+      end)
+    end
+    return true
   end
   local n, max = t:match("^A total of %[(%d[%d,]*)%] items? out of a maximum of (%d[%d,]*)%.$")
   if n then
@@ -23163,9 +23246,12 @@ function M.vendorLine(text, prompt)
 end
 
 function M.vendorUpgrades(args)
-  local lo, hi = args:match("^(%S+)%s+(%S+)$")
+  local lo, hi, options = args:match("^(%S+)%s+(%S+)%s*(.*)$")
   lo, hi = vendorNumber(lo), vendorNumber(hi)
-  if not lo or not hi or lo > hi then return M.say("usage: sbo vendor upgrades <min gp> <max gp>") end
+  local filters = options and vendorFilters(options)
+  if not lo or not hi or lo > hi or not filters then
+    return M.say("usage: sbo vendor upgrades <min gp> <max gp> [weapon <type>] [slot <slot>] [attr <pattern>]")
+  end
   if M.vendorSearch then return M.say("a Bazaar search is already running - sbo stop cancels it") end
   if M.bossReply then return M.say("wait for the boss reply before searching the Bazaar") end
   local why = M.busyWhy(M.lastStatusPrompt or M.lastPromptText)
@@ -23178,17 +23264,32 @@ function M.vendorUpgrades(args)
     return M.say("type eq and let Oven inspect your equipped gear first")
   end
   local _, w = M.activeBuild()
-  local candidates, names = {}, {}
-  for _, pair in ipairs(M.upgradePairs(stock, w, { level = level, limit = M.wearMax(level) })) do
+  local candidates, names, attributes = {}, {}, {}
+  local attrPattern = filters.attr and ("^" .. filters.attr:gsub("%-", "%%-"):gsub("%*", ".*"):gsub("%?", ".") .. "$")
+  local function accepts(it)
+    if filters.weapon and M.weaponKind(it) ~= filters.weapon then return false end
+    if filters.slot and vendorSlot(it):lower() ~= filters.slot then return false end
+    if not attrPattern then return true end
+    attributes[it.name] = attributes[it.name] or vendorAttributeMatches(it, attrPattern)
+    return #attributes[it.name] > 0
+  end
+  for _, pair in ipairs(M.upgradePairs(stock, w, { level = level, limit = M.wearMax(level), accept = accepts })) do
     local key = pair.name:lower()
     if not names[key] then
       names[key] = true
+      pair.slot = vendorSlot(M.items[pair.name])
+      pair.attributes = attributes[pair.name]
       candidates[#candidates + 1] = pair
     end
   end
-  if #candidates == 0 then return M.say("no wearable upgrade candidates in the item database") end
+  if #candidates == 0 then return M.say("no wearable upgrade candidates match in the item database") end
+  local labels = {}
+  for _, key in ipairs({ "weapon", "slot", "attr" }) do
+    if filters[key] then labels[#labels + 1] = key .. " " .. filters[key] end
+  end
   local V = { min = lo, max = hi, candidates = candidates, names = names, fragments = vendorFragments(candidates),
-    checked = {}, checkedCount = 0, tried = {}, minimum = 2, searches = 0, offers = {}, seen = {} }
+    filterLabel = table.concat(labels, " · "), checked = {}, checkedCount = 0, tried = {}, minimum = 2,
+    searches = 0, offers = {}, seen = {} }
   M.vendorSearch = V
   M.say(("checking Bazaar stock for %d database candidates"):format(#candidates))
   nextVendorSearch(V)
@@ -23209,7 +23310,8 @@ M.CMDS = {
       return M.mapRun(r, true)
     end },
   { name = "vendor", desc = "match your database upgrades against Bazaar stock", subs = {
-    { name = "upgrades", args = "<min gp> <max gp>", desc = "find offers in this price range", run = M.vendorUpgrades },
+    { name = "upgrades", args = "<min gp> <max gp> [weapon <type>] [slot <slot>] [attr <pattern>]",
+      desc = "find offers in this price range", run = M.vendorUpgrades },
   } },
   { name = "boss", desc = "look up bosses and track kills credited by Materia Magica", subs = {
     { name = "find", args = "[tier] <text>", desc = "search the catalog by name or clue", run = M.bossFind },

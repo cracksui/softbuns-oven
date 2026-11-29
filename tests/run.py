@@ -4232,6 +4232,7 @@ def vendor_upgrades_uses_every_candidate():
           ar = ar, relicAffects = relics })
       end
       armor("worn breastplate", 22)
+      armor("a New Kolvir breastplate", 16)
       armor("Divusmors' Clawguards", 25)
       armor("the claws of a dracolich", 23, { { "hp", "3" } })
       sbo.eqNames = { "worn breastplate" }
@@ -4269,16 +4270,18 @@ def vendor_upgrades_uses_every_candidate():
         "* Item 'the claws of a dracolich' [100,000 gp], found with vendor #61: 'The shop', leased by Clan 166, A Clan.",
         "* Item 'the claws of a dracolich' [130,000 gp], found with vendor #52: 'The shop', leased by Seller.",
         "* Item 'an ordinary claw' [150,000 gp], found with vendor #2: 'A Shop', leased by Seller.",
-        "A total of [6] items out of a maximum of 2500.",
+        "* Item 'a New Kolvir breastplate' [30,300 gp], found with vendor #41: 'A Shop', leased by Seller.",
+        "A total of [7] items out of a maximum of 2500.",
     )
     o.lua("runTimers()")
     report = o.ev("report")
     assert "2 of 2 database candidates checked" in report
     assert "Divusmors' Clawguards" in report and "240,000 gp" in report and "2,000,000 gp" not in report
     assert "Needs inspection" in report and "Check this copy's relics" in report
-    assert "vendor #60" in report and "vendor #61" in report and "vendor #52" in report
+    assert "\nTorso\n" in report and "Wearing" in report and "For sale" in report
+    assert all(f"#{vendor} ·" in report for vendor in (60, 61, 52))
     assert "Clan 166, A Clan" in report and "Someone's shop" in report
-    assert "an ordinary claw" not in report
+    assert "an ordinary claw" not in report and "a New Kolvir breastplate" not in report
 
     o.lua("startVendor()")
     sent = o.ev("#sent")
@@ -4303,9 +4306,20 @@ def vendor_upgrades_uses_every_candidate():
         "* Item 'Divusmors' Clawguards' [250,000 gp], found with vendor #38: 'A Shop', leased by Seller.",
         "[C]ontinue [R]edraw [B]ack [E]xit:",
     )
-    o.lua('send("c")')
+    sent = o.ev("#sent")
+    o.feed("[C]ontinue [R]edraw [B]ack [E]xit:")
+    assert o.ev("fireVendorTimer()") < 1
+    assert o.ev("#sent") == sent + 1 and o.ev("sent[#sent]") == "c"
     assert o.ev("sbo.vendorSearch")
-    o.feed("A total of [1] item out of a maximum of 2500.")
+    o.feed("[C]ontinue [R]edraw [B]ack [E]xit: c")
+    assert not o.ev("sbo.vendorSearch.pager")
+    o.feed(
+        "* Item 'an ordinary claw' [150,000 gp], found with vendor #2: 'A Shop', leased by Seller.",
+        "[C]ontinue [R]edraw [B]ack [E]xit:",
+    )
+    o.lua('send("c")')
+    assert not o.ev("sbo.vendorSearch.pager") and o.ev("#sent") == sent + 2
+    o.feed("A total of [2] items out of a maximum of 2500.")
     o.lua("fireVendorTimer()")
     assert o.ev("sent[#sent]") == "vendor search *dracolich*"
     o.feed("A total of [2] items out of a maximum of 2500.")
@@ -4313,7 +4327,8 @@ def vendor_upgrades_uses_every_candidate():
     o.lua('sbo.command("stop")')
     assert not o.ev("sbo.vendorSearch")
     assert "1 of 2 database candidates checked" in o.ev("report")
-    assert o.ev("report").count("250,000 gp  vendor #38") == 1
+    assert o.ev("report").count("250,000 gp\n") == 1
+    assert o.ev("report").count("#38 ·") == 1
 
     o.lua("startVendor()")
     o.feed("Unacceptable use of wildcards.", "Type 'HELP VENDOR' for more information.",
@@ -4326,6 +4341,45 @@ def vendor_upgrades_uses_every_candidate():
     o.lua('startVendor(); send("look")')
     assert "interrupted" in o.ev("report")
     assert not o.ev("sbo.vendorSearch")
+
+    o.lua("""
+      sbo.noteCombat({ "100 Damage: (+90 from weapon)", "49 Accuracy: (+24 from weapon)" })
+      local function weapon(name, kind, damage)
+        sbo.remember({name = name, worn = "wielded as a weapon", type = "weapon", level = 100,
+          weapon = {name = kind, stats = {
+            { "Damage", tostring(damage + 10), {{ tostring(damage), "weapon" }, { "+10", "skill & strength" }} },
+            { "Accuracy", "49", {{ "24", "weapon" }, { "+25", "weapon skill" }} },
+          }}})
+      end
+      weapon("worn hook", "hook", 90)
+      weapon("superior hook", "hook", 99)
+      weapon("hook-shaped blade", "dagger", 115)
+      local function armor(name, slot, ar, attr)
+        sbo.remember({name = name, worn = "on the " .. slot, type = "armor", level = 100,
+          ar = ar, extra = attr and { {"Also", {{"white", attr}}} } })
+      end
+      armor("worn gauntlets", "hands", 5)
+      armor("battering gauntlets", "hands", 12, "battering-fists")
+      armor("plain gauntlets", "hands", 12)
+      armor("wrong-slot fists", "body", 30, "battering-fists")
+      sbo.eqNames = {"worn breastplate", "worn gauntlets", "worn hook"}
+      sbo.command("vendor upgrades 10000 250000 weapon hook")
+    """)
+    candidates = list(o.ev("sbo.vendorSearch.candidates").values())
+    assert [pair.name for pair in candidates] == ["superior hook"], [(pair.name, pair.tradeoff, pair.review) for pair in candidates]
+    o.lua('sbo.command("stop"); sbo.command("vendor upgrades 10000 250000 slot hands attr *-fists")')
+    candidates = list(o.ev("sbo.vendorSearch.candidates").values())
+    assert [pair.name for pair in candidates] == ["battering gauntlets"], [pair.name for pair in candidates]
+    o.lua("fireVendorTimer()")
+    o.feed(
+        "* Item 'battering gauntlets' [15,000 gp], found with vendor #38: 'A Shop', leased by Seller.",
+        "[C]ontinue [R]edraw [B]ack [E]xit:",
+    )
+    sent = o.ev("#sent")
+    o.lua('sbo.command("stop"); runTimers()')
+    assert o.ev("#sent") == sent
+    report = o.ev("report")
+    assert "\nHands\n" in report and "Attributes battering-fists" in report, report
 
 
 @test

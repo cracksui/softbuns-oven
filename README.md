@@ -215,8 +215,9 @@ Armor comparisons show the estimated damage change for hits to each affected bod
 
 **Bazaar.** `sbo vendor upgrades 10000 250000` checks which wearable candidates from your item database
 are for sale within an inclusive gold range. It keeps separate offers and shows the vendor, price, and
-gear comparison. Oven searches shared name fragments that cover the most unchecked candidates and
-waits out the game's vendor cooldown. Press `c` through any game pager or `sbo stop` to see partial results.
+gear comparison by equipment slot. Add `weapon hook` for hooks or `slot hands attr *-fists` for hand
+armor with fist attributes. Oven searches shared name fragments, advances its own result pages, and
+waits out the game's vendor cooldown. Use `sbo stop` to see partial results.
 
 ## What Oven reads from the game's data (GMCP)
 
