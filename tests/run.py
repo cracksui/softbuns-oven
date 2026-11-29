@@ -7163,21 +7163,10 @@ def reagent_refill_batches_live_shop_items_and_verifies_progress():
       sbo.goTo = function(rooms) TRIP = rooms[1] end
       sbo.command("reagent")
     """)
-    supply(27)
-    reply("shop list", "Welcome to the Xaventry Magic Shoppe!", "No.  Item Name   Level Amount Cost",
-          " 12) A charred brick    5    2,500   [50 gold]")
-    reply("inventory", "A total of 61 (68 max) items weighing 20 stones (40 stones max).")
-    reply("shop buy 1 12", "You purchase a charred brick.")
-    supply(28)
-    assert not o.ev("TRIP") and not o.ev("sbo.reagentRun")
-
-    o.lua("""
-      sbo.dbx("INSERT INTO shop_items (room, no, item, currency) VALUES (10554, 1, 'A feather from a roc', 'gold')")
-      sbo.command("reagent")
-    """)
     supply(28, 49)
     reply("shop list", "Welcome to the Xaventry Magic Shoppe!", "No.  Item Name   Level Amount Cost",
-          " 12) A charred brick    5    2,500   [50 gold]")
+          " 13) A sylph in a bottle    5    2,500   [100,125 gold]")
+    eq(o.ev("sent[#sent]"), "shop list", "the Xaventry item is excluded from automatic purchases")
     assert not o.ev("TRIP") and not o.ev("sbo.reagentRun")
     assert "sbo reagent travel" in o.ev("messages[#messages]")
     assert "still short: air 1" in o.ev("messages[#messages]")
@@ -7185,7 +7174,7 @@ def reagent_refill_batches_live_shop_items_and_verifies_progress():
     o.lua('sbo.command("reagent travel")')
     supply(28, 49)
     reply("shop list", "Welcome to the Xaventry Magic Shoppe!", "No.  Item Name   Level Amount Cost",
-          " 12) A charred brick    5    2,500   [50 gold]")
+          " 13) A sylph in a bottle    5    2,500   [100,125 gold]")
     eq(o.ev("TRIP"), 10554, "an explicit travel request can plan a refill trip")
 
 

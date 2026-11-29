@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.111"
+M.version = "1.99.112"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -21888,9 +21888,6 @@ local reagentTypes = {
   ["a silver runestone"] = "gem", ["a sunstone"] = "ethereal",
   ["a clear focusing crystal"] = "focus", ["a fragment of the astral plane"] = "astral",
   ["a bandage"] = "bandages", ["a roll of bandages"] = "bandages",
-  ["a charred brick"] = "fire", ["a clump of dried seaweed"] = "water",
-  ["a sylph in a bottle"] = "air", ["a quartz stone"] = "earth",
-  ["a white sapphire"] = "ethereal",
 }
 local function counts(lines)
   local result = {}
