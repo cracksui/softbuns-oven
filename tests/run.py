@@ -4231,6 +4231,93 @@ def upgrade_primary_stats_first():
 
 
 @test
+def raw_upgrades_list_all_positive_deltas_and_annwn_sources():
+    o = Oven()
+    o.lua(r"""
+      sbo.cfg.window = true
+      sbo.cfg.char = {total = 160}
+      downloads = {}
+      downloadFile = function(path, url) downloads[#downloads+1] = {path, url} end
+      openUrl = function(url) OPENED = url end
+      local function armor(name, worn, ar, level)
+        sbo.remember({name = name, type = "armor", worn = worn, ar = ar, level = level,
+          affects = {{"hp", "20"}, {"hp-regen", "3"}}})
+      end
+      local function weapon(name, kind, damage, accuracy)
+        sbo.remember({name = name, type = "weapon", worn = "wielded as a weapon", level = 150,
+          weapon = {name = kind, stats = {
+            {"Damage", "555", {{tostring(damage), "weapon"}, {"50", "skill & strength"}}},
+            {"Accuracy", "95", {{tostring(accuracy), "weapon"}}}, {"Critical Hit chance", "22%", {}},
+          }}})
+      end
+      armor("worn plate", "on the body", 22, 150)
+      armor("worn cap", "on the head", 5, 150)
+      armor("a bad plate", "on the body", 21, 150)
+      armor("a better cap", "on the head", 99, 150)
+      armor("a future plate", "on the body", 28, 241)
+      for i = 1, 17 do armor("a greater plate " .. i, "on the torso", 22 + i, 155) end
+      weapon("old hook", "hook", 94, 24)
+      weapon("new hook", "hook", 103, 38)
+      weapon("strong dagger", "dagger", 140, 45)
+      weapon("weak hook", "hook", 85, 45)
+      sbo.eqNames = {"worn plate", "worn cap", "old hook"}
+      function findAction(text)
+        for _, row in ipairs(sbo.viewHist[sbo.viewPos].lines) do
+          for _, seg in ipairs(row) do if seg[2] == text and seg.action then return seg.action end end
+        end
+      end
+      function annwnReply(html)
+        local path = downloads[#downloads][1]
+        local f = assert(io.open(path, "wb")); f:write(html); f:close()
+        sbo.onDownload("sysDownloadDone", path)
+        for id, timer in pairs(timers) do
+          if id == sbo.annwnTimer then timers[id] = nil; timer[2](); break end
+        end
+      end
+      function viewText()
+        return table.concat(sbo.segsToDecho(sbo.viewHist[sbo.viewPos].lines), "\n")
+      end
+      sbo.command("eq upgrades ar slot torso")
+    """)
+    eq(o.ev("#sbo.annwnPage.rows"), 18, "all raw increases in the selected wear slot")
+    text = o.ev("viewText()")
+    assert "AR 22 → 39 (+17)" in text and "HP +20" in text and "level 241 required" in text
+    assert "a better cap" not in text and "a bad plate" not in text
+    assert "a%20greater%20plate%2017" in o.ev("downloads[1][2]")
+    last_path = o.ev("downloads[1][1]")
+    o.lua('findAction("Next ▶")()')
+    assert "17–18 of 18 upgrades" in o.ev("viewText()")
+    o.lua('findAction("◀ Previous")(); sbo.command("eq upgrades damage weapon hook")')
+    eq(o.ev("#sbo.annwnPage.rows"), 1, "include matching weapons with flat damage gains only")
+    assert "Damage 94 → 103 (+9)" in o.ev("viewText()")
+    assert "Acc 24 → 38" in o.ev("viewText()") and "Crit 22%" in o.ev("viewText()")
+    assert "strong dagger" not in o.ev("viewText()")
+    o.lua('annwnReply("<h2>Item search results</h2>")')  # obsolete armor request yields to the hook
+    assert "new%20hook" in o.ev("downloads[#downloads][2]")
+    assert last_path != o.ev("downloads[#downloads][1]")
+    o.lua('findAction("[Annwn]")()')
+    assert "search/?search=name" in o.ev("OPENED")
+    o.lua("""
+      annwnReply([[<h2>Item search results</h2><a href="/item/4321">new hook</a>]])
+      assert(downloads[#downloads][2] == "https://annwn.info/item/4321")
+      annwnReply([[<h2>Item: new hook</h2>
+        This item can be found in <a href="/area/99">Rune &amp; Forest</a>.<br />
+        <span>*</span>This item is dropped in <a href="/area/99">Rune &amp; Forest</a> by the mob '<a href="/npc/3">Kaine&#39;s opponent</a>'.<br />]])
+      findAction("[Annwn]")()
+    """)
+    assert "Rune & Forest · drops from Kaine's opponent" in o.ev("viewText()")
+    eq(o.ev("OPENED"), "https://annwn.info/item/4321", "confirmed item link")
+    o.lua('findAction("[Details]")()')
+    assert "new hook" in o.ev("viewText()")
+    o.lua('sbo.command("eq upgrades damage weapon hook")')
+    assert "drops from" in o.ev("viewText()") and o.ev("#downloads") == 3
+    o.lua('sbo.command("eq upgrades damage weapon dagger")')
+    o.lua('annwnReply([[<h2>Item search results</h2><a href="/item/1">strong dagger</a><a href="/item/2">strong dagger</a>]])')
+    o.lua('findAction("[Annwn]")()')
+    assert "search/?search=name" in o.ev("OPENED") and o.ev("#downloads") == 4
+
+
+@test
 def vendor_upgrades_uses_every_candidate():
     o = Oven()
     o.lua("""

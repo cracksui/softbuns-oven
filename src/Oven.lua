@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.115"
+M.version = "1.99.116"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -4621,7 +4621,9 @@ local function render(win, lines)
       end
       local txt = s[2]
       local pre, goTxt = txt:match("^(%s*)(go ▸)%s*$")
-      if lk and goTxt then
+      if s.action then
+        echoLink(win, txt, s.action, s.hint or txt, true)
+      elseif lk and goTxt then
         -- the line's "go ▸" is the link (underlined, as everywhere else)
         if pre ~= "" then echo(win, pre) end
         pcall(setUnderline, win, true)
@@ -4849,8 +4851,9 @@ function M.pageShow(pg, lines, fmt, links, rowLinks)
       lab:echo("")
       local fn = rl.fn
       lab:setClickCallback(function() M.lastUserCmdAt = now(); fn() end)
-      lab:move(0, math.floor(6 + at * textH))
-      lab:resize("100%", math.ceil(n * textH))
+      local x = rl.col and math.floor(6 + rl.col * cw) or 0
+      lab:move(x, math.floor(6 + at * textH))
+      lab:resize(rl.width and math.ceil(rl.width * cw) or "100%", math.ceil(n * textH))
       lab:show()
     end
   end
@@ -5390,10 +5393,17 @@ function M.viewShow()
   local rowLinks = {}
   for i, segs in ipairs(e.lines or {}) do
     if type(segs.link) == "table" then rowLinks[#rowLinks + 1] = { line = i, fn = segs.link[1], hint = segs.link[2] } end
+    local col = 0
+    for _, seg in ipairs(segs) do
+      local width = ulen(seg[2])
+      if seg.action then rowLinks[#rowLinks + 1] = { line = i, fn = seg.action, hint = seg.hint, col = col, width = width } end
+      col = col + width
+    end
   end
   M.pageShow(M.viewPg, segsToDecho(e.lines), "decho", links, rowLinks)
   if M.cfg.tabs then tabEnd("view", prev) end
   if M.raiseQuestHud then M.raiseQuestHud() end
+  if e.shown then e.shown() end
 end
 
 ---------------------------------------------------------------------------
@@ -7565,6 +7575,13 @@ function M.itemUsable(it, atLevel)
     end
   end
   return true, nil, unknown
+end
+
+function M.upgradeWearSlot(it)
+  if it.weapon or it.type == "weapon" then return "weapon" end
+  local worn = (it.worn or ""):lower():gsub(" the ", " ")
+  local slot = M.slotByName[worn] or M.slotByName["worn " .. worn]
+  return slot and slot.key or worn
 end
 
 function M.upgradeStock()
@@ -23051,13 +23068,6 @@ local function vendorNumber(s)
   return s and s:match("^%d[%d,]*$") and tonumber((s:gsub(",", "")))
 end
 
-local function vendorSlot(it)
-  if it.weapon or it.type == "weapon" then return "weapon" end
-  local worn = (it.worn or ""):lower():gsub(" the ", " ")
-  local slot = M.slotByName[worn] or M.slotByName["worn " .. worn]
-  return slot and slot.key or worn
-end
-
 local function vendorFilters(args)
   local filters = {}
   while args ~= "" do
@@ -23371,7 +23381,7 @@ function M.vendorUpgrades(args)
   local attrPattern = filters.attr and ("^" .. filters.attr:gsub("%-", "%%-"):gsub("%*", ".*"):gsub("%?", ".") .. "$")
   local function accepts(it)
     if filters.weapon and M.weaponKind(it) ~= filters.weapon then return false end
-    if filters.slot and vendorSlot(it):lower() ~= filters.slot then return false end
+    if filters.slot and M.upgradeWearSlot(it):lower() ~= filters.slot then return false end
     if not attrPattern then return true end
     attributes[it.name] = attributes[it.name] or vendorAttributeMatches(it, attrPattern)
     return #attributes[it.name] > 0
@@ -23380,7 +23390,7 @@ function M.vendorUpgrades(args)
     local key = pair.name:lower()
     if not names[key] then
       names[key] = true
-      pair.slot = vendorSlot(M.items[pair.name])
+      pair.slot = M.upgradeWearSlot(M.items[pair.name])
       pair.attributes = attributes[pair.name]
       candidates[#candidates + 1] = pair
     end
@@ -23398,6 +23408,329 @@ function M.vendorUpgrades(args)
   nextVendorSearch(V)
 end
 end
+
+-- Raw upgrade searches use the saved item stats without the combat model.
+do (function()
+local ANNWN = "https://annwn.info"
+local PAGE_SIZE = 16
+local SEARCH_CACHE = 7 * 86400
+
+local function annwnSearch(name)
+  local q = name:gsub("[^%w%-%._~]", function(c) return string.format("%%%02X", c:byte()) end)
+  return ANNWN .. "/item/search/?search=name&keyword=" .. q .. "&sort=itemname"
+end
+
+local function htmlText(s)
+  local named = { amp = "&", quot = '"', apos = "'", nbsp = " ", lt = "<", gt = ">" }
+  return trim((s:gsub("<[^>]*>", ""):gsub("&([^;]+);", function(entity)
+    local n = tonumber(entity:match("^#(%d+)$")) or tonumber(entity:match("^#[xX](%x+)$") or "", 16)
+    if n and n >= 32 and n < 127 then return string.char(n) end
+    return named[entity]
+  end):gsub("%s+", " ")))
+end
+
+local function annwnMatch(html, name)
+  -- A partial set of results cannot establish that the exact name is unique.
+  local pages = tonumber(html:match("Page %d+ of (%d+)"))
+  if pages and pages > 1 then return end
+  local hit
+  for id, label in html:gmatch('<a%s+[^>]-href="/item/(%d+)"[^>]*>(.-)</a>') do
+    if htmlText(label):lower() == name:lower() then
+      if hit and hit ~= id then return end
+      hit = id
+    end
+  end
+  return hit
+end
+
+local function annwnSources(html, name)
+  local title = html:match("<h2[^>]*>Item:%s*(.-)</h2>")
+  if not title or htmlText(title):lower() ~= name:lower() then return end
+  local sources, seen = {}, {}
+  local function add(text)
+    if text and not seen[text] then sources[#sources + 1], seen[text] = text, true end
+  end
+  for line in (html:gsub("<br%s*/?>", "\n") .. "\n"):gmatch("([^\n]*)\n") do
+    local t = htmlText(line)
+    local area, mob = t:match("This item is dropped in (.-) by the mob '(.*)'%.")
+    if mob then
+      add(area .. " · drops from " .. mob)
+    else
+      area, mob = t:match("This item is sold in (.-) by '(.*)'%.")
+      if mob then add(area .. " · sold by " .. mob)
+      else add(t:match("This item can be found in (.*)%.$")) end
+    end
+  end
+  return sources
+end
+
+local function annwnCached(S, name)
+  local saved = S.sources[name]
+  if saved ~= nil then return saved end
+  saved = M.dbGet("annwn:item:" .. name:lower())
+  if type(saved) ~= "table" or not saved.at or os.time() - saved.at >= SEARCH_CACHE then saved = false end
+  S.sources[name] = saved
+  return saved
+end
+
+local annwnNext
+local function annwnFetch(S, name, id)
+  M.annwnSerial = (M.annwnSerial or 0) + 1
+  local path = getMudletHomeDir() .. "/oven_annwn_" .. os.time() .. "_" .. M.annwnSerial .. ".html"
+  local R = { page = S, name = name, id = id, path = path }
+  M.annwnRequest = R
+  R.timer = tempTimer(12, function()
+    if M.annwnRequest == R then M.annwnDownload("sysDownloadError", path) end
+  end)
+  local ok = pcall(downloadFile, path, id and (ANNWN .. "/item/" .. id) or annwnSearch(name))
+  if not ok and M.annwnRequest == R then M.annwnDownload("sysDownloadError", path) end
+end
+
+function M.annwnDownload(event, file, err)
+  local R = M.annwnRequest
+  local home = getMudletHomeDir() .. "/"
+  local function isAnnwn(path)
+    return type(path) == "string" and path:sub(1, #home) == home
+      and path:sub(#home + 1):match("^oven_annwn_%d+_%d+%.html$")
+  end
+  if event == "sysDownloadError" and not isAnnwn(file) then file = err end
+  if not isAnnwn(file) then return end
+  if not R or file ~= R.path then os.remove(file); return true end
+  killTimer(R.timer)
+  M.annwnRequest = nil
+  local S = R.page
+  local html
+  if event ~= "sysDownloadError" then
+    local f = io.open(file, "rb")
+    if f then html = f:read(1024 * 1024); f:close() end
+  end
+  os.remove(file)
+  if M.annwnPage ~= S then
+    S.requested[R.name] = nil
+    M.annwnTimer = tempTimer(0.4, function() M.annwnTimer = nil; annwnNext() end)
+    return true
+  end
+  local saved
+  if html and R.id then
+    local sources = annwnSources(html, R.name)
+    if sources then saved = { at = os.time(), id = R.id, sources = sources } end
+  elseif html and html:find("Item search results", 1, true) then
+    local id = annwnMatch(html, R.name)
+    if id then
+      S.sources[R.name] = { id = id }
+      S.dirty = true
+      M.annwnTimer = tempTimer(0.4, function()
+        M.annwnTimer = nil
+        if M.annwnPage == S then annwnFetch(S, R.name, id)
+        else S.sources[R.name], S.requested[R.name] = nil, nil; annwnNext() end
+      end)
+      return true
+    end
+    saved = { at = os.time(), sources = {} }
+  end
+  if saved then
+    M.dbSet("annwn:item:" .. R.name:lower(), saved)
+    S.sources[R.name], S.dirty = saved, true
+  end
+  M.annwnTimer = tempTimer(0.4, function() M.annwnTimer = nil; annwnNext() end)
+  return true
+end
+
+annwnNext = function()
+  local S = M.annwnPage
+  if not S or M.annwnRequest or M.annwnTimer then return end
+  if S.entry and (M.viewHist[M.viewPos] ~= S.entry
+      or (M.cfg.tabs and M.tabOn ~= "view" and not M.tabIsOut("view"))) then return end
+  local first = (S.page - 1) * PAGE_SIZE + 1
+  for i = first, math.min(first + PAGE_SIZE - 1, #S.rows) do
+    local name = S.rows[i].item.name
+    if not S.requested[name] and not annwnCached(S, name) then
+      S.requested[name] = true
+      return annwnFetch(S, name)
+    end
+  end
+  if S.dirty and S.entry and M.viewHist[M.viewPos] == S.entry
+      and (not M.cfg.tabs or M.tabOn == "view" or M.tabIsOut("view")) then M.viewShow() end
+end
+
+local function listedWeapon(it, combat)
+  if it == M.FISTS then
+    local parts = combat.dmgParts or {}
+    return parts.fists or parts.weapon
+  end
+  if not it.weapon then return end
+  local parts = M.weaponParts(it.weapon)
+  return parts.damage and parts.damage.weapon, parts.accuracy and parts.accuracy.weapon, parts.crit
+end
+
+local function rawRows(metric, filter)
+  local stock = M.upgradeStock()
+  local character = M.cfg.char or {}
+  local lvl = tonumber(character.total or character.level)
+  local baselines, rows, seen, missing = {}, {}, {}, 0
+  for _, it in ipairs(stock.wearing) do
+    local slot = M.upgradeWearSlot(it)
+    local value, accuracy
+    if metric == "ar" and slot ~= "weapon" then value = tonumber(it.ar)
+    elseif metric == "damage" then value, accuracy = listedWeapon(it, character.combat or {}) end
+    if value and (not baselines[slot] or value < baselines[slot].value) then
+      baselines[slot] = { item = it, value = value, accuracy = accuracy }
+    end
+  end
+  if metric == "ar" and filter and not baselines[filter] then return rows, missing, false end
+  if metric == "damage" and not baselines.weapon then return rows, missing, false end
+  for _, items in pairs(stock.byWorn) do
+    for _, saved in ipairs(items) do
+      if not seen[saved.name] and not stock.isWorn[saved.name] then
+        seen[saved.name] = true
+        local it = M.items[saved.name]
+        local slot = it and M.upgradeWearSlot(it)
+        local old = slot and baselines[slot]
+        if old and (metric == "damage" or not filter or filter == slot) then
+          local kind = metric == "damage" and M.weaponKind(it) or nil
+          if metric == "ar" or not filter or filter == kind then
+            local value, accuracy, crit
+            if metric == "ar" then value = tonumber(it.ar)
+            else value, accuracy, crit = listedWeapon(it, character.combat or {}) end
+            if not value then missing = missing + 1
+            elseif value > old.value then
+              local usable, reason, unknown = M.itemUsable(it, lvl)
+              if lvl and tonumber(it.level) and tonumber(it.level) > M.wearMax(lvl) then
+                reason = ("level %s required"):format(it.level) .. (reason and (" · " .. reason) or "")
+              elseif usable and unknown and #unknown > 0 then reason = "check requirements" end
+              rows[#rows + 1] = { item = it, old = old, slot = slot, kind = kind, value = value, delta = value - old.value,
+                accuracy = accuracy, crit = crit, reason = reason }
+            end
+          end
+        end
+      end
+    end
+  end
+  table.sort(rows, function(a, b)
+    if a.delta ~= b.delta then return a.delta > b.delta end
+    return a.item.name < b.item.name
+  end)
+  return rows, missing, next(baselines) ~= nil
+end
+
+local function cleanText(s) return (tostring(s):gsub("<", "‹"):gsub(">", "›")) end
+local function rawDetails(name)
+  local it = M.items[name]
+  if not it then return M.say("no saved stats for " .. name) end
+  local width = M.cfg.window and M.viewCols() or columns("main")
+  local out = { header("gear", "", width, cleanText(name)) }
+  addAll(out, M.renderItem(it, width))
+  M.viewOut(out)
+end
+
+local draw
+local function makePage(S, width)
+  S.dirty = nil
+  local metric = S.metric == "ar" and "AR" or "Damage"
+  local out = { header("gear", "", width, metric .. " upgrades" .. (S.filter and (" · " .. S.filter) or "")) }
+  local first, last = (S.page - 1) * PAGE_SIZE + 1, math.min(S.page * PAGE_SIZE, #S.rows)
+  if first <= last then
+    out[#out + 1] = { { C.dim, ("%d–%d of %d upgrades"):format(first, last, #S.rows) } }
+  else
+    out[#out + 1] = { { C.dim, "No positive increases in the saved item database." } }
+  end
+  if S.missing > 0 then
+    out[#out + 1] = { { C.dim, ("%d candidates lack saved %s numbers."):format(S.missing, metric) } }
+  end
+  local navigation = {}
+  if S.page > 1 then navigation[#navigation + 1] = { C.slot, "◀ Previous", action = function() S.page = S.page - 1; draw(S) end } end
+  if last < #S.rows then
+    if #navigation > 0 then navigation[#navigation + 1] = { C.dim, "   " } end
+    navigation[#navigation + 1] = { C.slot, "Next ▶", action = function() S.page = S.page + 1; draw(S) end }
+  end
+  if #navigation > 0 then out[#out + 1] = navigation end
+  for i = first, last do
+    local r = S.rows[i]
+    local name = r.item.name
+    local source = annwnCached(S, name)
+    local place = cleanText(r.kind or r.slot)
+    local item = cleanText(name)
+    if ulen(item) > width - 22 then item = M.usub(item, 1, width - 23) .. "…" end
+    out[#out + 1] = {}
+    out[#out + 1] = {
+      { C.slot, "[Details]", action = function() rawDetails(name) end, hint = "Saved stats for " .. name },
+      { C.dim, "  " },
+      { C.slot, "[Annwn]", action = function()
+        local cached = annwnCached(S, name)
+        openUrl(cached and cached.id and (ANNWN .. "/item/" .. cached.id) or annwnSearch(name))
+      end },
+      { C.item, "  " .. item },
+    }
+    local text = ("%s %g → %g (+%g)"):format(metric, r.old.value, r.value, r.delta)
+    local stats = { { C.plus, "  " .. text } }
+    local used = ulen(text) + 2
+    local function extra(label)
+      if used + 3 + ulen(label) > width then return end
+      stats[#stats + 1] = { C.dim, " · " }
+      stats[#stats + 1] = { C.text, label }
+      used = used + 3 + ulen(label)
+    end
+    if r.accuracy then
+      extra(r.old.accuracy and ("Acc %g → %g"):format(r.old.accuracy, r.accuracy) or ("Acc " .. r.accuracy))
+    end
+    if r.crit then extra("Crit " .. r.crit .. "%") end
+    if r.item.level then extra("Lv " .. r.item.level) end
+    local numbers = M.itemStats(r.item)
+    for _, stat in ipairs({
+      { "damage", "Dam bonus" }, { "attack-speed", "Atk spd" }, { "strength", "Str" }, { "hp", "HP" },
+      { "hp-regen", "HP regen" }, { "resilience", "Resilience" }, { "saving-spell", "Save spell" },
+    }) do
+      local n = numbers[stat[1]]
+      if n and n ~= 0 then extra(("%s %+g"):format(stat[2], n)) end
+    end
+    out[#out + 1] = stats
+    out[#out + 1] = { { C.dim, "  " .. place .. " · replacing " .. cleanText(r.old.item.name) } }
+    if r.reason then out[#out + 1] = { { C.flag, "  " .. cleanText(r.reason) } } end
+    for _, detail in ipairs(source and source.sources or {}) do
+      out[#out + 1] = { { C.dim, "  " .. cleanText(detail) } }
+    end
+  end
+  if #navigation > 0 then out[#out + 1] = {}; out[#out + 1] = navigation end
+  if not M.cfg.window and #S.rows > 0 then
+    out[#out + 1] = { { C.slot, "Refresh Annwn sources", action = function() draw(S) end } }
+  end
+  return out
+end
+
+draw = function(S)
+  M.annwnPage = S
+  if M.cfg.window then
+    if S.entry and M.viewHist[M.viewPos] == S.entry then M.viewShow()
+    else
+      S.entry = {
+        make = function(width) return makePage(S, width) end,
+        shown = function() M.annwnPage = S; annwnNext() end,
+      }
+      M.viewAdd(S.entry)
+    end
+  else
+    S.entry = nil
+    render("main", makePage(S, columns("main")))
+  end
+  annwnNext()
+end
+
+function M.rawUpgradeSearch(metric, args)
+  local key = metric == "ar" and "slot" or "weapon"
+  local filter = args:match("^" .. key .. "%s+(.+)$")
+  local valid = args == ""
+  if filter then
+    for _, choice in ipairs(metric == "ar" and M.slotTable or M.WEAPON_KINDS) do
+      local value = metric == "ar" and choice.key or choice
+      if value:lower() == filter then valid, filter = true, value; break end
+    end
+  end
+  if not valid then return M.say("usage: sbo eq upgrades " .. metric .. " [" .. key .. " <" .. (metric == "ar" and "wear slot" or "weapon type") .. ">]") end
+  local rows, missing, equipped = rawRows(metric, filter)
+  if not equipped then return M.say("Oven needs saved " .. (metric == "ar" and "armor ratings for the equipped slot" or "flat damage for your equipped weapon or fists") .. " · use eq and look at your gear") end
+  draw({ metric = metric, filter = filter, rows = rows, missing = missing, page = 1, sources = {}, requested = {} })
+end
+end)() end
 
 local function legacy(cmd) return M.legacyCommand(cmd) end
 
@@ -23481,8 +23814,10 @@ M.CMDS = {
         return legacy("compare " .. r)
       end },
     { name = "compare against", args = "[{item}]", desc = "compare every look to one item; no item: stop", listOnly = true },
-    { name = "upgrades", args = "[all] [offense|defense|casting|utility] [{max level}]|{n}", desc = "best upgrade per slot (all: anything seen, eqdb results included; a role: by that role only; a max level after all or a role: what you can wear now, then up to that level in its own section; n alone: compare it)",
+    { name = "upgrades", args = "ar [slot {slot}]|damage [weapon {type}]|[all] [{role}] [{max level}]|{n}", desc = "all raw AR or damage increases, or best upgrade per slot (all: anything seen, eqdb results included; a role: by that role only; a max level after all or a role: what you can wear now, then up to that level in its own section; n alone: compare it)",
       run = function(r)
+        local metric, filters = r:lower():match("^(%S+)%s*(.*)$")
+        if metric == "ar" or metric == "damage" then return M.rawUpgradeSearch(metric, filters) end
         if tonumber(r) then return legacy("upgrades compare " .. r) end
         return legacy("upgrades " .. r)
       end },
@@ -24948,6 +25283,7 @@ function M.startUpdatePoll()
 end
 
 function M.onDownload(event, file, err)
+  if M.annwnDownload(event, file, err) then return end
   -- Mudlet's sysDownloadError gives (error, file); sysDownloadDone gives (file)
   local function ours(f) for k, v in pairs(M.dl) do if v == f then return k end end end
   if event == "sysDownloadError" and not ours(file) then file, err = err, file end
