@@ -4373,6 +4373,37 @@ def raw_upgrades_list_all_positive_deltas_and_annwn_sources():
 
 
 @test
+def armor_upgrades_rank_by_net_ar_at_the_protected_location():
+    o = Oven()
+    o.lua("""
+      sbo.cfg.window = true
+      downloadFile = function() end
+      sbo.showSegmentPage = function(_, lines) ARROWS = lines end
+      local function armor(name, base, affects, relics)
+        sbo.remember({name = name, worn = "on the body", type = "armor",
+          ar = base, affects = affects, relicAffects = relics})
+      end
+      armor("worn plate", 22, {{"ar", "2"}, {"ar-torso", "1"}, {"ar-head", "2"}})
+      armor("lower base plate", 20, {{"ar", "1"}, {"ar-torso", "6"}, {"ar-head", "8"}})
+      armor("head-only gain", 24, {{"ar-head", "20"}})
+      armor("stronger torso plate", 22, {{"ar", "4"}, {"ar-torso", "9", nil, "High Freq"}},
+        {{"ar-torso", "4"}})
+      sbo.eqNames = {"worn plate"}
+      sbo.command("eq upg ar slot torso")
+      local rows = sbo.annwnPage.rows
+      assert(#rows == 2 and rows[1].item.name == "stronger torso plate" and rows[1].delta == 5)
+      assert(rows[2].item.name == "lower base plate" and rows[2].delta == 2)
+    """)
+    lines = list(o.ev("sbo.segsToDecho(ARROWS)").values())
+    page = "\n".join(lines)
+    assert "Torso AR 25 → 30 (+5)" in page and "Torso AR 25 → 27 (+2)" in page
+    assert "Base AR 22 → 20" in page and "Head +5" in page and "Arms -1" in page
+    assert "+1 ar" in page and "+6 ar-torso" in page and "+8 ar-head" in page
+    assert "+4 ar-torso (relic)" in page and "+9 ar-torso (roll)" in page
+    assert page.index("Torso AR 25 → 27 (+2)") < page.index("Base AR 22 → 20")
+
+
+@test
 def damage_search_includes_equal_damage_after_upgrades():
     o = Oven()
     o.lua("""

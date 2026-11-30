@@ -213,7 +213,9 @@ matching resistances on gear count for more.
 
 Armor comparisons show the estimated damage change for hits to each affected body part. Swaps that improve offense at the cost of armor protection appear under **Offense trade-offs**. Use `sbo upgrades offense` to rank by offense alone.
 
-Use `sbo eq upgrades ar [slot <slot>]` for every positive raw AR increase in the saved item database, or
+Use `sbo eq upgrades ar [slot <slot>]` for gear that increases net AR at the body location the slot protects.
+Oven counts base AR and saved `ar` and `ar-*` modifiers, and shows changes to other locations below the primary
+comparison. Use
 `sbo eq upgrades dam [weapon <type>]` for weapons with equal or higher flat damage. Results show the equipped
 item used for comparison, the raw change, and requirements. The **Upgrades** tab has AR and Damage views,
 slot or weapon-type filters, and numbered pages. **Details** opens the item in Inspector and keeps your

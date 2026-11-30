@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.121"
+M.version = "1.99.122"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -23417,7 +23417,7 @@ function M.vendorUpgrades(args)
 end
 end
 
--- Raw upgrade searches use the saved item stats without the combat model.
+-- Upgrade searches compare saved item stats without the combat model.
 do (function()
 local ANNWN = "https://annwn.info"
 local PAGE_SIZE = 16
@@ -23572,6 +23572,38 @@ local function listedWeapon(it, combat)
   return parts.damage and parts.damage.weapon, parts.accuracy and parts.accuracy.weapon, parts.crit
 end
 
+local function armorReading(it)
+  local base = tonumber(it.ar)
+  if not base and it.type == "armor" then return end
+  local reading = { base = base or 0, modifiers = {}, labels = {} }
+  for _, list in ipairs({ it.affects or {}, it.relicAffects or {} }) do
+    for _, affect in ipairs(list) do
+      local stat = tostring(affect[1] or ""):lower()
+      local n = tonumber((tostring(affect[2] or ""):gsub(",", "")))
+      if n and n ~= 0 and (stat == "ar" or stat:match("^ar%-")) then
+        local roll = M.mayRoll(affect)
+        if not roll then reading.modifiers[stat] = (reading.modifiers[stat] or 0) + n end
+        local tag = roll and " (roll)" or list == it.relicAffects and " (relic)" or ""
+        reading.labels[#reading.labels + 1] = ("%+g %s%s"):format(n, stat, tag)
+      end
+    end
+  end
+  return reading
+end
+
+local function armorAt(reading, location)
+  return (reading.modifiers.ar or 0) + (location and reading.modifiers["ar-" .. location] or 0)
+end
+
+local function armorLocations()
+  local found = { head = true, torso = true, arms = true, legs = true }
+  for location in pairs(M.cfg.arLoc or {}) do found[location] = true end
+  local locations = {}
+  for location in pairs(found) do locations[#locations + 1] = location end
+  table.sort(locations)
+  return locations
+end
+
 local function rawRows(metric)
   local stock = M.upgradeStock()
   local character = M.cfg.char or {}
@@ -23579,11 +23611,13 @@ local function rawRows(metric)
   local baselines, rows, seen, missing = {}, {}, {}, {}
   for _, it in ipairs(stock.wearing) do
     local slot = M.upgradeWearSlot(it)
-    local value, accuracy
-    if metric == "ar" and slot ~= "weapon" then value = tonumber(it.ar)
+    local value, accuracy, armor, location
+    if metric == "ar" and slot ~= "weapon" then
+      armor, location = armorReading(it), M.arLocationFor(it.worn)
+      if armor then value = armor.base + armorAt(armor, location) end
     elseif metric == "damage" then value, accuracy = listedWeapon(it, character.combat or {}) end
     if value and (not baselines[slot] or value < baselines[slot].value) then
-      baselines[slot] = { item = it, value = value, accuracy = accuracy }
+      baselines[slot] = { item = it, value = value, accuracy = accuracy, armor = armor, location = location }
     end
   end
   for _, items in pairs(stock.byWorn) do
@@ -23596,8 +23630,10 @@ local function rawRows(metric)
         if old then
           local kind = metric == "damage" and M.weaponKind(it) or nil
           local group = metric == "ar" and slot or kind or "unknown weapon type"
-          local value, accuracy, crit
-          if metric == "ar" then value = tonumber(it.ar)
+          local value, accuracy, crit, armor
+          if metric == "ar" then
+            armor = armorReading(it)
+            if armor then value = armor.base + armorAt(armor, old.location) end
           else value, accuracy, crit = listedWeapon(it, character.combat or {}) end
           if not value then missing[group] = (missing[group] or 0) + 1
           elseif value > old.value or (metric == "damage" and value == old.value) then
@@ -23606,7 +23642,7 @@ local function rawRows(metric)
               reason = ("level %s required"):format(it.level) .. (reason and (" · " .. reason) or "")
             elseif usable and unknown and #unknown > 0 then reason = "check requirements" end
             rows[#rows + 1] = { item = it, old = old, group = group, value = value, delta = value - old.value,
-              accuracy = accuracy, crit = crit, reason = reason }
+              accuracy = accuracy, crit = crit, reason = reason, armor = armor }
           end
         end
       end
@@ -23734,6 +23770,7 @@ local function makePage(S, width)
     end
   end
   local group
+  local locations = S.metric == "ar" and armorLocations()
   for i = first, last do
     local r = S.rows[i]
     if r.group ~= group then
@@ -23757,7 +23794,8 @@ local function makePage(S, width)
       end },
     }
     local change = r.delta == 0 and "equal" or ("+%g"):format(r.delta)
-    local text = ("%s %g → %g (%s)"):format(metric, r.old.value, r.value, change)
+    local primary = r.armor and ((r.old.location or "slot"):gsub("^%l", string.upper) .. " AR") or metric
+    local text = ("%s %g → %g (%s)"):format(primary, r.old.value, r.value, change)
     local stats = { { r.delta == 0 and C.slot or C.plus, "  " .. text } }
     local used = ulen(text) + 2
     local function extra(label)
@@ -23780,6 +23818,26 @@ local function makePage(S, width)
       if n and n ~= 0 then extra(("%s %+g"):format(stat[2], n)) end
     end
     out[#out + 1] = stats
+    if r.armor then
+      local units = {}
+      local old, armor = r.old.armor, r.armor
+      if r.old.value ~= old.base or r.value ~= armor.base or #armor.labels > 0 then
+        units[#units + 1] = { { C.dim, ("Base AR %g → %g"):format(old.base, armor.base) } }
+      end
+      for _, location in ipairs(locations) do
+        if location ~= r.old.location then
+          local delta = armorAt(armor, location) - armorAt(old, location)
+          if delta ~= 0 then
+            units[#units + 1] = { { delta > 0 and C.plus or C.flag, ("%s %+g"):format((location:gsub("^%l", string.upper)), delta) } }
+          end
+        end
+      end
+      for _, label in ipairs(armor.labels) do units[#units + 1] = { { C.text, label } } end
+      for _, line in ipairs(flowUnits(units, width - 2)) do
+        table.insert(line, 1, { C.dim, "  " })
+        out[#out + 1] = line
+      end
+    end
     if r.reason then out[#out + 1] = { { C.flag, "  " .. cleanText(r.reason) } } end
     local details = source and source.sources or {}
     if #details > 0 then
