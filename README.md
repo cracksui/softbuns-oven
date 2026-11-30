@@ -254,6 +254,7 @@ sbo go {what}                to a trainer, shop, quest, NPC, place, room #,
                              bookmark, or a "where is" feature (food, bank…):
                              the way that costs the least stamina (below)
 sbo wait <mob> <command>      check this room every five seconds and run the command once when the mob appears
+sbo go resume                replan a stopped route from your current room
 sbo loot corpse              inspect a corpse and take one item at a time; sbo stop cancels
 sbo reagent [travel]         refill at the current shop in batches that fit your inventory
                              add travel to allow a trip if there is no matching stock here

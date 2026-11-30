@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.113"
+M.version = "1.99.114"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -12834,7 +12834,7 @@ function M.whereGo(q)
       local dirs = M.whereDirs(lines, q)
       if dirs then
         M.say("where is " .. q .. ": " .. dirs .. " - walking it")
-        M.walkDirs(dirs, function() M.notifyWalk("arrived") end)
+        M.goDirections(q, dirs)
       else
         M.say("the game doesn't know a '" .. q .. "' in " .. (area or "this area"))
       end
@@ -18298,6 +18298,8 @@ function M.runFailed(why)
   if R.target then
     M.notifyWalk("run " .. R.name .. ": " .. why .. " - walking instead")
     M.mapWalkTo(R.target, true)
+  elseif R.ours and M.lastRoute and M.lastRoute.run == R.name and not M.lastRoute.status then
+    M.notifyWalk("stopped: " .. why)
   end
 end
 
@@ -18371,7 +18373,12 @@ function M.runStopped(atSign)
     end
     return tempTimer(0.5, function() M.tripContinue() end)
   end
-  if not R.target then return end
+  if not R.target then
+    if R.ours and M.lastRoute and M.lastRoute.run == R.name and not M.lastRoute.status then
+      M.notifyWalk(atSign and R.started and "arrived" or "stopped: the run was cut short")
+    end
+    return
+  end
   if here == R.target then return M.notifyWalk("arrived") end
   if atSign then return M.mapWalkTo(R.target, true) end   -- the rest on foot
   M.notifyWalk("stopped: the run was cut short" .. (here and (" at #" .. here) or "") .. " - sbo go again to go on")
@@ -18574,7 +18581,7 @@ function M.runVia(plan, target, dirs)
 end
 
 -- sbo go <name> with no known end: to the nearest signpost that lists it, and run
-function M.runFrom(name)
+function M.runFrom(name, query)
   local here = M.mapRoom
   local best
   for _, sp in ipairs(M.signposts()) do
@@ -18585,6 +18592,10 @@ function M.runFrom(name)
     end
   end
   if not best then return say("no signpost Oven has read lists '" .. name .. "' - stand at one and Oven reads it") end
+  if query then
+    M.lastRoute = { query = query, run = name, route = { "run " .. name }, done = {} }
+    pcall(M.drawTripPanel, nil, true)
+  end
   M.runVia(best, nil, nil)
 end
 
@@ -18880,7 +18891,7 @@ function M.mapRunNow(arg, planned)
     -- question first), not just walked
     local e = M.runData().ends[sign]
     if e and M.cfg.map and M.mapRoom and (roomExists(e) or M.isWildRoom(e)) then return M.goTo(e) end
-    return M.runFrom(sign)
+    return M.runFrom(sign, arg)
   end
   if not M.cfg.map then return say("map following is off - sbo config map on first") end
   local here = M.mapRoom or M.currentRoom()
@@ -18905,7 +18916,7 @@ function M.mapRunNow(arg, planned)
         local function atLandmark()
           M.notifyWalk("at the crypts landmark - the entrance is not mapped yet")
         end
-        if dirs then return M.walkDirs(dirs, atLandmark) end
+        if dirs then return M.goDirections(arg, dirs, atLandmark) end
         for _, line in ipairs(lines or {}) do
           if trim(line) == "It is right in front of you." then return atLandmark() end
         end
@@ -18927,7 +18938,7 @@ function M.mapRunNow(arg, planned)
         local dirs = M.whereDirs(lines, f)
         if dirs then
           M.say("where is " .. f .. ": " .. dirs .. " - walking it")
-          return M.walkDirs(dirs, function() M.notifyWalk("arrived") end)
+          return M.goDirections(arg, dirs)
         end
         goOn()
       end)
@@ -20928,6 +20939,33 @@ function M.planLines(plan, separateWalks)
   return lines, string.format("about %d stamina · %s", math.floor(plan.cost + 0.5), tail)
 end
 
+function M.goDirections(query, dirs, arrived)
+  local here = M.mapRoom or M.currentRoom()
+  M.lastRoute = { target = M.followDirs(here, dirs), query = query, route = { "where is " .. query .. " · " .. dirs }, done = {} }
+  pcall(M.drawTripPanel, nil, true)
+  return M.walkDirs(dirs, arrived or function() M.notifyWalk("arrived") end)
+end
+
+function M.goResume()
+  local last = M.lastRoute
+  if not last or last.status ~= "Stopped" or not (last.target or last.query) then
+    return say("there's no stopped route to resume")
+  end
+  local busy = M.busyWhy(M.lastStatusPrompt or M.lastPromptText)
+  if busy or M.trip or M.goAsk or M.walk or M.dirWalk or M.travel or M.stResting then
+    return say("finish or stop the current action before resuming a route")
+  end
+  if last.target then
+    if last.target == (M.mapRoom or M.currentRoom()) then
+      last.status = nil
+      M.finishRoute("Arrived")
+      return say("you're already there")
+    end
+    return M.goTo(last.target)
+  end
+  return M.mapRun(last.query, true)
+end
+
 function M.finishRoute(status)
   local last = M.lastRoute
   if not last or last.status == status then return end
@@ -20970,7 +21008,7 @@ function M.drawTripPanel(T, open)
     return
   end
   local function safe(text) return text:gsub("<", "‹"):gsub(">", "›") end
-  local name = roomExists(last.target) and getRoomName(last.target) or ("#" .. last.target)
+  local name = last.target and ((roomExists(last.target) and getRoomName(last.target)) or ("#" .. last.target)) or last.query
   local lines = { M.drgb("title") .. safe(name) }
   if last.status then lines[#lines + 1] = M.drgb("dim") .. last.status end
   lines[#lines + 1] = ""
@@ -20985,7 +21023,11 @@ function M.drawTripPanel(T, open)
     lines[#lines + 1] = M.drgb("dim") .. "Completed"
     for _, text in ipairs(last.done) do lines[#lines + 1] = M.drgb("dim") .. "✓ " .. safe(text) end
   end
-  M.pageShow(M.tripPg, lines, "decho")
+  local links
+  if last.status == "Stopped" and (last.target or last.query) then
+    links = { { "Resume", M.goResume } }
+  end
+  M.pageShow(M.tripPg, lines, "decho", links)
   if not M.cfg.tabs then
     if open or not last.status then M.tripPanel:show() end
   else
@@ -21005,6 +21047,7 @@ end
 function M.tripStart(targets, approval, preview, arrived)
   if type(targets) ~= "table" then targets = { targets } end
   M.trip = { targets = targets, target = targets[1], used = {}, legs = 0, approval = approval, route = preview, routeDone = {}, arrived = arrived, started = now() }
+  M.lastRoute = { target = targets[1], route = preview or {}, done = M.trip.routeDone }
   if preview then pcall(M.drawTripPanel, M.trip, true) end
   M.tripContinue()
 end
@@ -23551,10 +23594,11 @@ local function legacy(cmd) return M.legacyCommand(cmd) end
 
 -- each entry: name, args (shown), desc, run(rest); a group has subs (and may have run for no sub)
 M.CMDS = {
-  { name = "go", args = "{what}", desc = "to a trainer, shop, quest, NPC, place, room #, bookmark or where-is feature - the way that costs the least stamina",
+  { name = "go", args = "{what}|resume", desc = "to a trainer, shop, quest, NPC, place, room #, bookmark or where-is feature - the way that costs the least stamina",
     run = function(r)
       if r == "" then return say("sbo go {what}: a trainer, shop, quest, NPC name, room #, bookmark or signpost run") end
       if r:lower() == "stop" then return M.stopAll() end
+      if r:lower() == "resume" then return M.goResume() end
       -- a friend (or a player Oven knows): ask their Oven where they are, then walk there
       local who = r:lower():match("^@?(%a+)$")
       if who and (r:sub(1, 1) == "@" or M.isFriend(who)) then return M.friendWhere(who, true) end
@@ -24209,9 +24253,11 @@ function M.stopAll()
 
   local ask, trip = M.goAsk, M.trip
   local travel, walk, dirWalk, run, rest = M.travel, M.walk, M.dirWalk, M.running, M.stResting
-  if ask or trip or travel or walk or dirWalk or (run and run.target) or rest then
+  local named = M.lastRoute and M.lastRoute.query and not M.lastRoute.status
+  local runningToName = named and run and run.ours and M.lastRoute.run == run.name
+  if ask or trip or travel or walk or dirWalk or (run and run.target) or runningToName or rest then
     trip = trip or (ask and ask.resume)
-    local action = trip or ask or travel or walk or dirWalk or (run and run.target and run) or rest
+    local action = trip or ask or travel or walk or dirWalk or (run and (run.target or runningToName) and run) or rest
     local room = M.currentRoom()
     local place = room and ((getRoomName and roomExists and roomExists(room) and getRoomName(room)) or ("#" .. room))
     local progress
@@ -24227,7 +24273,7 @@ function M.stopAll()
     M.goAsk, M.travel, M.trip, M.walk, M.dirWalk, M.stResting = nil, nil, nil, nil, nil, nil
     if run then run.target = nil end
     if ask then pcall(M.worldDraw) end
-    if trip or travel then M.finishRoute("Stopped") end
+    if trip or travel or (named and (dirWalk or walk or runningToName)) then M.finishRoute("Stopped") end
     report("GO", action.started or (action == run or action == rest) and action.at,
       progress, place and ("at " .. place),
       run and "the game will finish the signpost run",
@@ -24934,7 +24980,8 @@ function M.actionStatus()
   if T then return "GO", T.cur or "planning", T.curGame and C.plus or C.text end
   if M.goAsk then return "GO", "awaiting confirmation" end
   if M.travel then return "GO", M.travel.link and M.travel.link.dest or "traveling" end
-  if M.running and M.running.target then return "GO", "run " .. (M.running.name or "") end
+  if M.running and (M.running.target or (M.running.ours and M.lastRoute
+      and M.lastRoute.run == M.running.name and not M.lastRoute.status)) then return "GO", "run " .. (M.running.name or "") end
   if M.walk or M.dirWalk then return "GO", "walking" end
   if M.stResting then return "GO", "resting" end
   if M.limbo then return "LIMBO", M.limbo.hermit and "waiting for the hermit" or "finding the exit" end

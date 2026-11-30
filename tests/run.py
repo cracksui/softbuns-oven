@@ -6341,6 +6341,29 @@ def trip_leg_on_the_bar():
 
 
 @test
+def go_resume_keeps_an_unmapped_feature_name():
+    o = Oven()
+    o.lua("""
+      sbo.mapRoom = 1
+      sbo.busyWhy = function() end
+      sbo.followDirs = function() end
+      sbo.sendOwn = function(cmd) SENT = cmd end
+      sbo.goDirections("questmaster", "e, n")
+      assert(SENT == "e" and sbo.dirWalk)
+      local current = sbo.dirWalk
+      for _, timer in pairs(timers) do
+        if timer[1] == 6 then timer[2]() end
+        if sbo.dirWalk ~= current then break end
+      end
+      assert(not sbo.dirWalk and sbo.lastRoute.status == "Stopped")
+      sbo.mapRoom = 2
+      sbo.mapRun = function(q) QUERY, FROM = q, sbo.mapRoom end
+      sbo.command("go resume")
+      assert(QUERY == "questmaster" and FROM == 2)
+    """)
+
+
+@test
 def route_tab_highlights_the_active_leg():
     o = Oven()
     o.lua(r"""
@@ -6358,7 +6381,10 @@ def route_tab_highlights_the_active_leg():
         return {cost=2, gold=0, legs=legs}
       end
       sbo.legStart = function() end
-      sbo.pageShow = function(pg, lines) if pg == sbo.tripPg then panelText = table.concat(lines, "\n") end end
+      sbo.busyWhy = function() end
+      sbo.pageShow = function(pg, lines, fmt, links)
+        if pg == sbo.tripPg then panelText, panelLinks = table.concat(lines, "\n"), links end
+      end
       sbo.goToNow(4)
       assert(sbo.goAsk and not sbo.tripPg)
       assert(sbo.goAnswer("y"))
@@ -6394,6 +6420,20 @@ def route_tab_highlights_the_active_leg():
       assert(panelText:find("room 3", 1, true) and not panelText:find("Arrived", 1, true))
       sbo.stopAll()
       assert(panelText:find("Stopped", 1, true) and panelText:find("room 3", 1, true) and not sbo.tabNew.route)
+      assert(panelLinks[1][1] == "Resume")
+      sbo.mapRoom = 2
+      panelLinks[1][2]()
+      assert(not sbo.trip and sbo.goAsk.id[1] == 3)
+      assert(sbo.goAsk.lines[1]:find("replanned", 1, true))
+      assert(sbo.goAnswer("n") and sbo.lastRoute.status == "Stopped")
+      sbo.command("go resume")
+      assert(sbo.goAnswer("y"))
+      acceptTimer()
+      assert(sbo.trip.target == 3 and not sbo.lastRoute.status and not panelLinks)
+      sbo.mapRoom = 3
+      sbo.tripContinue()
+      sbo.command("go resume")
+      assert(sbo.lastRoute.status == "Arrived" and not sbo.goAsk and not panelLinks)
       sbo.cfg.tabs = false
       sbo.tripStart(4)
       assert(sbo.tripPanel.shown and sbo.tripPg.container == sbo.tripPanel)
