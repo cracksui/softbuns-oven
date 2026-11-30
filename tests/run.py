@@ -6867,6 +6867,44 @@ def go_asks_where_is_first():
 
 
 @test
+def go_uses_mapped_area_if_signpost_route_fails():
+    o = Oven()
+    o.lua("""
+      MAPSTUB({[101] = {}, [102] = {}, [44168] = {}})
+      getAreaTable = function() return { ["New Kolvir"] = 8 } end
+      getAreaExits = function() return {44168} end
+      searchRoom = function() return {} end
+      sbo.cfg.map, sbo.mapRoom = true, 101
+      sbo.signSave(102, "a signpost", {newkolvir = "west"})
+      sbo.recallToAsk = function() return false end
+      TRIED, SAYS = {}, {}
+      sbo.planTrip = function(_, ids)
+        TRIED[#TRIED + 1] = ids[1]
+        if ROUTE and ids[1] == 44168 then return {legs = {}} end
+      end
+      sbo.log = function(text) SAYS[#SAYS + 1] = text end
+      ROUTE = true
+      sbo.command("go new kolvir")
+      assert(#TRIED == 1 and TRIED[1] == 44168)
+      sbo.runData().ends.newkolvir = 102
+      TRIED = {}
+      sbo.command("go new kolvir")
+      assert(#TRIED == 2 and TRIED[1] == 102 and TRIED[2] == 44168)
+      ROUTE = false
+      sbo.command("go new kolvir")
+      assert(SAYS[#SAYS]:find("Oven knows where new kolvir is, but found no route from here", 1, true))
+      sbo.runData().ends.newkolvir = nil
+      getAreaTable = function() return {} end
+      sbo.command("go new kolvir")
+      assert(SAYS[#SAYS]:find("no route from here to a signpost that lists 'newkolvir'", 1, true))
+      sbo.mapRoom = 102
+      sbo.runVia = function(plan) RUN = plan.name end
+      sbo.command("go new kolvir")
+      assert(RUN == "newkolvir")
+    """)
+
+
+@test
 def go_resolves_verified_destinations():
     o = Oven()
     o.lua("""

@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.128"
+M.version = "1.99.129"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -18604,17 +18604,23 @@ function M.runVia(plan, target, dirs)
 end
 
 -- sbo go <name> with no known end: to the nearest signpost that lists it, and run
-function M.runFrom(name, query)
+function M.runFrom(name, query, onNoRoute)
   local here = M.mapRoom
-  local best
+  local best, known
   for _, sp in ipairs(M.signposts()) do
     if sp.dests[name] then
+      known = true
       local k
       if sp.room == here then k = 0 elseif here and roomExists(sp.room) and getPath(here, sp.room) then k = #speedWalkDir end
       if k and (not best or k < best.k) then best = { name = name, k = k, start = sp.room, cost = k, after = 0 } end
     end
   end
-  if not best then return say("no signpost Oven has read lists '" .. name .. "' - stand at one and Oven reads it") end
+  if not best then
+    local reason = known and ("no route from here to a signpost that lists '" .. name .. "'")
+      or ("no signpost Oven has read lists '" .. name .. "' - stand at one and Oven reads it")
+    if onNoRoute then return onNoRoute(reason) end
+    return say(reason)
+  end
   if query then
     M.lastRoute = { query = query, run = name, route = { "run " .. name }, done = {} }
     pcall(M.drawTripPanel, nil, true)
@@ -18912,9 +18918,22 @@ function M.mapRunNow(arg, planned)
   if sign then
     -- a signpost run's name (sbo go sigil): where that run ends - planned like any trip (rides, runs, the
     -- question first), not just walked
+    local function mappedFallback(reason, skip)
+      local ids = {}
+      for _, t in ipairs(M.runTargets(dest and dest.area or q)) do
+        if t.id ~= skip and (t.rank == 0 or t.rank == 0.6) then ids[#ids + 1] = t.id end
+      end
+      if #ids == 0 then return say(reason) end
+      return M.goTo(ids, nil, function() say("Oven knows where " .. q .. " is, but found no route from here") end)
+    end
     local e = M.runData().ends[sign]
-    if e and M.cfg.map and M.mapRoom and (roomExists(e) or M.isWildRoom(e)) then return M.goTo(e) end
-    return M.runFrom(sign, arg)
+    if e and M.cfg.map and M.mapRoom and (roomExists(e) or M.isWildRoom(e)) then
+      if not planned then return M.goTo(e) end
+      return M.goTo(e, nil, function()
+        mappedFallback("no route from here to the known signpost destination for '" .. sign .. "'", e)
+      end)
+    end
+    return M.runFrom(sign, arg, planned and M.cfg.map and mappedFallback or nil)
   end
   if not M.cfg.map then return say("map following is off - sbo config map on first") end
   local here = M.mapRoom or M.currentRoom()
@@ -19077,8 +19096,8 @@ end
 
 -- sbo go, the go ▸ links, a double-click on the map: the plan to the cheapest of the targets (a room, or a list);
 -- a walk inside the place you're in just goes, anything more is shown and asked first ("y" goes, "n" stays)
-function M.goTo(id, arrived) return M.withPathMemo(M.goToNow, id, arrived) end
-function M.goToNow(targets, arrived)
+function M.goTo(id, arrived, onNoRoute) return M.withPathMemo(M.goToNow, id, arrived, onNoRoute) end
+function M.goToNow(targets, arrived, onNoRoute)
   if type(targets) ~= "table" then targets = { targets } end
   local here = M.mapRoom or M.currentRoom()
   if not here then
@@ -19107,10 +19126,11 @@ function M.goToNow(targets, arrived)
   -- (no way, or more than a walk here - below: where recall goes from here, first)
   if not plan and M.recallToAsk({}) and not M.goRecallAsked then
     M.goRecallAsked = true
-    return M.recallRefresh(function() M.goToNow(targets, arrived); M.goRecallAsked = nil end)
+    return M.recallRefresh(function() M.goToNow(targets, arrived, onNoRoute); M.goRecallAsked = nil end)
   end
   M.goRecallAsked = nil
   if not plan then
+    if onNoRoute then return onNoRoute() end
     if arrived then arrived() end
     if #targets > 1 then return say("no known route to any of the " .. #targets .. " matches") end
     local hp, tp = M.worldPos(here), M.worldPos(targets[1])
@@ -19144,13 +19164,13 @@ function M.goToNow(targets, arrived)
   -- more than a walk here: where recall goes from here, first (recall list), then planned again
   if M.recallToAsk({}) and not M.goRecallAsked then
     M.goRecallAsked = true
-    return M.recallRefresh(function() M.goToNow(targets, arrived); M.goRecallAsked = nil end)
+    return M.recallRefresh(function() M.goToNow(targets, arrived, onNoRoute); M.goRecallAsked = nil end)
   end
   for _, leg in ipairs(plan.legs) do
     if leg.kind == "gate" and (leg.age or 0) > M.WORLDGATE_FRESH and not M.goGateChecked then
       M.goGateChecked = true
       say("the plan goes through a worldgate - checking where they are now (time)")
-      return M.worldgateRefresh(function() M.goToNow(targets, arrived); M.goGateChecked = nil end)
+      return M.worldgateRefresh(function() M.goToNow(targets, arrived, onNoRoute); M.goGateChecked = nil end)
     end
   end
   M.goGateChecked = nil
