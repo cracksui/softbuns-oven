@@ -4234,7 +4234,9 @@ def upgrade_primary_stats_first():
 def raw_upgrades_list_all_positive_deltas_and_annwn_sources():
     o = Oven()
     o.lua(r"""
-      sbo.cfg.window = true
+      sbo.cfg.window, sbo.cfg.tabs, sbo.cfg.tabAuto = true, true, false
+      messages = {}
+      sbo.log = function(msg) messages[#messages+1] = msg end
       sbo.cfg.char = {total = 160}
       downloads = {}
       downloadFile = function(path, url) downloads[#downloads+1] = {path, url} end
@@ -4277,7 +4279,13 @@ def raw_upgrades_list_all_positive_deltas_and_annwn_sources():
       function viewText()
         return table.concat(sbo.segsToDecho(sbo.viewHist[sbo.viewPos].lines), "\n")
       end
-      sbo.command("eq upgrades ar slot torso")
+      sbo.createWindow()
+      sbo.tabShow("log", true)
+      sbo.command("eq upg ar slot torso")
+      assert(sbo.tabOn == "log" and sbo.tabNew.view and #downloads == 0)
+      assert(messages[#messages]:find("18 upgrades in Inspector", 1, true))
+      sbo.command("inspector")
+      assert(sbo.tabOn == "view" and #downloads == 1)
     """)
     eq(o.ev("#sbo.annwnPage.rows"), 18, "all raw increases in the selected wear slot")
     text = o.ev("viewText()")

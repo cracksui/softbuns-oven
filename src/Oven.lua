@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.116"
+M.version = "1.99.117"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -5064,7 +5064,12 @@ function M.tabShow(key, quiet)
   end
   -- a tab nothing has been shown in yet
   if not quiet then
-    if key == "view" and (not M.viewShown or M.viewStale) then M.viewShow()
+    if key == "view" then
+      if not M.viewShown or M.viewStale then M.viewShow()
+      else
+        local entry = M.viewHist[M.viewPos]
+        if entry and entry.shown then entry.shown() end
+      end
     elseif key == "char" then M.charShow()
     elseif key == "log" and not M.logShown then M.logAdd(M.sessionLines(M.pageCols(M.logPg)), M.logLinks())
     elseif key == "chat" then M.chatSeen()
@@ -23729,6 +23734,9 @@ function M.rawUpgradeSearch(metric, args)
   local rows, missing, equipped = rawRows(metric, filter)
   if not equipped then return M.say("Oven needs saved " .. (metric == "ar" and "armor ratings for the equipped slot" or "flat damage for your equipped weapon or fists") .. " · use eq and look at your gear") end
   draw({ metric = metric, filter = filter, rows = rows, missing = missing, page = 1, sources = {}, requested = {} })
+  if M.cfg.window and M.cfg.tabs and M.tabOn ~= "view" and not M.tabIsOut("view") then
+    M.say(("%d upgrade%s in Inspector · open it with sbo inspector"):format(#rows, #rows == 1 and "" or "s"))
+  end
 end
 end)() end
 
