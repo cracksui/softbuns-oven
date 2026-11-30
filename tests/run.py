@@ -4319,9 +4319,12 @@ def raw_upgrades_list_all_positive_deltas_and_annwn_sources():
     assert "search/?search=name" in o.ev("OPENED")
     o.lua("""
       sbo.currentRoom = function() return 99 end
-      sbo.placeOf = function(room) assert(room == 99); return 12, "The Rune & Forest" end
+      sbo.placeOf = function(room)
+        if tonumber(room) == 99 then return 12, "The Rune & Forest" end
+      end
       sbo.windowSave = function() end
       sbo.dbx("INSERT INTO deaths (room, area) VALUES (%s, %s)", 99, "The Rune & Forest")
+      sbo.dbx("INSERT INTO deaths (room) VALUES (99), (99), (100)")
       sbo.noteRoomDeath()
     """)
     o.feed("Player Information for: Another the Brave")
@@ -4339,13 +4342,17 @@ def raw_upgrades_list_all_positive_deltas_and_annwn_sources():
     text = o.ev("viewText()")
     assert "Rune & Forest · drops from Kaine's opponent" in text
     assert text.count("Rune & Forest") == 1
-    assert " · 2 deaths" in text
+    assert " · 7 deaths (all characters)" in text
     o.feed("Player Information for: Another the Brave")
     o.lua('findAction("[Show restricted gear]")()')
-    assert " · 1 death" in o.ev("viewText()") and " · 2 deaths" not in o.ev("viewText()")
-    o.feed("Player Information for: NoDeaths the Brave")
-    o.lua('findAction("[Hide restricted gear]")()')
-    assert " · 1 death" not in o.ev("viewText()") and " · 2 deaths" not in o.ev("viewText()")
+    assert " · 7 deaths (all characters)" in o.ev("viewText()")
+    o.lua("""
+      sbo.pageCols = function() return 30 end
+      findAction("[Hide restricted gear]")()
+    """)
+    assert "\n  7 deaths (all characters)" in o.ev("viewText()")
+    assert all(len(line) <= 30 for line in o.ev("viewText()").splitlines() if "deaths (all characters)" in line)
+    o.lua('sbo.pageCols = function() return 110 end; findAction("[Show restricted gear]")()')
     o.lua("""
       sbo.mapRun = function(q, planned) assert(planned); DEST = q end
       findAction("Rune & Forest")()

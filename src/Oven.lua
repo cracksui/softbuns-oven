@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.125"
+M.version = "1.99.126"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -23695,7 +23695,10 @@ local function sourceRows(out, details, width, deaths)
   end
   for _, source in ipairs(sources) do
     local count = deaths[deathAreaKey(source.area)]
-    local suffix = count and (" · %d death%s"):format(count, count == 1 and "" or "s") or ""
+    local label = count and ("%d death%s (all characters)"):format(count, count == 1 and "" or "s")
+    local suffix = label and (" · " .. label) or ""
+    local wrap = label and width - 2 - ulen(suffix) < (source.npc and ulen(source.via) + 12 or 12)
+    if wrap then suffix = "" end
     local cols = width - 2 - ulen(suffix)
     if source.npc then
       local room = cols - ulen(source.via)
@@ -23705,6 +23708,9 @@ local function sourceRows(out, details, width, deaths)
       }
     elseif not covered[source.area:lower()] then
       out[#out + 1] = { { C.dim, "  " }, go(source.area, cols), { C.flag, suffix } }
+    end
+    if wrap and (source.npc or not covered[source.area:lower()]) then
+      out[#out + 1] = { { C.flag, "  " .. label } }
     end
   end
 end
@@ -23788,11 +23794,15 @@ local function makePage(S, width)
   end
   if #navigation > 0 then out[#out + 1] = navigation end
   local deaths = {}
-  if first <= last and M.characterName then
-    for _, row in ipairs(M.dbRows("SELECT area, COUNT(*) AS count FROM deaths WHERE character = %s AND area IS NOT NULL GROUP BY area",
-        M.characterName)) do
-      local key = deathAreaKey(row.area)
-      deaths[key] = (deaths[key] or 0) + tonumber(row.count)
+  if first <= last then
+    for _, row in ipairs(M.dbRows([[SELECT NULLIF(TRIM(area), '') AS saved_area,
+        CASE WHEN area IS NULL OR TRIM(area) = '' THEN room END AS legacy_room,
+        COUNT(*) AS count FROM deaths GROUP BY saved_area, legacy_room]])) do
+      local area = row.saved_area or select(2, M.placeOf(row.legacy_room))
+      if area then
+        local key = deathAreaKey(area)
+        deaths[key] = (deaths[key] or 0) + tonumber(row.count)
+      end
     end
   end
   for i = first, last do
