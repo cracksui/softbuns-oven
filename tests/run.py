@@ -4291,11 +4291,12 @@ def raw_upgrades_list_all_positive_deltas_and_annwn_sources():
     text = o.ev("viewText()")
     assert "AR 22 → 39 (+17)" in text and "HP +20" in text and "level 241 required" in text
     assert "a better cap" not in text and "a bad plate" not in text
+    assert "Annwn lookup pending" in text
     assert "a%20greater%20plate%2017" in o.ev("downloads[1][2]")
     last_path = o.ev("downloads[1][1]")
     o.lua('findAction("Next ▶")()')
     assert "17–18 of 18 upgrades" in o.ev("viewText()")
-    o.lua('findAction("◀ Previous")(); sbo.command("eq upgrades damage weapon hook")')
+    o.lua('findAction("◀ Previous")(); sbo.command("eq upg dam weapon hook")')
     eq(o.ev("#sbo.annwnPage.rows"), 1, "include matching weapons with flat damage gains only")
     assert "Damage 94 → 103 (+9)" in o.ev("viewText()")
     assert "Acc 24 → 38" in o.ev("viewText()") and "Crit 22%" in o.ev("viewText()")
@@ -4323,6 +4324,18 @@ def raw_upgrades_list_all_positive_deltas_and_annwn_sources():
     o.lua('annwnReply([[<h2>Item search results</h2><a href="/item/1">strong dagger</a><a href="/item/2">strong dagger</a>]])')
     o.lua('findAction("[Annwn]")()')
     assert "search/?search=name" in o.ev("OPENED") and o.ev("#downloads") == 4
+    assert "No unique Annwn match" in o.ev("viewText()")
+    o.lua('sbo.command("eq upg dam")')
+    assert "drops from" in o.ev("viewText()")
+    o.lua("""
+      sbo.command("eq upg ar slot torso")
+      annwnReply([[<h2>Item search results</h2><a href="/item/14">a greater plate 17</a>]])
+      annwnReply([[<h2>Item: a greater plate 17</h2>This item can be found in <a href="/area/20">Temple Crypt</a>.<br />]])
+    """)
+    assert "Temple Crypt" in o.ev("viewText()") and "Annwn lookup pending" in o.ev("viewText()")
+    assert "plate%2016" in o.ev("downloads[#downloads][2]")
+    o.lua('annwnReply("<h2>Service unavailable</h2>")')
+    assert "Annwn lookup unavailable" in o.ev("viewText()")
 
 
 @test

@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.117"
+M.version = "1.99.118"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -23535,8 +23535,11 @@ function M.annwnDownload(event, file, err)
   end
   if saved then
     M.dbSet("annwn:item:" .. R.name:lower(), saved)
-    S.sources[R.name], S.dirty = saved, true
+    S.sources[R.name] = saved
+  else
+    S.sources[R.name] = { id = R.id, unavailable = true }
   end
+  S.dirty = true
   M.annwnTimer = tempTimer(0.4, function() M.annwnTimer = nil; annwnNext() end)
   return true
 end
@@ -23546,6 +23549,7 @@ annwnNext = function()
   if not S or M.annwnRequest or M.annwnTimer then return end
   if S.entry and (M.viewHist[M.viewPos] ~= S.entry
       or (M.cfg.tabs and M.tabOn ~= "view" and not M.tabIsOut("view"))) then return end
+  if S.dirty and S.entry then return M.viewShow() end
   local first = (S.page - 1) * PAGE_SIZE + 1
   for i = first, math.min(first + PAGE_SIZE - 1, #S.rows) do
     local name = S.rows[i].item.name
@@ -23554,8 +23558,6 @@ annwnNext = function()
       return annwnFetch(S, name)
     end
   end
-  if S.dirty and S.entry and M.viewHist[M.viewPos] == S.entry
-      and (not M.cfg.tabs or M.tabOn == "view" or M.tabIsOut("view")) then M.viewShow() end
 end
 
 local function listedWeapon(it, combat)
@@ -23691,8 +23693,16 @@ local function makePage(S, width)
     out[#out + 1] = stats
     out[#out + 1] = { { C.dim, "  " .. place .. " · replacing " .. cleanText(r.old.item.name) } }
     if r.reason then out[#out + 1] = { { C.flag, "  " .. cleanText(r.reason) } } end
-    for _, detail in ipairs(source and source.sources or {}) do
+    local details = source and source.sources or {}
+    for _, detail in ipairs(details) do
       out[#out + 1] = { { C.dim, "  " .. cleanText(detail) } }
+    end
+    if #details == 0 then
+      local note
+      if source and source.unavailable then note = "Annwn lookup unavailable"
+      elseif source and source.at then note = source.id and "Annwn lists no source" or "No unique Annwn match"
+      else note = "Annwn lookup pending" end
+      out[#out + 1] = { { C.dim, "  " .. note } }
     end
   end
   if #navigation > 0 then out[#out + 1] = {}; out[#out + 1] = navigation end
@@ -23822,9 +23832,10 @@ M.CMDS = {
         return legacy("compare " .. r)
       end },
     { name = "compare against", args = "[{item}]", desc = "compare every look to one item; no item: stop", listOnly = true },
-    { name = "upgrades", args = "ar [slot {slot}]|damage [weapon {type}]|[all] [{role}] [{max level}]|{n}", desc = "all raw AR or damage increases, or best upgrade per slot (all: anything seen, eqdb results included; a role: by that role only; a max level after all or a role: what you can wear now, then up to that level in its own section; n alone: compare it)",
+    { name = "upgrades", args = "ar [slot {slot}]|damage [weapon {type}] (dam)|[all] [{role}] [{max level}]|{n}", desc = "all raw AR or damage increases, or best upgrade per slot (all: anything seen, eqdb results included; a role: by that role only; a max level after all or a role: what you can wear now, then up to that level in its own section; n alone: compare it)",
       run = function(r)
         local metric, filters = r:lower():match("^(%S+)%s*(.*)$")
+        if metric == "dam" then metric = "damage" end
         if metric == "ar" or metric == "damage" then return M.rawUpgradeSearch(metric, filters) end
         if tonumber(r) then return legacy("upgrades compare " .. r) end
         return legacy("upgrades " .. r)
