@@ -7095,6 +7095,72 @@ def wait_for_mob_runs_the_full_command_once():
 
 
 @test
+def corpse_loot_waits_for_each_pickup():
+    o = Oven()
+    o.lua("""
+      gmcp.room = {info = {num = "13833"}}
+      gmcp.char = {status = {state = "playing"}}
+      sbo.lastStatusPrompt = "<1094hp 1340sp 1445st>"
+      sbo.cfg.pickupLook = false
+      sent, messages = {}, {}
+      sbo.log = function(msg) messages[#messages + 1] = msg end
+      send = function(cmd)
+        sent[#sent + 1] = cmd
+        sbo.onSend("sysDataSendRequest", cmd)
+      end
+      function reply()
+        local last
+        for id, timer in pairs(timers) do
+          if timer[1] == 0.3 and (not last or id > last) then last = id end
+        end
+        local callback = timers[last][2]
+        timers[last] = nil
+        callback()
+      end
+    """)
+    def reply(command, *lines):
+        eq(o.ev("sent[#sent]"), command)
+        o.feed(*lines)
+        eq(o.ev("sent[#sent]"), command, "wait for the reply to finish before sending another get")
+        o.lua('promptFlag = true; line = "<1094hp 1340sp 1445st>"; sbo.onLine(); promptFlag = false; reply()')
+
+    o.lua('sbo.command("loot corpse")')
+    reply("look in corpse", "The corpse of Softbuns contains:",
+          "     a CPKed gold hoard worth 181,703 from Softbuns",
+          "(  2) a bag embroidered with silver runes (new)",
+          "     (Invisible) a holy symbol of Dira (used)",
+          "     50,876 gold coins")
+    reply("get hoard corpse", "You take a CPKed gold hoard worth 181,703 from Softbuns from the corpse of Softbuns.")
+    reply("get bag corpse", "You take a bag embroidered with silver runes from the corpse of Softbuns.")
+    reply("get bag corpse", "You take a bag embroidered with silver runes from the corpse of Softbuns.")
+    reply("get symbol corpse", "You take a holy symbol of Dira from the corpse of Softbuns.")
+    reply("get gold corpse", "You take 50,876 gold coins from the corpse of Softbuns.")
+    assert not o.ev("sbo.corpseLoot")
+    assert "5 taken" in o.ev("messages[#messages]")
+    assert all("get all" not in command for command in o.ev("sent").values())
+
+    o.lua('sbo.command("loot corpse")')
+    reply("look in corpse", "The corpse of Softbuns contains:", "     a sword (new)", "     a shield (used)")
+    reply("get sword corpse", "You cannot carry any more items.")
+    assert not o.ev("sbo.corpseLoot")
+    assert "cannot carry any more items" in o.ev("messages[#messages]")
+    assert "0 taken · 2 left" in o.ev("messages[#messages]")
+
+    o.lua('sbo.command("loot corpse")')
+    reply("look in corpse", "The corpse of Softbuns contains:", "     a sword (new)", "     a shield (used)")
+    o.lua('sbo.command("stop")')
+    assert not o.ev("sbo.corpseLoot") and not o.ev("sbo.cap")
+    assert "last pickup unconfirmed" in o.ev("messages[#messages]")
+
+    o.lua('sbo.command("loot corpse")')
+    reply("look in corpse", "The corpse of Softbuns contains:", "     a sword (new)", "     a shield (used)")
+    o.lua('gmcp.room.info.num = "13834"')
+    reply("get sword corpse", "You take a sword from the corpse of Softbuns.")
+    assert not o.ev("sbo.corpseLoot")
+    assert "left the room" in o.ev("messages[#messages]")
+
+
+@test
 def reagent_refill_batches_live_shop_items_and_verifies_progress():
     o = Oven()
     o.lua("""

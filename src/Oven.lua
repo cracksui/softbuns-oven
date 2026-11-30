@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.112"
+M.version = "1.99.113"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -419,6 +419,8 @@ M.commands = {
   -- "mark info <name>": read (sbo quest mark pins it); shown as the game sends it, with a link to pin it
   { word = "mark",      min = 4, kind = "markinfo",
     argsOk = function(r) local w = r:match("^(%S+)%s+%S") return w ~= nil and ("info"):sub(1, #w) == w end },
+  { word = "get",       min = 3, kind = "corpseget",
+    argsOk = function(r) return M.corpseLoot and M.corpseLoot.cmd == "get " .. r end },
   { word = "shop",      min = 2, kind = "reagentbuy",
     argsOk = function(r) return M.reagentRun and r:match("^buy %d+ %d+$") ~= nil end },
   { word = "shop",      min = 2, kind = "shop",
@@ -11967,6 +11969,7 @@ function M.onSend(_, cmd)
       if okA and mine then pcall(denyCurrentSend); return end
     end
     if M.reagentRun then M.stopReagent("refill canceled (you typed)") end
+    if M.corpseLoot then M.stopCorpseLoot("stopped (you typed)") end
     -- reading help pages in the background: you come first - it stops, and the page it was on
     -- isn't swallowing your command's output
     if M.classFetch then
@@ -12658,6 +12661,7 @@ end
 -- what's keeping Oven from doing something by itself right now (nil: nothing)
 function M.busyWhy(promptLine)
   if M.reagentRun then return "refilling reagents" end
+  if M.corpseLoot then return "looting a corpse" end
   if M.limbo then return "exploring Limbo Maze" end
   if M.walk then return "walking" end
   if M.running then return "running (" .. tostring(M.running.name) .. ")" end
@@ -14671,6 +14675,9 @@ function M.onLineWork()
   if not cap and not M.cfg.bar then return end
   -- the game's pager: "[C]ontinue [R]edraw [B]ack [E]xit:"
   if line:match("^%s*%[C%]ontinue") then
+    if cap and M.corpseLoot and M.corpseLoot.capture == cap then
+      return M.stopCorpseLoot("the corpse list opened the pager · press e to leave it")
+    end
     -- a page Oven fetched for itself (sbo debug help): 3 screens at most - then out of the pager,
     -- so a page that turns out to be a long list doesn't become a stream of "c"s
     if cap and cap.kind == "help" and cap.quiet and (cap.pages or 1) >= 3 then
@@ -21880,6 +21887,108 @@ function M.quietly(cmd, kind, fn)
 end
 
 do
+function M.stopCorpseLoot(reason)
+  local S = M.corpseLoot
+  if not S then return end
+  M.corpseLoot = nil
+  if M.cap == S.capture and S.capture then M.cancelCapture() end
+  if M.quietNext == S.waiting then M.quietNext = nil end
+  local remaining = S.total and ((" · %d left from the list"):format(S.total - S.taken)) or ""
+  if S.pending then remaining = remaining .. " · last pickup unconfirmed" end
+  say(("corpse loot: %s · %d taken%s"):format(reason, S.taken, remaining))
+  return true
+end
+
+local function corpseRead(S, cmd, kind, fn)
+  S.cmd = cmd
+  M.quietly(cmd, kind, function(lines)
+    if M.corpseLoot ~= S then return end
+    if M.currentRoom() ~= S.room then return M.stopCorpseLoot("left the room") end
+    S.capture, S.waiting = nil, nil
+    fn(lines or {})
+  end)
+  if M.corpseLoot == S then
+    S.capture = M.cap and M.cap.cmd == cmd and M.cap or nil
+    S.waiting = M.quietNext
+  end
+end
+
+local function corpseKeyword(name)
+  if name:match("^[%d,]+ gold coins?$") then return "gold" end
+  local head = name:gsub("^an? pair of ", ""):gsub("^a roll of ", "")
+  head = head:gsub(" of .*$", ""):gsub(" from .*$", ""):gsub(" worth .*$", "")
+    :gsub(" decorated with .*$", ""):gsub(" bound in .*$", ""):gsub(" embroidered with .*$", "")
+  local word = head:match("([%w%-]+)%W*$")
+  if word and word ~= "all" then return word end
+end
+
+local function corpseNext(S)
+  if M.currentRoom() ~= S.room then return M.stopCorpseLoot("left the room") end
+  if M.fighting() then return M.stopCorpseLoot("combat started") end
+  local picked
+  for _, item in ipairs(S.items) do if item.count > 0 then picked = item; break end end
+  if not picked then return M.stopCorpseLoot("finished") end
+  local word = corpseKeyword(picked.key)
+  if not word then return M.stopCorpseLoot("couldn't target " .. picked.name) end
+  S.pending = true
+  corpseRead(S, "get " .. word .. " corpse", "corpseget", function(lines)
+    local got, reply
+    for _, line in ipairs(lines) do
+      local t = trim(line)
+      local loot = M.parseLoot(t)
+      if loot and loot.who == "you" and loot.from and loot.from:lower() == S.corpse then got = loot; break end
+      if t ~= "" then reply = reply or t end
+    end
+    S.pending = nil
+    if not got then return M.stopCorpseLoot("couldn't take " .. picked.name .. (reply and (" · " .. reply) or "")) end
+    local key = trim((stripConds(got.item))):lower()
+    for _, item in ipairs(S.items) do
+      if item.count > 0 and item.key == key then
+        item.count = item.count - 1
+        S.taken = S.taken + 1
+        return corpseNext(S)
+      end
+    end
+    M.stopCorpseLoot("the game returned an item outside the listed contents")
+  end)
+end
+
+function M.startCorpseLoot()
+  if not M.mayAutoSend() then return end
+  local why = M.busyWhy(M.lastStatusPrompt or M.lastPromptText)
+  if why or M.trip or M.goAsk or M.dirWalk or M.travel or M.bossReply or M.vendorSearch then
+    return say("corpse loot: finish or stop the current action first")
+  end
+  local room = M.currentRoom()
+  if not room then return say("corpse loot: current room unknown") end
+  local S = { room = room, taken = 0, items = {} }
+  M.corpseLoot = S
+  corpseRead(S, "look in corpse", "contents", function(lines)
+    local total = 0
+    for _, line in ipairs(lines) do
+      local t = trim(line)
+      if not S.corpse then
+        local corpse = t:match("^([Tt]he corpse of .-) contains:$")
+        if corpse then S.corpse = corpse:lower() end
+      else
+        local count, name = t:match("^%(%s*(%d+)%)%s+(.+)$")
+        if not name then name = line:match("^     (%S.*)$") end
+        if name then
+          name = trim((stripConds(name:gsub("^%[!%]%s*", ""))))
+          count = tonumber(count) or 1
+          S.items[#S.items + 1] = { count = count, name = name, key = name:lower() }
+          total = total + count
+        elseif t ~= "" then break end
+      end
+    end
+    if not S.corpse then return M.stopCorpseLoot("couldn't read a corpse here") end
+    S.total = total
+    corpseNext(S)
+  end)
+end
+end
+
+do
 M.reagentPurchasesPaused = true
 -- Match the shop's item names so item numbers and stock can change between shops.
 local reagentTypes = {
@@ -23469,6 +23578,8 @@ M.CMDS = {
     { name = "where", desc = "ask the game about bosses in this area", run = function() return M.bossSend("boss where") end },
   } },
   { name = "wait", args = "<mob> <command>", desc = "wait for a mob in this room, then run a command once", run = M.startMobWait },
+  { name = "loot", args = "corpse", desc = "take a corpse's contents one item at a time (loot history is under log loot)",
+    run = function(r) if r:lower() == "corpse" then return M.startCorpseLoot() end; return M.oldCommand("loot", "loot " .. r, r) end },
   { name = "reagent", args = "[travel]", desc = "refill at the current shop; add travel to allow a trip to another shop", run = M.startReagent },
   { name = "limbo", desc = "find the down exit in Limbo Maze and accept the hermit's offer", run = function() return M.startLimbo() end },
   { name = "stop", desc = "stop a walk, or anything Oven is doing for you", run = function() return M.stopAll() end },
@@ -24090,6 +24201,7 @@ function M.stopAll()
 
   if M.bossStop() then report("BOSS") end
   if M.vendorStop("Bazaar search stopped.") then stopped = true end
+  if M.stopCorpseLoot("stopped") then stopped = true end
   local W, R, L = M.mobWait, M.reagentRun, M.limbo
   if W then M.stopMobWait(); report("WAIT", W.started, units(W.checks or 0, "room check"), W.mob) end
   if R then M.stopReagent(); report("REAGENT", R.started, M.reagentStopStats(R)) end
@@ -24827,6 +24939,7 @@ function M.actionStatus()
   if M.stResting then return "GO", "resting" end
   if M.limbo then return "LIMBO", M.limbo.hermit and "waiting for the hermit" or "finding the exit" end
   if M.reagentRun then return "REAGENT", "refilling" end
+  if M.corpseLoot then return "LOOT", "recovering corpse contents" end
   if M.mobWait then return "WAIT", M.mobWait.mob or "mob" end
   if M.learnQueue or M.learnThen then return "LEARN", "items" end
   if M.pickupPending then return "LOOK", "picked-up items" end
