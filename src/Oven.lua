@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.122"
+M.version = "1.99.123"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -7528,28 +7528,35 @@ end
 -- can you use it? the page's requirements ("*Your race must be equal to ogre to use this item.", kept as
 -- "Requires" lines): race, class (any of your classes), alignment, attributes; a set place ("current location")
 -- means not for wearing about. Returns ok, why, and requirements we could not verify.
-function M.itemUsable(it, atLevel)
+function M.itemUsable(it, atLevel, restrictionOnly)
   local c = M.cfg.char or {}
   local lvl = atLevel or tonumber(c.total or c.level)
   local unknown = {}
   for _, x in ipairs(it and it.extra or {}) do
-    -- "Max level 60 (Enforced)": past it, not for you (your total level)
-    if x[1] == "Max level" or x[1] == "Min level" then
-      local mx = tonumber(tostring(((x[2] or {})[1] or {})[2] or ""):match("(%d+)"))
+    -- A past maximum only hides an upgrade when the game marks it enforced.
+    local fields = x[2] or {}
+    local value = tostring((fields[1] or {})[2] or "")
+    local enforced = restrictionOnly
+      and (value .. tostring((fields[2] or {})[2] or "")):lower():find("(enforced)", 1, true)
+    if x[1] == "Max level" and (not restrictionOnly or enforced)
+        or x[1] == "Min level" and not restrictionOnly then
+      local mx = tonumber(value:match("(%d+)"))
       if mx and lvl then
         if x[1] == "Max level" and lvl > mx then return false, "max level " .. mx end
         if x[1] == "Min level" and lvl < mx then return false, "min level " .. mx end
       else unknown[#unknown + 1] = x[1]:lower() end
     end
     if x[1] == "Requires" then
-      local text = trim(tostring(((x[2] or {})[1] or {})[2] or "")):lower()
+      local text = trim(value):lower()
       local what, op, val = text:match("^(.-) (something other than) (.+)$")
       if not what then what, op, val = text:match("^(.-) (less than or equal to) (.+)$") end
       if not what then what, op, val = text:match("^(.-) (greater than or equal to) (.+)$") end
       if not what then what, op, val = text:match("^(.-) (equal to) (.+)$") end
       if not what then what, op, val = text:match("^(.-) (less than) (.+)$") end
       if not what then what, op, val = text:match("^(.-) (greater than) (.+)$") end
-      if what then
+      local maxRequirement = enforced and what == "level" and (op == "less than" or op == "less than or equal to"
+        or (op == "equal to" and lvl and tonumber(val) and lvl > tonumber(val)))
+      if what and (not restrictionOnly or what == "race" or maxRequirement) then
         local have
         if what == "race" then have = c.race and c.race:lower()
         elseif what == "class" then
@@ -7579,7 +7586,7 @@ function M.itemUsable(it, atLevel)
           elseif n and op == "greater than" then ok = have > n end
           if not ok then return false, (what == "race" and op == "equal to") and (val .. " only") or (what .. " " .. op .. " " .. val) end
         end
-      else unknown[#unknown + 1] = text end
+      elseif not restrictionOnly then unknown[#unknown + 1] = text end
     end
   end
   return true, nil, unknown
@@ -23638,11 +23645,13 @@ local function rawRows(metric)
           if not value then missing[group] = (missing[group] or 0) + 1
           elseif value > old.value or (metric == "damage" and value == old.value) then
             local usable, reason, unknown = M.itemUsable(it, lvl)
+            local _, restricted = M.itemUsable(it, lvl, true)
+            if restricted and restricted ~= reason then reason = restricted .. (reason and (" · " .. reason) or "") end
             if lvl and tonumber(it.level) and tonumber(it.level) > M.wearMax(lvl) then
               reason = ("level %s required"):format(it.level) .. (reason and (" · " .. reason) or "")
-            elseif usable and unknown and #unknown > 0 then reason = "check requirements" end
+            elseif usable and not reason and unknown and #unknown > 0 then reason = "check requirements" end
             rows[#rows + 1] = { item = it, old = old, group = group, value = value, delta = value - old.value,
-              accuracy = accuracy, crit = crit, reason = reason, armor = armor }
+              accuracy = accuracy, crit = crit, reason = reason, armor = armor, restricted = restricted ~= nil }
           end
         end
       end
@@ -23697,9 +23706,13 @@ end
 local draw
 local function applyFilter(S, filter)
   S.filter, S.filterOpen, S.page = filter, nil, 1
-  S.rows, S.missing = {}, 0
+  S.showRestricted = M.upgradesShowRestricted == true
+  S.rows, S.missing, S.hidden = {}, 0, 0
   for _, row in ipairs(S.allRows) do
-    if not filter or row.group == filter then S.rows[#S.rows + 1] = row end
+    if not filter or row.group == filter then
+      if row.restricted and not S.showRestricted then S.hidden = S.hidden + 1
+      else S.rows[#S.rows + 1] = row end
+    end
   end
   for group, count in pairs(S.unread) do
     if not filter or group == filter then S.missing = S.missing + count end
@@ -23727,6 +23740,11 @@ local function makePage(S, width)
     S.filterOpen = not S.filterOpen
     draw(S)
   end } }
+  controls[#controls + 1] = { { C.slot, S.showRestricted and "[Hide restricted gear]" or "[Show restricted gear]", action = function()
+    M.upgradesShowRestricted = not S.showRestricted
+    applyFilter(S, S.filter)
+    draw(S)
+  end } }
   local out = flowUnits(controls, width)
   if S.filterOpen then
     local choices = { { { C.slot, "All", action = function() applyFilter(S); draw(S) end } } }
@@ -23750,6 +23768,7 @@ local function makePage(S, width)
       or "No positive increases in the saved item database."
     out[#out + 1] = { { C.dim, empty } }
   end
+  if S.hidden > 0 then out[#out + 1] = { { C.dim, ("%d restricted item%s hidden"):format(S.hidden, S.hidden == 1 and "" or "s") } } end
   if S.missing > 0 then out[#out + 1] = { { C.dim, ("%d items lack saved %s numbers."):format(S.missing, metric) } } end
   local navigation = {}
   if S.page > 1 then
@@ -23867,6 +23886,7 @@ function M.showUpgrades()
 end
 
 draw = function(S)
+  if S.showRestricted ~= (M.upgradesShowRestricted == true) then applyFilter(S, S.filter) end
   M.annwnPage = S
   if M.cfg.window and M.cfg.tabs then
     if M.upgradePg and M.tabOn == "upgrades" and not M.container.hidden then return M.showUpgrades() end

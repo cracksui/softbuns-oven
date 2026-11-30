@@ -4404,6 +4404,69 @@ def armor_upgrades_rank_by_net_ar_at_the_protected_location():
 
 
 @test
+def upgrade_tab_filters_race_and_past_enforced_levels():
+    o = Oven()
+    o.lua(r"""
+      sbo.cfg.window = true
+      sbo.cfg.char = {race = "Sahuagin", total = 200, stats = {strength = {cur = 20}}}
+      downloadFile = function() end
+      sbo.showSegmentPage = function(_, lines) UPROWS = lines end
+      local function armor(name, ar, level, extra)
+        sbo.remember({name = name, worn = "on the body", type = "armor", ar = ar, level = level, extra = extra})
+      end
+      local function weapon(name, damage, extra)
+        sbo.remember({name = name, worn = "wielded as a weapon", type = "weapon", extra = extra,
+          weapon = {name = "hook", stats = {{"Damage", "", {{tostring(damage), "weapon"}}}}}})
+      end
+      local race = {"Requires", {{"white", "race equal to ogre"}}}
+      local past = {"Max level", {{"white", "100"}, {"white", "(Enforced)"}}}
+      local strength = {"Requires", {{"white", "strength equal to 25"}}}
+      armor("worn armor", 20, 200)
+      armor("elsewhere armor", 25, 200, {{"Requires", {{"white", "current location equal to rune"}}}})
+      armor("ogre armor", 32, 200, {strength, race})
+      armor("old armor", 29, 100, {past})
+      armor("nominal cap armor", 28, 100, {{"Max level", {{"white", "100"}, {"white", ""}}}})
+      armor("future armor", 24, 241, {{"Min level", {{"white", "220"}}}})
+      weapon("worn hook", 100)
+      weapon("ogre hook", 120, {race})
+      weapon("past requirement hook", 120,
+        {{"Requires", {{"white", "level less than 150"}, {"white", "(Enforced)"}}}})
+      weapon("usable hook", 115)
+      sbo.eqNames = {"worn armor", "worn hook"}
+      function click(label)
+        for _, row in ipairs(UPROWS) do
+          for _, seg in ipairs(row) do
+            if seg[2] == label and seg.action then return seg.action() end
+          end
+        end
+        error("missing " .. label)
+      end
+      function report() return table.concat(sbo.segsToDecho(UPROWS), "\n") end
+      sbo.command("eq upg ar slot torso")
+    """)
+    page = o.ev("report()")
+    assert "2 restricted items hidden" in page
+    assert "future armor" in page and "min level 220" in page and "elsewhere armor" in page
+    assert "nominal cap armor" in page and "ogre armor" not in page and "old armor" not in page
+    o.lua('click("[Show restricted gear]")')
+    page = o.ev("report()")
+    assert "ogre armor" in page and "ogre only" in page and "strength equal to 25" in page
+    assert "old armor" in page and "max level 100" in page
+    o.lua('click("Damage")')
+    page = o.ev("report()")
+    assert "ogre hook" in page and "past requirement hook" in page
+    o.lua('click("[Hide restricted gear]")')
+    page = o.ev("report()")
+    assert "usable hook" in page and "ogre hook" not in page and "past requirement hook" not in page
+    o.lua('click("AR")')
+    assert "ogre armor" not in o.ev("report()")
+    o.lua('sbo.cfg.char.race = nil; sbo.command("eq upg dam weapon hook")')
+    page = o.ev("report()")
+    assert "ogre hook" in page and "check requirements" in page
+    assert "past requirement hook" not in page
+
+
+@test
 def damage_search_includes_equal_damage_after_upgrades():
     o = Oven()
     o.lua("""
