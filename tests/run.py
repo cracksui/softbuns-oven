@@ -7201,88 +7201,18 @@ def corpse_loot_waits_for_each_pickup():
 
 
 @test
-def reagent_refill_batches_live_shop_items_and_verifies_progress():
+def native_shop_reagents_passes_through():
     o = Oven()
     o.lua("""
-      gmcp.room = {info={num="10554"}}
-      sent, messages = {}, {}
-      MLOG = sbo.log
-      sbo.log = function(msg) messages[#messages + 1] = msg end
-      send = function(cmd)
-        sent[#sent + 1] = cmd
-        sbo.onSend("sysDataSendRequest", cmd)
-      end
-      function REPLY()
-        sbo.finish("test")
-        local last
-        for id, timer in pairs(timers) do
-          if timer[1] == 0.3 and (not last or id > last) then last = id end
-        end
-        local callback = timers[last][2]
-        timers[last] = nil
-        callback()
-      end
+      local sent = {}
+      send = function(cmd) sent[#sent + 1] = cmd end
       sbo.command("reagent")
-      assert(#sent == 0 and not sbo.reagentRun)
-      sbo.command("reagent travel")
-      assert(#sent == 0 and not sbo.reagentRun)
-      sbo.reagentPurchasesPaused = false
-      sbo.command("reagent")
+      sbo.command("reagents")
+      assert(#sent == 0)
+      assert(not sbo.classify("SHOP REAGENTS"))
+      sbo.onSend("sysDataSendRequest", "SHOP REAGENTS")
+      assert(not sbo.cap and #sent == 0)
     """)
-
-    def reply(command, *lines):
-        eq(o.ev("sent[#sent]"), command)
-        o.feed(*lines)
-        o.lua("REPLY()")
-
-    def supply(fire, air=50):
-        reply("score reagents", "Reagents", f"Fire: {fire}/28    Air: {air}/50", "Generators: 1/5")
-
-    supply(0)
-    reply("shop list", "Welcome to Grimaldi Magick!", "No.  Item Name   Level Amount Cost",
-          "  41) A pinch of sulfur    5   No limit   [    50 gold]",
-          "  29) A feather from a roc    5   No limit   [    50 gold]")
-    for fire in (7, 14, 21, 28):
-        reply("inventory", "You are carrying:", "A total of 61 items weighing 20 stones.",
-              "You may carry a maximum of 68 items weighing up to 40 stones.")
-        reply("shop buy 7 41", "You purchase seven pinches of sulfur.")
-        supply(fire)
-        if fire < 28:
-            eq(o.ev("sbo.reagentRun.bought.fire"), fire, "confirmed purchases only")
-    assert not o.ev("sbo.reagentRun")
-    assert "reagents: full" in o.ev("messages[#messages]")
-    eq(sum(command == "shop buy 7 41" for command in o.ev("sent").values()), 4)
-
-    o.lua('sbo.command("reagent")')
-    supply(28, 49)
-    reply("shop list", "Welcome to Grimaldi Magick!", "No.  Item Name   Level Amount Cost",
-          "  18) A feather from a roc    5   No limit   [    50 gold]")
-    reply("inventory", "A total of 61 (68 max) items weighing 20 stones (40 stones max).")
-    reply("shop buy 1 18", "You don't have enough gold.")
-    supply(28, 49)
-    assert not o.ev("sbo.reagentRun")
-    assert "still short: air 1" in o.ev("messages[#messages]")
-    assert "don't have enough gold" in o.ev("messages[#messages]")
-
-    o.lua("""
-      gmcp.room.info.num = "73745"
-      sbo.goTo = function(rooms) TRIP = rooms[1] end
-      sbo.command("reagent")
-    """)
-    supply(28, 49)
-    reply("shop list", "Welcome to the Xaventry Magic Shoppe!", "No.  Item Name   Level Amount Cost",
-          " 13) A sylph in a bottle    5    2,500   [100,125 gold]")
-    eq(o.ev("sent[#sent]"), "shop list", "the Xaventry item is excluded from automatic purchases")
-    assert not o.ev("TRIP") and not o.ev("sbo.reagentRun")
-    assert "sbo reagent travel" in o.ev("messages[#messages]")
-    assert "still short: air 1" in o.ev("messages[#messages]")
-
-    o.lua('sbo.command("reagent travel")')
-    supply(28, 49)
-    reply("shop list", "Welcome to the Xaventry Magic Shoppe!", "No.  Item Name   Level Amount Cost",
-          " 13) A sylph in a bottle    5    2,500   [100,125 gold]")
-    eq(o.ev("TRIP"), 10554, "an explicit travel request can plan a refill trip")
-
 
 
 @test
@@ -7455,17 +7385,15 @@ def stop_reports_elapsed_time_and_verified_progress():
       sbo.dirWalk = {started=128, dirs={"w"}, i=1}
       sbo.mobWait = {started=89, checks=9, mob="orca"}
       sbo.limbo = {started=66, roomsSeen=42}
-      sbo.reagentRun = {started=122, bought={fire=14}, counts={fire={have=14, cap=28}}, buying=true}
       sbo.learnStats, sbo.learnQueue = {started=130, ok=2, fail=1}, {"an item"}
       sbo.pickupPending = {started=133, "another item"}
       sbo.command("stop")
       assert(not sbo.trip and not sbo.dirWalk and not sbo.mobWait and not sbo.limbo
-        and not sbo.reagentRun and not sbo.learnQueue and not sbo.pickupPending)
+        and not sbo.learnQueue and not sbo.pickupPending)
     """)
     msgs = list(o.ev("messages").values())
     expected = (
         "WAIT stopped · 45s · 9 room checks · orca",
-        "REAGENT stopped · 12s · 14 fire bought · still short: fire 14 · last purchase still unverified",
         "LIMBO stopped · 1m 08s · 42 rooms explored",
         "GO stopped · 2m 14s · 3 legs completed · at Western Gate of Rune",
         "LEARN stopped · 4s · 2 learned · 1 failed · 1 queued",

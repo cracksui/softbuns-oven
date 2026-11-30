@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.114"
+M.version = "1.99.115"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -421,8 +421,6 @@ M.commands = {
     argsOk = function(r) local w = r:match("^(%S+)%s+%S") return w ~= nil and ("info"):sub(1, #w) == w end },
   { word = "get",       min = 3, kind = "corpseget",
     argsOk = function(r) return M.corpseLoot and M.corpseLoot.cmd == "get " .. r end },
-  { word = "shop",      min = 2, kind = "reagentbuy",
-    argsOk = function(r) return M.reagentRun and r:match("^buy %d+ %d+$") ~= nil end },
   { word = "shop",      min = 2, kind = "shop",
     argsOk = function(r) return r ~= "" and (("list"):sub(1, #r) == r or ("inventory"):sub(1, #r) == r) end },
 }
@@ -11812,7 +11810,7 @@ function M.gmcpHandlersList()
     registerAnonymousEventHandler("gmcp.char.status", function() pcall(M.onFightStatus) end),
     registerAnonymousEventHandler("gmcp.room.info", function() pcall(M.onFightRoom) end),
     -- a new connection: read your aliases again at its first prompt
-    registerAnonymousEventHandler("sysConnectionEvent", function() M.aliasesRead, M.aliasesAsked = nil, nil; M.stopLimbo(); M.limboMap = nil; M.stopReagent(); M.stopMobWait() end),
+    registerAnonymousEventHandler("sysConnectionEvent", function() M.aliasesRead, M.aliasesAsked = nil, nil; M.stopLimbo(); M.limboMap = nil; M.stopMobWait() end),
     registerAnonymousEventHandler("sysDisconnectionEvent", function() M.bossStop(); M.bossCharacter = nil; M.vendorStop(nil, true) end),
     registerAnonymousEventHandler("sysConnectionEvent", function() M.bossStop(); M.bossCharacter = nil; M.vendorStop(nil, true) end),
     registerAnonymousEventHandler("gmcp.char.status", function() pcall(M.onGmcpStatus) end),
@@ -11968,7 +11966,6 @@ function M.onSend(_, cmd)
       local okA, mine = pcall(M.goAnswer, cmd)
       if okA and mine then pcall(denyCurrentSend); return end
     end
-    if M.reagentRun then M.stopReagent("refill canceled (you typed)") end
     if M.corpseLoot then M.stopCorpseLoot("stopped (you typed)") end
     -- reading help pages in the background: you come first - it stops, and the page it was on
     -- isn't swallowing your command's output
@@ -12660,7 +12657,6 @@ end
 
 -- what's keeping Oven from doing something by itself right now (nil: nothing)
 function M.busyWhy(promptLine)
-  if M.reagentRun then return "refilling reagents" end
   if M.corpseLoot then return "looting a corpse" end
   if M.limbo then return "exploring Limbo Maze" end
   if M.walk then return "walking" end
@@ -13199,7 +13195,7 @@ local function pollMob(W)
   M.checkMobWaitRoom()
   if M.mobWait ~= W then return end
   W.timer = tempTimer(5, function() pollMob(W) end)
-  if watchRoom() == W.room and not M.cap and not M.quietNext and not M.limbo and not M.reagentRun then
+  if watchRoom() == W.room and not M.cap and not M.quietNext and not M.limbo then
     M.sendOwn("look", false)
   end
 end
@@ -15506,10 +15502,6 @@ end
 
 -- walk notes: a line in the game text (the prompt bar has no room to spare)
 function M.notifyWalk(msg)
-  if not M.trip and M.reagentRun and M.reagentRun.travel and msg ~= "arrived"
-      and (msg:match("^stopped") or msg:match("^at ") or msg:match("^run ")) then
-    M.stopReagent("refill canceled before reaching the shop")
-  end
   if not M.trip and M.lastRoute and not M.lastRoute.status then
     M.finishRoute(msg == "arrived" and "Arrived" or "Stopped")
   end
@@ -22031,189 +22023,6 @@ function M.startCorpseLoot()
 end
 end
 
-do
-M.reagentPurchasesPaused = true
--- Match the shop's item names so item numbers and stock can change between shops.
-local reagentTypes = {
-  ["a pinch of sulfur"] = "fire", ["a shimmering white fish scale"] = "water",
-  ["a feather from a roc"] = "air", ["a browning mandrake leaf"] = "earth",
-  ["a silver runestone"] = "gem", ["a sunstone"] = "ethereal",
-  ["a clear focusing crystal"] = "focus", ["a fragment of the astral plane"] = "astral",
-  ["a bandage"] = "bandages", ["a roll of bandages"] = "bandages",
-}
-local function counts(lines)
-  local result = {}
-  for _, line in ipairs(lines or {}) do
-    for name, have, cap in line:gmatch("(%a+):%s*([%d,]+)%s*/%s*([%d,]+)") do
-      name = name:lower()
-      if name ~= "generators" then
-        result[name] = { have = tonumber((have:gsub(",", ""))), cap = tonumber((cap:gsub(",", ""))) }
-      end
-    end
-  end
-  return next(result) and result
-end
-
-local function missing(result)
-  local left = {}
-  for name, v in pairs(result) do
-    if v.have < v.cap then left[#left + 1] = name end
-  end
-  table.sort(left)
-  return left
-end
-
-local function slots(lines)
-  local used, max
-  for _, line in ipairs(lines or {}) do
-    local t = trim(line)
-    local n, cap = t:match("^A total of (%d+) %((%d+) max%) items? weighing")
-    used = tonumber(n or t:match("^A total of (%d+) items? weighing")) or used
-    max = tonumber(cap or t:match("^You may carry a maximum of (%d+) items?")) or max
-  end
-  if used and max then return math.max(0, max - used) end
-end
-
-local function reagentShortages(R)
-  local left = {}
-  for _, name in ipairs(missing(R.counts or {})) do
-    local v = R.counts[name]
-    left[#left + 1] = name .. " " .. (v.cap - v.have)
-  end
-  if #left > 0 then return "still short: " .. table.concat(left, ", ") end
-end
-
-function M.reagentStopStats(R)
-  local bought = {}
-  for name, n in pairs(R.bought or {}) do bought[#bought + 1] = n .. " " .. name end
-  table.sort(bought)
-  return #bought > 0 and (table.concat(bought, ", ") .. " bought") or "0 verified purchases",
-    reagentShortages(R), R.buying and "last purchase still unverified" or nil
-end
-
-function M.stopReagent(msg)
-  local R = M.reagentRun
-  if not R then return end
-  M.reagentRun = nil
-  if not msg then return end
-  local left = reagentShortages(R)
-  say("reagents: " .. msg .. (left and (" · " .. left) or ""))
-end
-
-local function readReagent(R, cmd, kind, fn)
-  M.quietly(cmd, kind, function(lines)
-    if M.reagentRun ~= R then return end
-    fn(lines or {})
-  end)
-end
-
-local function refill(R)
-  if M.currentRoom() ~= R.room then return M.stopReagent("left the shop") end
-  local left = missing(R.counts)
-  if #left == 0 then return M.stopReagent("full") end
-  local key
-  for _, name in ipairs(left) do if R.stock[name] then key = name; break end end
-  if not key then return M.stopReagent("the shop doesn't stock the remaining reagents") end
-  readReagent(R, "inventory", "contents", function(lines)
-    if M.reagentPurchasesPaused then return M.stopReagent("automatic purchases are paused") end
-    if M.currentRoom() ~= R.room then return M.stopReagent("left the shop") end
-    local free = slots(lines)
-    if not free then return M.stopReagent("couldn't read free inventory slots") end
-    if free == 0 then return M.stopReagent("no free slots for a purchase") end
-    local before = R.counts[key]
-    local n = math.min(free, before.cap - before.have, 500)
-    R.buying = true
-    readReagent(R, string.format("shop buy %d %d", n, R.stock[key]), "reagentbuy", function(reply)
-      readReagent(R, "score reagents", "reagents", function(after)
-        R.buying = nil
-        local updated = counts(after)
-        if not updated or not updated[key] then return M.stopReagent("couldn't verify the purchase") end
-        for name, v in pairs(updated) do R.counts[name] = v end
-        if updated[key].have <= before.have then
-          local reason = M.shopRefusal(trim(reply[1] or "")) or trim(reply[1] or "")
-          return M.stopReagent("purchase added no " .. key .. (reason ~= "" and (" · " .. reason:gsub("[<>]", "")) or ""))
-        end
-        R.bought[key] = (R.bought[key] or 0) + math.min(n, updated[key].have - before.have)
-        refill(R)
-      end)
-    end)
-  end)
-end
-
-local function reagentShop(R, here, retry)
-  if not here then return M.stopReagent("refill canceled before reaching a shop") end
-  R.travel, R.room = nil, here
-  readReagent(R, "shop list", "shop", function(lines)
-    if M.currentRoom() ~= here then return M.stopReagent("left the shop") end
-    local shop = M.parseShop(lines)
-    R.stock = {}
-    for _, item in ipairs(shop and shop.items or {}) do
-      local key = reagentTypes[item.item:lower()]
-      if key and item.currency == "gold" then R.stock[key] = item.no end
-    end
-    local needs, have = {}, false
-    for _, key in ipairs(missing(R.counts)) do
-      needs[key] = true
-      if R.stock[key] then have = true end
-    end
-    if have or retry then return refill(R) end
-    local coverage, targets, best = {}, {}, 0
-    for _, row in ipairs(M.dbRows("SELECT room, item FROM shop_items WHERE currency = 'gold'")) do
-      local key = reagentTypes[row.item:lower()]
-      local room = tonumber(row.room)
-      if room and room ~= here and needs[key] then
-        local found = coverage[room] or {}
-        coverage[room] = found
-        found[key] = true
-      end
-    end
-    for id, found in pairs(coverage) do
-      local n = 0
-      for _ in pairs(found) do n = n + 1 end
-      if n > best then best, targets = n, {} end
-      if n == best then targets[#targets + 1] = id end
-    end
-    if #targets == 0 then
-      local known
-      for _, key in pairs(reagentTypes) do if needs[key] then known = true; break end end
-      if not known or here == 10554 then return M.stopReagent("no known vendor stocks the missing reagents") end
-      targets[1] = 10554  -- Grimaldi Magick in Rune
-    end
-    if not R.allowTravel then
-      return M.stopReagent("no matching stock here · use sbo reagent travel to look for another shop")
-    end
-    table.sort(targets)
-    R.travel = true
-    say("reagents: planning a trip to a reagent shop")
-    M.goTo(targets, function(room)
-      if M.reagentRun == R then reagentShop(R, room, true) end
-    end)
-  end)
-end
-
-function M.startReagent(arg)
-  if M.reagentPurchasesPaused then return say("reagents: automatic purchases are paused") end
-  arg = trim(arg or ""):lower()
-  if arg ~= "" and arg ~= "travel" then return say("usage: sbo reagent [travel]") end
-  if not M.mayAutoSend() then return end
-  if M.reagentRun then
-    if M.reagentRun.travel and not M.trip and not M.goAsk and not M.cap and not M.quietNext then M.stopReagent()
-    else return say("already refilling reagents") end
-  end
-  if M.trip or M.goAsk or M.walk or M.dirWalk or M.travel or M.running or M.limbo or M.cap or M.quietNext or M.fighting() then
-    return say("finish or stop the current action before sbo reagent")
-  end
-  local R = { started = now(), bought = {}, allowTravel = arg == "travel" }
-  M.reagentRun = R
-  readReagent(R, "score reagents", "reagents", function(lines)
-    R.counts = counts(lines)
-    if not R.counts then return M.stopReagent("couldn't read score reagents") end
-    if #missing(R.counts) == 0 then return M.stopReagent("already full") end
-    reagentShop(R, M.currentRoom())
-  end)
-end
-end
-
 -- the item names in an inventory or container list ("(  2) a lime green vial (new)" -> a lime green vial)
 function M.listNames(lines)
   local out, seen = {}, {}
@@ -23624,7 +23433,6 @@ M.CMDS = {
   { name = "wait", args = "<mob> <command>", desc = "wait for a mob in this room, then run a command once", run = M.startMobWait },
   { name = "loot", args = "corpse", desc = "take a corpse's contents one item at a time (loot history is under log loot)",
     run = function(r) if r:lower() == "corpse" then return M.startCorpseLoot() end; return M.oldCommand("loot", "loot " .. r, r) end },
-  { name = "reagent", args = "[travel]", desc = "refill at the current shop; add travel to allow a trip to another shop", run = M.startReagent },
   { name = "limbo", desc = "find the down exit in Limbo Maze and accept the hermit's offer", run = function() return M.startLimbo() end },
   { name = "stop", desc = "stop a walk, or anything Oven is doing for you", run = function() return M.stopAll() end },
   { name = "travel", min = 3, desc = "the paid ways between towns Oven knows (Ganuk, balloons, passage) and their prices", run = function() return M.travelList() end },
@@ -24246,9 +24054,8 @@ function M.stopAll()
   if M.bossStop() then report("BOSS") end
   if M.vendorStop("Bazaar search stopped.") then stopped = true end
   if M.stopCorpseLoot("stopped") then stopped = true end
-  local W, R, L = M.mobWait, M.reagentRun, M.limbo
+  local W, L = M.mobWait, M.limbo
   if W then M.stopMobWait(); report("WAIT", W.started, units(W.checks or 0, "room check"), W.mob) end
-  if R then M.stopReagent(); report("REAGENT", R.started, M.reagentStopStats(R)) end
   if L then M.stopLimbo(); report("LIMBO", L.started, units(L.roomsSeen or 0, "room") .. " explored") end
 
   local ask, trip = M.goAsk, M.trip
@@ -24985,7 +24792,6 @@ function M.actionStatus()
   if M.walk or M.dirWalk then return "GO", "walking" end
   if M.stResting then return "GO", "resting" end
   if M.limbo then return "LIMBO", M.limbo.hermit and "waiting for the hermit" or "finding the exit" end
-  if M.reagentRun then return "REAGENT", "refilling" end
   if M.corpseLoot then return "LOOT", "recovering corpse contents" end
   if M.mobWait then return "WAIT", M.mobWait.mob or "mob" end
   if M.learnQueue or M.learnThen then return "LEARN", "items" end
@@ -25318,7 +25124,6 @@ end
 function M.teardown()
   M.hideBarStop()
   M.stopMobWait()
-  M.stopReagent()
   if M.tripPanel then M.tripPanel:hide() end
   M.stopLimbo()
   M.cancelCapture()
