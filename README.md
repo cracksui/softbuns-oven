@@ -221,7 +221,7 @@ item used for comparison, the raw change, and requirements. The **Upgrades** tab
 slot or weapon-type filters, and numbered pages. **Details** opens the item in Inspector and keeps your
 search in place. Annwn lookups run one at a time for the current page and show locations, drops, and sellers
 when the item page matches. With Oven tabs disabled, these searches print in the main console. Gear requiring
-a race change or above its enforced maximum level is hidden by default. **Show restricted gear** reveals
+a race change or above its stated maximum level is hidden by default. **Show restricted gear** reveals
 it for both views until you toggle it off or restart Oven.
 
 **Bazaar.** `sbo vendor upgrades 10000 250000` checks which wearable candidates from your item database

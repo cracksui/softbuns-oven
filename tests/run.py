@@ -4404,11 +4404,11 @@ def armor_upgrades_rank_by_net_ar_at_the_protected_location():
 
 
 @test
-def upgrade_tab_filters_race_and_past_enforced_levels():
+def upgrade_tab_filters_race_and_past_maximum_levels():
     o = Oven()
     o.lua(r"""
       sbo.cfg.window = true
-      sbo.cfg.char = {race = "Sahuagin", total = 200, stats = {strength = {cur = 20}}}
+      sbo.cfg.char = {race = "Sahuagin", total = 240, stats = {strength = {cur = 20}}}
       downloadFile = function() end
       sbo.showSegmentPage = function(_, lines) UPROWS = lines end
       local function armor(name, ar, level, extra)
@@ -4425,12 +4425,13 @@ def upgrade_tab_filters_race_and_past_enforced_levels():
       armor("elsewhere armor", 25, 200, {{"Requires", {{"white", "current location equal to rune"}}}})
       armor("ogre armor", 32, 200, {strength, race})
       armor("old armor", 29, 100, {past})
-      armor("nominal cap armor", 28, 100, {{"Max level", {{"white", "100"}, {"white", ""}}}})
-      armor("future armor", 24, 241, {{"Min level", {{"white", "220"}}}})
+      armor("an ice girdle", 28, 130, {{"Max level", {{"white", "200"}, {"white", ""}}}})
+      armor("at cap armor", 26, 200, {{"Max level", {{"white", "240"}}}})
+      armor("future armor", 24, 241, {{"Min level", {{"white", "250"}}}})
       weapon("worn hook", 100)
       weapon("ogre hook", 120, {race})
       weapon("past requirement hook", 120,
-        {{"Requires", {{"white", "level less than 150"}, {"white", "(Enforced)"}}}})
+        {{"Requires", {{"white", "level less than 150"}, {"white", ""}}}})
       weapon("usable hook", 115)
       sbo.eqNames = {"worn armor", "worn hook"}
       function click(label)
@@ -4445,13 +4446,14 @@ def upgrade_tab_filters_race_and_past_enforced_levels():
       sbo.command("eq upg ar slot torso")
     """)
     page = o.ev("report()")
-    assert "2 restricted items hidden" in page
-    assert "future armor" in page and "min level 220" in page and "elsewhere armor" in page
-    assert "nominal cap armor" in page and "ogre armor" not in page and "old armor" not in page
+    assert "3 restricted items hidden" in page
+    assert "future armor" in page and "min level 250" in page and "elsewhere armor" in page
+    assert "at cap armor" in page and "ice girdle" not in page and "ogre armor" not in page and "old armor" not in page
     o.lua('click("[Show restricted gear]")')
     page = o.ev("report()")
     assert "ogre armor" in page and "ogre only" in page and "strength equal to 25" in page
     assert "old armor" in page and "max level 100" in page
+    assert "ice girdle" in page and "max level 200" in page
     o.lua('click("Damage")')
     page = o.ev("report()")
     assert "ogre hook" in page and "past requirement hook" in page

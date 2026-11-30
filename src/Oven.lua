@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.123"
+M.version = "1.99.124"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -7533,13 +7533,9 @@ function M.itemUsable(it, atLevel, restrictionOnly)
   local lvl = atLevel or tonumber(c.total or c.level)
   local unknown = {}
   for _, x in ipairs(it and it.extra or {}) do
-    -- A past maximum only hides an upgrade when the game marks it enforced.
     local fields = x[2] or {}
     local value = tostring((fields[1] or {})[2] or "")
-    local enforced = restrictionOnly
-      and (value .. tostring((fields[2] or {})[2] or "")):lower():find("(enforced)", 1, true)
-    if x[1] == "Max level" and (not restrictionOnly or enforced)
-        or x[1] == "Min level" and not restrictionOnly then
+    if x[1] == "Max level" or x[1] == "Min level" and not restrictionOnly then
       local mx = tonumber(value:match("(%d+)"))
       if mx and lvl then
         if x[1] == "Max level" and lvl > mx then return false, "max level " .. mx end
@@ -7554,7 +7550,7 @@ function M.itemUsable(it, atLevel, restrictionOnly)
       if not what then what, op, val = text:match("^(.-) (equal to) (.+)$") end
       if not what then what, op, val = text:match("^(.-) (less than) (.+)$") end
       if not what then what, op, val = text:match("^(.-) (greater than) (.+)$") end
-      local maxRequirement = enforced and what == "level" and (op == "less than" or op == "less than or equal to"
+      local maxRequirement = restrictionOnly and what == "level" and (op == "less than" or op == "less than or equal to"
         or (op == "equal to" and lvl and tonumber(val) and lvl > tonumber(val)))
       if what and (not restrictionOnly or what == "race" or maxRequirement) then
         local have
