@@ -4235,8 +4235,6 @@ def raw_upgrades_list_all_positive_deltas_and_annwn_sources():
     o = Oven()
     o.lua(r"""
       sbo.cfg.window, sbo.cfg.tabs, sbo.cfg.tabAuto = true, true, false
-      messages = {}
-      sbo.log = function(msg) messages[#messages+1] = msg end
       sbo.cfg.char = {total = 160}
       downloads = {}
       downloadFile = function(path, url) downloads[#downloads+1] = {path, url} end
@@ -4263,8 +4261,13 @@ def raw_upgrades_list_all_positive_deltas_and_annwn_sources():
       weapon("strong dagger", "dagger", 140, 45)
       weapon("weak hook", "hook", 85, 45)
       sbo.eqNames = {"worn plate", "worn cap", "old hook"}
+      local show = sbo.showSegmentPage
+      sbo.showSegmentPage = function(pg, lines, links)
+        if pg == sbo.upgradePg then UPROWS, UPLINKS = lines, links end
+        show(pg, lines, links)
+      end
       function findAction(text)
-        for _, row in ipairs(sbo.viewHist[sbo.viewPos].lines) do
+        for _, row in ipairs(UPROWS) do
           for _, seg in ipairs(row) do if seg[2] == text and seg.action then return seg.action end end
         end
       end
@@ -4277,15 +4280,13 @@ def raw_upgrades_list_all_positive_deltas_and_annwn_sources():
         end
       end
       function viewText()
-        return (table.concat(sbo.segsToDecho(sbo.viewHist[sbo.viewPos].lines), "\n"):gsub("<%d+,%d+,%d+>", ""))
+        return (table.concat(sbo.segsToDecho(UPROWS), "\n"):gsub("<%d+,%d+,%d+>", ""))
       end
       sbo.createWindow()
       sbo.tabShow("log", true)
       sbo.command("eq upg ar slot torso")
-      assert(sbo.tabOn == "log" and sbo.tabNew.view and #downloads == 0)
-      assert(messages[#messages]:find("18 upgrades in Inspector", 1, true))
-      sbo.command("inspector")
-      assert(sbo.tabOn == "view" and #downloads == 1)
+      assert(sbo.tabOn == "upgrades" and sbo.upgradePg.container == sbo.tabPages.upgrades)
+      assert(#sbo.viewHist == 0 and not UPLINKS and #downloads == 1)
     """)
     eq(o.ev("#sbo.annwnPage.rows"), 18, "all raw increases in the selected wear slot")
     text = o.ev("viewText()")
@@ -4294,9 +4295,19 @@ def raw_upgrades_list_all_positive_deltas_and_annwn_sources():
     assert "Annwn lookup pending" in text
     assert "a%20greater%20plate%2017" in o.ev("downloads[1][2]")
     last_path = o.ev("downloads[1][1]")
-    o.lua('findAction("Next ▶")()')
-    assert "17–18 of 18 upgrades" in o.ev("viewText()")
-    o.lua('findAction("◀ Previous")(); sbo.command("eq upg dam weapon hook")')
+    o.lua('findAction("Page 2 ▶")()')
+    assert "17–18 of 18 · Page 2/2" in o.ev("viewText()")
+    o.lua("""
+      findAction("Damage")()
+      assert(sbo.annwnPage.metric == "damage")
+      findAction("[Type · All]")()
+      findAction("hook")()
+      findAction("AR")()
+      assert(sbo.annwnPage.filter == "torso" and sbo.annwnPage.page == 2)
+      findAction("◀ Page 1")()
+      findAction("Damage")()
+      assert(sbo.annwnPage.filter == "hook")
+    """)
     eq(o.ev("#sbo.annwnPage.rows"), 1, "include matching weapons with flat damage gains only")
     assert "Damage 94 → 103 (+9)" in o.ev("viewText()")
     assert "Acc 24 → 38" in o.ev("viewText()") and "Crit 22%" in o.ev("viewText()")
@@ -4326,7 +4337,11 @@ def raw_upgrades_list_all_positive_deltas_and_annwn_sources():
     """)
     eq(o.ev("OPENED"), "https://annwn.info/item/4321", "confirmed item link")
     o.lua('findAction("[Details]")()')
-    assert "new hook" in o.ev("viewText()")
+    eq(o.ev("sbo.tabOn"), "view", "details opens Inspector")
+    assert "new hook" in str(o.ev("table.concat(sbo.segsToDecho(sbo.viewHist[sbo.viewPos].lines))"))
+    o.lua('sbo.command("window tab upgrades")')
+    eq(o.ev("sbo.tabOn"), "upgrades", "return to Upgrades")
+    assert o.ev("sbo.annwnPage.filter") == "hook"
     o.lua('sbo.command("eq upgrades damage weapon hook")')
     assert "drops from" in o.ev("viewText()") and o.ev("#downloads") == 3
     o.lua('sbo.command("eq upgrades damage weapon dagger")')
@@ -4363,6 +4378,7 @@ def damage_search_includes_equal_damage_after_upgrades():
     o.lua("""
       sbo.cfg.window = true
       downloadFile = function() end
+      sbo.showSegmentPage = function(_, lines) UPROWS = lines end
       local function hook(name, base)
         sbo.remember({name = name, type = "weapon", worn = "wielded as a weapon",
           weapon = {name = "hook", stats = {{"Damage", "360", {{tostring(base), "weapon"}}}}}})
@@ -4376,14 +4392,14 @@ def damage_search_includes_equal_damage_after_upgrades():
       local result = sbo.annwnPage.rows
       assert(#result == 2 and result[1].item.name == "higher hook" and result[2].item.name == "equal hook")
       local colors = {}
-      for _, row in ipairs(sbo.viewHist[sbo.viewPos].lines) do
+      for _, row in ipairs(UPROWS) do
         for _, seg in ipairs(row) do
           if seg[2]:find("Damage 185", 1, true) then colors[#colors+1] = seg[1] end
         end
       end
       assert(#colors == 2 and colors[1] ~= colors[2])
     """)
-    page = "\n".join(o.ev("sbo.segsToDecho(sbo.viewHist[sbo.viewPos].lines)").values())
+    page = "\n".join(o.ev("sbo.segsToDecho(UPROWS)").values())
     assert "Damage 185 → 190 (+5)" in page
     assert "Damage 185 → 185 (equal)" in page
 

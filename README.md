@@ -84,10 +84,10 @@ Commands work with the same abbreviations the game accepts (`eq`, `equ`, `equipm
 aliases in the game (`alias qr quest request`): Oven reads your alias list quietly once per session and follows
 your `alias` / `unalias` changes, so `qr` is a quest request to Oven too.
 
-Results open in the **Inspector** window, which has four tabs: **Inspector** (eq, items, score, comparisons,
-with ◀ older / newer ▶), **Help** (game help pages and `sbo`'s command list), **Log** (`sbo log session`, `kills`,
-`loot`, `deaths`, with links between them) and **Chat**. Whatever arrives brings its tab to the front (`sbo config tabs.auto off`
-leaves you where you are and marks the tab with a •) - except chat, which never takes the window from you: the tab counts what you haven't read (`Chat (3)`).
+The **Oven** window has dedicated tabs for Inspector, Character, Upgrades, Help, Log, Chat, Notes, and Route.
+Inspector keeps item details and comparisons with Older and Newer history links. `sbo config tabs.auto off`
+keeps the current tab visible for incoming reports. Commands that explicitly open a tab, including an AR or
+Damage search, bring that tab forward.
 
 **Chat** collects channel talk (`[CLAN] Name: '...'` and the channel's news, NOVICE), yells, shouts,
 announcements, hints (`Local Hint: ...`), tells and says, in the game's own colours, with the time. Type
@@ -215,9 +215,10 @@ Armor comparisons show the estimated damage change for hits to each affected bod
 
 Use `sbo eq upgrades ar [slot <slot>]` for every positive raw AR increase in the saved item database, or
 `sbo eq upgrades dam [weapon <type>]` for weapons with equal or higher flat damage. Results show the equipped
-item used for comparison, the raw change and
-requirements. The Details button opens the saved stats. Annwn lookups run one at a time for the current page
-and show locations, drops and sellers when the item page matches.
+item used for comparison, the raw change, and requirements. The **Upgrades** tab has AR and Damage views,
+slot or weapon-type filters, and numbered pages. **Details** opens the item in Inspector and keeps your
+search in place. Annwn lookups run one at a time for the current page and show locations, drops, and sellers
+when the item page matches. With Oven tabs disabled, these searches print in the main console.
 
 **Bazaar.** `sbo vendor upgrades 10000 250000` checks which wearable candidates from your item database
 are for sale within an inclusive gold range. It keeps separate offers and shows the vendor, price, and

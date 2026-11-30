@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.120"
+M.version = "1.99.121"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -4943,9 +4943,9 @@ end
 -- tab (an item, a help page, the session) brings it to the front.
 M.TABS = { { key = "view", title = "Inspector" }, { key = "char", title = "Character" }, { key = "help", title = "Help" },
            { key = "log", title = "Log" }, { key = "chat", title = "Chat" }, { key = "notes", title = "Notes" },
-           { key = "route", title = "Route" } }
+           { key = "route", title = "Route" }, { key = "upgrades", title = "Upgrades" } }
 local TABS_ID = "ovenTabs4"
-M.TAB_WIDTH = "14%"
+M.TAB_WIDTH = "12%"
 local tabStyle = [[
   QLabel { background-color: rgba(24,24,32,255); color: ]] .. M.hex("dim") .. [[; border: 1px solid #333; border-bottom: none;
            border-top-left-radius: 4px; border-top-right-radius: 4px; padding: 0 4px; margin-right: 2px; }
@@ -4972,13 +4972,16 @@ end
 
 function M.buildTabs()
   if M.tabBox and M.tabsId == TABS_ID then
-    if not M.tabPages.route then
-      -- Add the tab in place so an update can keep Chat, Notes and undocked pages.
+    local added
+    for _, tab in ipairs(M.TABS) do
+      if not M.tabPages[tab.key] then buildTab(tab.key, tab.title); added = true end
+    end
+    if added then
+      -- Keep the existing panels and undocked tabs in place on an update.
       if M.tabFill then M.tabFill:resize(0, nil); M.tabFill:hide() end
       for key, lab in pairs(M.tabLabels) do
         if not M.tabIsOut(key) then lab:resize(M.TAB_WIDTH, nil) end
       end
-      buildTab("route", "Route")
       M.tabBar:organize()
     end
     for key, lab in pairs(M.tabLabels or {}) do M.tabWire(key, lab) end
@@ -5064,12 +5067,8 @@ function M.tabShow(key, quiet)
   end
   -- a tab nothing has been shown in yet
   if not quiet then
-    if key == "view" then
-      if not M.viewShown or M.viewStale then M.viewShow()
-      else
-        local entry = M.viewHist[M.viewPos]
-        if entry and entry.shown then entry.shown() end
-      end
+    if key == "view" and (not M.viewShown or M.viewStale) then M.viewShow()
+    elseif key == "upgrades" then M.showUpgrades()
     elseif key == "char" then M.charShow()
     elseif key == "log" and not M.logShown then M.logAdd(M.sessionLines(M.pageCols(M.logPg)), M.logLinks())
     elseif key == "chat" then M.chatSeen()
@@ -5279,6 +5278,7 @@ function M.redrawPage(key)
   tempTimer(0.2, function()
     pcall(function()
       if key == "view" and M.viewShown then M.viewShow()
+      elseif key == "upgrades" then M.showUpgrades()
       elseif key == "char" and M.charPg then M.charShow()
       elseif key == "route" then M.drawTripPanel(M.trip)
       elseif key == "log" and M.logPg and M.logShown then M.logAdd(M.sessionLines(M.pageCols(M.logPg)), M.logLinks())
@@ -5395,8 +5395,14 @@ function M.viewShow()
     links[#links + 1] = { "newer ▶  (" .. (#h - pos) .. " more)", function() M.viewPos = pos + 1; M.viewShow() end }
   end
   local prev = M.cfg.tabs and tabBegin("view")
+  M.showSegmentPage(M.viewPg, e.lines, links)
+  if M.cfg.tabs then tabEnd("view", prev) end
+  if M.raiseQuestHud then M.raiseQuestHud() end
+end
+
+function M.showSegmentPage(pg, lines, links)
   local rowLinks = {}
-  for i, segs in ipairs(e.lines or {}) do
+  for i, segs in ipairs(lines or {}) do
     if type(segs.link) == "table" then rowLinks[#rowLinks + 1] = { line = i, fn = segs.link[1], hint = segs.link[2] } end
     local col = 0
     for _, seg in ipairs(segs) do
@@ -5405,10 +5411,7 @@ function M.viewShow()
       col = col + width
     end
   end
-  M.pageShow(M.viewPg, segsToDecho(e.lines), "decho", links, rowLinks)
-  if M.cfg.tabs then tabEnd("view", prev) end
-  if M.raiseQuestHud then M.raiseQuestHud() end
-  if e.shown then e.shown() end
+  M.pageShow(pg, segsToDecho(lines or {}), "decho", links, rowLinks)
 end
 
 ---------------------------------------------------------------------------
@@ -22289,7 +22292,7 @@ function M.legacyCommand(args)
     say(string.format("combat mode mxp: target bar %s, round lines and summaries %s",
       M.cfg.combatBar and "on" or "off", M.cfg.combatLines and "on" or "off"))
   elseif a == "chat" then return M.chatCommand(b)
-  elseif a == "tab" and (b == "inspector" or b == "character" or b == "help" or b == "log" or b == "chat" or b == "notes" or b == "route") then
+  elseif a == "tab" and (b == "inspector" or b == "character" or b == "help" or b == "log" or b == "chat" or b == "notes" or b == "route" or b == "upgrades") then
     local key = b == "inspector" and "view" or (b == "character" and "char" or b)
     M.tabWindowShow(key); M.tabShow(key)
     return
@@ -23547,9 +23550,8 @@ end
 annwnNext = function()
   local S = M.annwnPage
   if not S or M.annwnRequest or M.annwnTimer then return end
-  if S.entry and (M.viewHist[M.viewPos] ~= S.entry
-      or (M.cfg.tabs and M.tabOn ~= "view" and not M.tabIsOut("view"))) then return end
-  if S.dirty and S.entry then return M.viewShow() end
+  if M.cfg.window and M.cfg.tabs and M.tabOn ~= "upgrades" and not M.tabIsOut("upgrades") then return end
+  if S.dirty and M.cfg.window and M.cfg.tabs then return M.showUpgrades() end
   local first = (S.page - 1) * PAGE_SIZE + 1
   for i = first, math.min(first + PAGE_SIZE - 1, #S.rows) do
     local name = S.rows[i].item.name
@@ -23570,11 +23572,11 @@ local function listedWeapon(it, combat)
   return parts.damage and parts.damage.weapon, parts.accuracy and parts.accuracy.weapon, parts.crit
 end
 
-local function rawRows(metric, filter)
+local function rawRows(metric)
   local stock = M.upgradeStock()
   local character = M.cfg.char or {}
   local lvl = tonumber(character.total or character.level)
-  local baselines, rows, seen, missing = {}, {}, {}, 0
+  local baselines, rows, seen, missing = {}, {}, {}, {}
   for _, it in ipairs(stock.wearing) do
     local slot = M.upgradeWearSlot(it)
     local value, accuracy
@@ -23584,8 +23586,6 @@ local function rawRows(metric, filter)
       baselines[slot] = { item = it, value = value, accuracy = accuracy }
     end
   end
-  if metric == "ar" and filter and not baselines[filter] then return rows, missing, false end
-  if metric == "damage" and not baselines.weapon then return rows, missing, false end
   for _, items in pairs(stock.byWorn) do
     for _, saved in ipairs(items) do
       if not seen[saved.name] and not stock.isWorn[saved.name] then
@@ -23593,22 +23593,20 @@ local function rawRows(metric, filter)
         local it = M.items[saved.name]
         local slot = it and M.upgradeWearSlot(it)
         local old = slot and baselines[slot]
-        if old and (metric == "damage" or not filter or filter == slot) then
+        if old then
           local kind = metric == "damage" and M.weaponKind(it) or nil
-          if metric == "ar" or not filter or filter == kind then
-            local value, accuracy, crit
-            if metric == "ar" then value = tonumber(it.ar)
-            else value, accuracy, crit = listedWeapon(it, character.combat or {}) end
-            if not value then missing = missing + 1
-            elseif value > old.value or (metric == "damage" and value == old.value) then
-              local usable, reason, unknown = M.itemUsable(it, lvl)
-              if lvl and tonumber(it.level) and tonumber(it.level) > M.wearMax(lvl) then
-                reason = ("level %s required"):format(it.level) .. (reason and (" · " .. reason) or "")
-              elseif usable and unknown and #unknown > 0 then reason = "check requirements" end
-              local group = metric == "ar" and slot or kind or "unknown weapon type"
-              rows[#rows + 1] = { item = it, old = old, group = group, value = value, delta = value - old.value,
-                accuracy = accuracy, crit = crit, reason = reason }
-            end
+          local group = metric == "ar" and slot or kind or "unknown weapon type"
+          local value, accuracy, crit
+          if metric == "ar" then value = tonumber(it.ar)
+          else value, accuracy, crit = listedWeapon(it, character.combat or {}) end
+          if not value then missing[group] = (missing[group] or 0) + 1
+          elseif value > old.value or (metric == "damage" and value == old.value) then
+            local usable, reason, unknown = M.itemUsable(it, lvl)
+            if lvl and tonumber(it.level) and tonumber(it.level) > M.wearMax(lvl) then
+              reason = ("level %s required"):format(it.level) .. (reason and (" · " .. reason) or "")
+            elseif usable and unknown and #unknown > 0 then reason = "check requirements" end
+            rows[#rows + 1] = { item = it, old = old, group = group, value = value, delta = value - old.value,
+              accuracy = accuracy, crit = crit, reason = reason }
           end
         end
       end
@@ -23619,7 +23617,7 @@ local function rawRows(metric, filter)
     if a.delta ~= b.delta then return a.delta > b.delta end
     return a.item.name < b.item.name
   end)
-  return rows, missing, next(baselines) ~= nil
+  return rows, missing, baselines
 end
 
 local function cleanText(s) return (tostring(s):gsub("<", "‹"):gsub(">", "›")) end
@@ -23630,6 +23628,7 @@ local function rawDetails(name)
   local out = { header("gear", "", width, cleanText(name)) }
   addAll(out, M.renderItem(it, width))
   M.viewOut(out)
+  if M.cfg.window and M.cfg.tabs then M.tabShow("view") end
 end
 
 local function sourceRows(out, details, width)
@@ -23660,28 +23659,80 @@ local function sourceRows(out, details, width)
 end
 
 local draw
+local function applyFilter(S, filter)
+  S.filter, S.filterOpen, S.page = filter, nil, 1
+  S.rows, S.missing = {}, 0
+  for _, row in ipairs(S.allRows) do
+    if not filter or row.group == filter then S.rows[#S.rows + 1] = row end
+  end
+  for group, count in pairs(S.unread) do
+    if not filter or group == filter then S.missing = S.missing + count end
+  end
+end
+
 local function makePage(S, width)
+  local function mode(label, metric)
+    if S and S.metric == metric then return { C.title, "[" .. label .. "]" } end
+    return { C.slot, label, action = function()
+      local saved = M.upgradeViews and M.upgradeViews[metric]
+      if saved then draw(saved) else M.rawUpgradeSearch(metric, "") end
+    end }
+  end
+  local controls = { { mode("AR", "ar") }, { mode("Damage", "damage") } }
+  if not S then
+    local out = flowUnits(controls, width)
+    out[#out + 1] = { { C.dim, "Choose AR or Damage to compare your equipped gear." } }
+    return out
+  end
   S.dirty = nil
   local metric = S.metric == "ar" and "AR" or "Damage"
-  local out = { header("gear", "", width, metric .. " upgrades" .. (S.filter and (" · " .. S.filter) or "")) }
+  local label = (S.metric == "ar" and "Slot" or "Type") .. " · " .. (S.filter or "All")
+  controls[#controls + 1] = { { C.slot, "[" .. label .. "]", action = function()
+    S.filterOpen = not S.filterOpen
+    draw(S)
+  end } }
+  local out = flowUnits(controls, width)
+  if S.filterOpen then
+    local choices = { { { C.slot, "All", action = function() applyFilter(S); draw(S) end } } }
+    local previous
+    for _, row in ipairs(S.allRows) do
+      local group = row.group
+      if group ~= previous then
+        choices[#choices + 1] = { { C.slot, cleanText(group), action = function() applyFilter(S, group); draw(S) end } }
+        previous = group
+      end
+    end
+    addAll(out, flowUnits(choices, width))
+  end
   local first, last = (S.page - 1) * PAGE_SIZE + 1, math.min(S.page * PAGE_SIZE, #S.rows)
   if first <= last then
-    out[#out + 1] = { { C.dim, ("%d–%d of %d upgrades"):format(first, last, #S.rows) } }
+    out[#out + 1] = { { C.dim, ("%d–%d of %d · Page %d/%d"):format(first, last, #S.rows, S.page, math.ceil(#S.rows / PAGE_SIZE)) } }
+  elseif not next(S.baselines) or (S.metric == "ar" and S.filter and not S.baselines[S.filter]) then
+    out[#out + 1] = { { C.dim, "No saved " .. metric .. " for your equipped gear here. Use eq and look at your gear." } }
   else
     local empty = S.metric == "damage" and "No weapons match or exceed your saved flat damage."
       or "No positive increases in the saved item database."
     out[#out + 1] = { { C.dim, empty } }
   end
-  if S.missing > 0 then
-    out[#out + 1] = { { C.dim, ("%d candidates lack saved %s numbers."):format(S.missing, metric) } }
-  end
+  if S.missing > 0 then out[#out + 1] = { { C.dim, ("%d items lack saved %s numbers."):format(S.missing, metric) } } end
   local navigation = {}
-  if S.page > 1 then navigation[#navigation + 1] = { C.slot, "◀ Previous", action = function() S.page = S.page - 1; draw(S) end } end
+  if S.page > 1 then
+    navigation[#navigation + 1] = { C.slot, ("◀ Page %d"):format(S.page - 1),
+      action = function() S.page = S.page - 1; draw(S) end }
+  end
   if last < #S.rows then
     if #navigation > 0 then navigation[#navigation + 1] = { C.dim, "   " } end
-    navigation[#navigation + 1] = { C.slot, "Next ▶", action = function() S.page = S.page + 1; draw(S) end }
+    navigation[#navigation + 1] = { C.slot, ("Page %d ▶"):format(S.page + 1),
+      action = function() S.page = S.page + 1; draw(S) end }
   end
   if #navigation > 0 then out[#out + 1] = navigation end
+  for i = first, last do
+    local source = annwnCached(S, S.rows[i].item.name)
+    if not source or not source.at and not source.unavailable then
+      out[#out + 1] = { { C.dim, "Annwn lookup pending for this page" } }
+      break
+    end
+  end
   local group
   for i = first, last do
     local r = S.rows[i]
@@ -23697,13 +23748,13 @@ local function makePage(S, width)
     if ulen(item) > width - 22 then item = M.usub(item, 1, width - 23) .. "…" end
     out[#out + 1] = {}
     out[#out + 1] = {
+      { C.item, pad(item, width - 20) },
       { C.slot, "[Details]", action = function() rawDetails(name) end, hint = "Saved stats for " .. name },
       { C.dim, "  " },
       { C.slot, "[Annwn]", action = function()
         local cached = annwnCached(S, name)
         openUrl(cached and cached.id and (ANNWN .. "/item/" .. cached.id) or annwnSearch(name))
       end },
-      { C.item, "  " .. item },
     }
     local change = r.delta == 0 and "equal" or ("+%g"):format(r.delta)
     local text = ("%s %g → %g (%s)"):format(metric, r.old.value, r.value, change)
@@ -23720,12 +23771,12 @@ local function makePage(S, width)
     end
     if r.crit then extra("Crit " .. r.crit .. "%") end
     if r.item.level then extra("Lv " .. r.item.level) end
-    local numbers = M.itemStats(r.item)
+    r.numbers = r.numbers or M.itemStats(r.item)
     for _, stat in ipairs({
       { "damage", "Dam bonus" }, { "attack-speed", "Atk spd" }, { "strength", "Str" }, { "hp", "HP" },
       { "hp-regen", "HP regen" }, { "resilience", "Resilience" }, { "saving-spell", "Save spell" },
     }) do
-      local n = numbers[stat[1]]
+      local n = r.numbers[stat[1]]
       if n and n ~= 0 then extra(("%s %+g"):format(stat[2], n)) end
     end
     out[#out + 1] = stats
@@ -23737,33 +23788,36 @@ local function makePage(S, width)
       local note
       if source and source.unavailable then note = "Annwn lookup unavailable"
       elseif source and source.at then note = source.id and "Annwn lists no source" or "No unique Annwn match"
-      else note = "Annwn lookup pending" end
-      out[#out + 1] = { { C.dim, "  " .. note } }
+      end
+      if note then out[#out + 1] = { { C.dim, "  " .. note } } end
     end
   end
   if #navigation > 0 then out[#out + 1] = {}; out[#out + 1] = navigation end
-  if not M.cfg.window and #S.rows > 0 then
+  if (not M.cfg.window or not M.cfg.tabs) and #S.rows > 0 then
     out[#out + 1] = { { C.slot, "Refresh Annwn sources", action = function() draw(S) end } }
   end
   return out
 end
 
+function M.showUpgrades()
+  local parent = M.tabPages and M.tabPages.upgrades
+  if not parent or not M.cfg.tabs then return end
+  if not M.upgradePg then M.upgradePg = M.newPage("ovenUpgrades", parent) end
+  local pg = M.upgradePg
+  M.showSegmentPage(pg, makePage(M.annwnPage, math.min(M.pageCols(pg), 110)))
+  annwnNext()
+end
+
 draw = function(S)
   M.annwnPage = S
-  if M.cfg.window then
-    if S.entry and M.viewHist[M.viewPos] == S.entry then M.viewShow()
-    else
-      S.entry = {
-        make = function(width) return makePage(S, width) end,
-        shown = function() M.annwnPage = S; annwnNext() end,
-      }
-      M.viewAdd(S.entry)
-    end
+  if M.cfg.window and M.cfg.tabs then
+    if M.upgradePg and M.tabOn == "upgrades" and not M.container.hidden then return M.showUpgrades() end
+    M.tabWindowShow("upgrades")
+    M.tabShow("upgrades")
   else
-    S.entry = nil
     render("main", makePage(S, columns("main")))
+    annwnNext()
   end
-  annwnNext()
 end
 
 function M.rawUpgradeSearch(metric, args)
@@ -23777,12 +23831,12 @@ function M.rawUpgradeSearch(metric, args)
     end
   end
   if not valid then return M.say("usage: sbo eq upgrades " .. metric .. " [" .. key .. " <" .. (metric == "ar" and "wear slot" or "weapon type") .. ">]") end
-  local rows, missing, equipped = rawRows(metric, filter)
-  if not equipped then return M.say("Oven needs saved " .. (metric == "ar" and "armor ratings for the equipped slot" or "flat damage for your equipped weapon or fists") .. " · use eq and look at your gear") end
-  draw({ metric = metric, filter = filter, rows = rows, missing = missing, page = 1, sources = {}, requested = {} })
-  if M.cfg.window and M.cfg.tabs and M.tabOn ~= "view" and not M.tabIsOut("view") then
-    M.say(("%d upgrade%s in Inspector · open it with sbo inspector"):format(#rows, #rows == 1 and "" or "s"))
-  end
+  local rows, unread, baselines = rawRows(metric)
+  local S = { metric = metric, allRows = rows, unread = unread, baselines = baselines, sources = {}, requested = {} }
+  applyFilter(S, filter)
+  M.upgradeViews = M.upgradeViews or {}
+  M.upgradeViews[metric] = S
+  draw(S)
 end
 end)() end
 
@@ -24248,9 +24302,9 @@ function M.tabMove(r, out)
 end
 
 function M.windowTab(r)
-  local tabs = { { name = "inspector" }, { name = "character" }, { name = "help" }, { name = "log" }, { name = "chat" }, { name = "notes" }, { name = "route" } }
+  local tabs = { { name = "inspector" }, { name = "character" }, { name = "help" }, { name = "log" }, { name = "chat" }, { name = "notes" }, { name = "route" }, { name = "upgrades" } }
   local t = pick(tabs, r)
-  if not t then return say("sbo window tab inspector|character|help|log|chat|notes|route") end
+  if not t then return say("sbo window tab inspector|character|help|log|chat|notes|route|upgrades") end
   return legacy("tab " .. t.name)
 end
 
@@ -25587,11 +25641,15 @@ function M.init()
   -- wrongly learned ways off the map, once (a little after start: the map is loaded by then)
   tempTimer(10, function() pcall(M.wayCleanup) end)
   pcall(M.goSuggestRefresh)
-  M.handlers[#M.handlers + 1] = registerAnonymousEventHandler("AdjustableContainerRepositionFinish", function(...)
-    M.onPanelMoved(...)
+  M.handlers[#M.handlers + 1] = registerAnonymousEventHandler("AdjustableContainerRepositionFinish", function(_, name, ...)
+    M.onPanelMoved(nil, name, ...)
+    if name == "ovenTab_upgrades" or (name == "ovenViewer" and M.tabOn == "upgrades") then M.redrawPage("upgrades") end
     pcall(M.chatChips)
   end)
-  M.handlers[#M.handlers + 1] = registerAnonymousEventHandler("sysWindowResizeEvent", function() pcall(M.chatChips) end)
+  M.handlers[#M.handlers + 1] = registerAnonymousEventHandler("sysWindowResizeEvent", function()
+    pcall(M.chatChips)
+    if M.tabOn == "upgrades" or M.tabIsOut("upgrades") then M.redrawPage("upgrades") end
+  end)
   M.handlers[#M.handlers + 1] = registerAnonymousEventHandler("sysDownloadDone", M.onDownload)
   M.handlers[#M.handlers + 1] = registerAnonymousEventHandler("sysDownloadError", M.onDownload)
   for _, v in ipairs({ "LEVEL", "EXPERIENCE", "EXPERIENCE_MAX", "EXPERIENCE_TNL", "EXPERIENCE_TO_LEVEL" }) do
