@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.124"
+M.version = "1.99.125"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -218,6 +218,8 @@ local SCHEMA_ADD = {
   "ALTER TABLE kills ADD COLUMN vnum INTEGER",    -- 0.24.0: the mob's number and race, from GMCP
   "ALTER TABLE kills ADD COLUMN race TEXT",
   "ALTER TABLE deaths ADD COLUMN killer TEXT",    -- 0.24.0: what you were fighting
+  "ALTER TABLE deaths ADD COLUMN character TEXT",
+  "ALTER TABLE deaths ADD COLUMN area TEXT",
   "ALTER TABLE shop_items ADD COLUMN currency TEXT", -- 0.59.0: "gold", "rewardunits", …
   "ALTER TABLE room_xy ADD COLUMN zone TEXT",     -- 1.99.22: the place's name (GMCP's zone): the world map names it
   "ALTER TABLE entrances ADD COLUMN out TEXT",    -- 1.99.26: a gate's step out (town side → the wilds)
@@ -11839,8 +11841,8 @@ function M.gmcpHandlersList()
     registerAnonymousEventHandler("gmcp.room.info", function() pcall(M.onFightRoom) end),
     -- a new connection: read your aliases again at its first prompt
     registerAnonymousEventHandler("sysConnectionEvent", function() M.aliasesRead, M.aliasesAsked = nil, nil; M.stopLimbo(); M.limboMap = nil; M.stopMobWait() end),
-    registerAnonymousEventHandler("sysDisconnectionEvent", function() M.bossStop(); M.bossCharacter = nil; M.vendorStop(nil, true) end),
-    registerAnonymousEventHandler("sysConnectionEvent", function() M.bossStop(); M.bossCharacter = nil; M.vendorStop(nil, true) end),
+    registerAnonymousEventHandler("sysDisconnectionEvent", function() M.bossStop(); M.characterName = nil; M.vendorStop(nil, true) end),
+    registerAnonymousEventHandler("sysConnectionEvent", function() M.bossStop(); M.characterName = nil; M.vendorStop(nil, true) end),
     registerAnonymousEventHandler("gmcp.char.status", function() pcall(M.onGmcpStatus) end),
     -- HP / SP / ST as they change (mid-fight too): redraw the bar
     registerAnonymousEventHandler("gmcp.char.vitals", function() if M.cfg.bar then pcall(M.drawBar) end end),
@@ -17907,8 +17909,9 @@ function M.noteRoomDeath()
   local c = M.cfg.char or {}
   local tg = M.live.target
   local killer = tg and tg.name and now() - (tg.at or 0) < 120 and tg.name or nil
-  M.dbx("INSERT INTO deaths (t, room, level, total, recap, killer) VALUES (%s, %s, %s, %s, %s, %s)",
-    os.time(), id, tonumber(c.level), tonumber(c.total), M.ser(M.deathRecapLines()), killer)
+  local _, area = M.placeOf(id)
+  M.dbx("INSERT INTO deaths (t, room, level, total, recap, killer, character, area) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+    os.time(), id, tonumber(c.level), tonumber(c.total), M.ser(M.deathRecapLines()), killer, M.characterName, area or M.areaNow())
   if not M.rec then pcall(M.windowSave, "you died in room " .. tostring(id)) end
   -- the lines before it, so the game's own death message can be learned
   if M.cfg.samples and (M.deathCtxLogged or 0) < 10 then
@@ -22968,7 +22971,7 @@ function M.bossFind(args)
   if args:match("^[1-7]$") then tier, query = args, "" end
   query = (query or args):lower()
   if not tier and query == "" then return say("sbo boss find [tier] <name or clue>") end
-  local saved = (M.cfg.bossKills or {})[M.bossCharacter] or {}
+  local saved = (M.cfg.bossKills or {})[M.characterName] or {}
   local count = 0
   for _, B in ipairs(catalog) do
     if (not tier or B.tier == tier) and bossMatches(B.name, B.clue, query) then
@@ -22980,8 +22983,8 @@ function M.bossFind(args)
 end
 
 function M.bossStatus()
-  if not M.bossCharacter then return say("type score to identify your character, then sbo boss sync") end
-  local saved = (M.cfg.bossKills or {})[M.bossCharacter]
+  if not M.characterName then return say("type score to identify your character, then sbo boss sync") end
+  local saved = (M.cfg.bossKills or {})[M.characterName]
   if not saved then return say("no saved kills for this character yet - sbo boss sync") end
   local count = 0
   for _ in pairs(saved) do count = count + 1 end
@@ -23003,12 +23006,12 @@ function M.bossSend(cmd)
 end
 
 function M.bossRequest(tier, query)
-  if not tier and not M.bossCharacter then return say("type score to identify your character, then sbo boss sync") end
+  if not tier and not M.characterName then return say("type score to identify your character, then sbo boss sync") end
   if M.bossReply then return say("a boss reply is already pending") end
   if not M.inGame(M.lastStatusPrompt or M.lastPromptText) then return say("not in the game yet") end
   if not M.mayAutoSend() then return end
   local cmd = tier and ("boss todo " .. tier) or "boss killed"
-  local B = { cmd = cmd, sending = true, tier = tier, query = query, character = M.bossCharacter,
+  local B = { cmd = cmd, sending = true, tier = tier, query = query, character = M.characterName,
     header = tier and "Bosses you have not yet killed:" or "Bosses you have killed:", rows = {} }
   M.bossReply = B
   B.timer = tempTimer(120, function() M.bossStop("boss reply timed out") end)
@@ -23027,7 +23030,7 @@ end
 function M.bossLine(text, prompt)
   local t = trim(text)
   local who = t:match("^Player Information for:%s*(%S+)")
-  if who then M.bossCharacter = who:lower() end
+  if who then M.characterName = who:lower() end
   local B = M.bossReply
   if not B then return end
   if t == B.header then B.started = true; return end
@@ -23061,7 +23064,7 @@ function M.bossLine(text, prompt)
     return say("no eligible tier " .. B.tier .. " bosses match")
   end
 
-  if B.character ~= M.bossCharacter then return end
+  if B.character ~= M.characterName then return end
   local saved = {}
   for _, R in ipairs(B.rows) do saved[bossKey(R.name, R.tier)] = R.detail end
   M.cfg.bossKills = M.cfg.bossKills or {}
@@ -23672,7 +23675,11 @@ local function rawDetails(name)
   if M.cfg.window and M.cfg.tabs then M.tabShow("view") end
 end
 
-local function sourceRows(out, details, width)
+local function deathAreaKey(name)
+  return trim(name):lower():gsub("^oven: ", ""):gsub("^the ", "")
+end
+
+local function sourceRows(out, details, width, deaths)
   local sources, covered = {}, {}
   for _, detail in ipairs(details) do
     local area, npc = detail:match("^(.-) · drops from (.+)$")
@@ -23687,14 +23694,17 @@ local function sourceRows(out, details, width)
     return { C.slot, label, action = function() M.mapRun(target, true) end, hint = "Go to " .. cleanText(target) }
   end
   for _, source in ipairs(sources) do
+    local count = deaths[deathAreaKey(source.area)]
+    local suffix = count and (" · %d death%s"):format(count, count == 1 and "" or "s") or ""
+    local cols = width - 2 - ulen(suffix)
     if source.npc then
-      local room = width - ulen(source.via) - 2
+      local room = cols - ulen(source.via)
       local areaCols = math.min(ulen(source.area), math.max(math.floor(room / 2), room - ulen(source.npc)))
       out[#out + 1] = {
-        { C.dim, "  " }, go(source.area, areaCols), { C.dim, source.via }, go(source.npc, room - areaCols),
+        { C.dim, "  " }, go(source.area, areaCols), { C.dim, source.via }, go(source.npc, room - areaCols), { C.flag, suffix },
       }
     elseif not covered[source.area:lower()] then
-      out[#out + 1] = { { C.dim, "  " }, go(source.area, width - 2) }
+      out[#out + 1] = { { C.dim, "  " }, go(source.area, cols), { C.flag, suffix } }
     end
   end
 end
@@ -23777,6 +23787,14 @@ local function makePage(S, width)
       action = function() S.page = S.page + 1; draw(S) end }
   end
   if #navigation > 0 then out[#out + 1] = navigation end
+  local deaths = {}
+  if first <= last and M.characterName then
+    for _, row in ipairs(M.dbRows("SELECT area, COUNT(*) AS count FROM deaths WHERE character = %s AND area IS NOT NULL GROUP BY area",
+        M.characterName)) do
+      local key = deathAreaKey(row.area)
+      deaths[key] = (deaths[key] or 0) + tonumber(row.count)
+    end
+  end
   for i = first, last do
     local source = annwnCached(S, S.rows[i].item.name)
     if not source or not source.at and not source.unavailable then
@@ -23856,7 +23874,7 @@ local function makePage(S, width)
     if r.reason then out[#out + 1] = { { C.flag, "  " .. cleanText(r.reason) } } end
     local details = source and source.sources or {}
     if #details > 0 then
-      sourceRows(out, details, width)
+      sourceRows(out, details, width, deaths)
     else
       local note
       if source and source.unavailable then note = "Annwn lookup unavailable"

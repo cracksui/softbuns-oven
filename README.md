@@ -223,6 +223,8 @@ search in place. Annwn lookups run one at a time for the current page and show l
 when the item page matches. With Oven tabs disabled, these searches print in the main console. Gear requiring
 a race change or above its stated maximum level is hidden by default. **Show restricted gear** reveals
 it for both views until you toggle it off or restart Oven.
+Sources show your recorded death count for the area when available. Run `score` after connecting to identify
+your character. Earlier deaths recorded without a character name are excluded.
 
 **Bazaar.** `sbo vendor upgrades 10000 250000` checks which wearable candidates from your item database
 are for sale within an inclusive gold range. It keeps separate offers and shows the vendor, price, and

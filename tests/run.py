@@ -4318,6 +4318,17 @@ def raw_upgrades_list_all_positive_deltas_and_annwn_sources():
     o.lua('findAction("[Annwn]")()')
     assert "search/?search=name" in o.ev("OPENED")
     o.lua("""
+      sbo.currentRoom = function() return 99 end
+      sbo.placeOf = function(room) assert(room == 99); return 12, "The Rune & Forest" end
+      sbo.windowSave = function() end
+      sbo.dbx("INSERT INTO deaths (room, area) VALUES (%s, %s)", 99, "The Rune & Forest")
+      sbo.noteRoomDeath()
+    """)
+    o.feed("Player Information for: Another the Brave")
+    o.lua("sbo.noteRoomDeath()")
+    o.feed("Player Information for: Tester the Brave")
+    o.lua("sbo.noteRoomDeath(); sbo.noteRoomDeath()")
+    o.lua("""
       annwnReply([[<h2>Item search results</h2><a href="/item/4321">new hook</a>]])
       assert(downloads[#downloads][2] == "https://annwn.info/item/4321")
       annwnReply([[<h2>Item: new hook</h2>
@@ -4328,6 +4339,13 @@ def raw_upgrades_list_all_positive_deltas_and_annwn_sources():
     text = o.ev("viewText()")
     assert "Rune & Forest · drops from Kaine's opponent" in text
     assert text.count("Rune & Forest") == 1
+    assert " · 2 deaths" in text
+    o.feed("Player Information for: Another the Brave")
+    o.lua('findAction("[Show restricted gear]")()')
+    assert " · 1 death" in o.ev("viewText()") and " · 2 deaths" not in o.ev("viewText()")
+    o.feed("Player Information for: NoDeaths the Brave")
+    o.lua('findAction("[Hide restricted gear]")()')
+    assert " · 1 death" not in o.ev("viewText()") and " · 2 deaths" not in o.ev("viewText()")
     o.lua("""
       sbo.mapRun = function(q, planned) assert(planned); DEST = q end
       findAction("Rune & Forest")()
