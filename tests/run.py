@@ -5080,6 +5080,62 @@ def item_lookup_shows_saved_stats_from_a_cold_cache():
 
 
 @test
+def item_lookup_shares_annwn_sources_and_updates_its_own_page():
+    o = Oven()
+    o.lua(r"""
+      sbo.cfg.window = true
+      sbo.cfg.mirror.view = false
+      sbo.storeItem({name = "a silver hook", type = "weapon"})
+      sbo.storeItem({name = "a bronze hook", type = "weapon"})
+      sbo.dbSet("annwn:item:a bronze hook", {at = os.time(), id = 32, sources = {"Sigil · sold by a smith"}})
+      DOWNLOADS = {}
+      downloadFile = function(path, url) DOWNLOADS[#DOWNLOADS + 1] = {path, url} end
+      function page(entry)
+        return (table.concat(sbo.segsToDecho(entry.lines), "\n"):gsub("<%d+,%d+,%d+>", ""))
+      end
+      function reply(html)
+        local path = DOWNLOADS[#DOWNLOADS][1]
+        local f = assert(io.open(path, "wb")); f:write(html); f:close()
+        sbo.onDownload("sysDownloadDone", path)
+        local timer = sbo.annwnTimer
+        local callback = timers[timer][2]; timers[timer] = nil; callback()
+      end
+      sbo.command("item hook")
+      assert(#DOWNLOADS == 0)
+      for _, link in ipairs(sbo.viewHist[sbo.viewPos].links) do
+        if link[1] == "view saved stats for a silver hook" then link[2](); break end
+      end
+      FIRST = sbo.viewHist[sbo.viewPos]
+      assert(page(FIRST):find("Annwn lookup pending", 1, true) and #DOWNLOADS == 1)
+      sbo.command("item a silver hook")
+      SECOND = sbo.viewHist[sbo.viewPos]
+      assert(#DOWNLOADS == 1)
+      sbo.command("item bronze hook")
+      BRONZE = sbo.viewHist[sbo.viewPos]
+      assert(page(BRONZE):find("Sigil · sold by a smith", 1, true) and #DOWNLOADS == 1)
+      reply([[<h2>Item search results</h2><a href="/item/12">a silver hook</a>]])
+      assert(#DOWNLOADS == 2 and DOWNLOADS[2][2] == "https://annwn.info/item/12")
+      reply([[<h2>Item: a silver hook</h2>
+        This item can be found in Rune.<br />
+        This item is dropped in Rune by the mob 'a guard'.<br />]])
+      assert(sbo.viewHist[sbo.viewPos] == BRONZE)
+      assert(not page(BRONZE):find("drops from a guard", 1, true))
+      assert(page(FIRST):find("Rune · drops from a guard", 1, true))
+      assert(page(SECOND):find("Rune · drops from a guard", 1, true))
+      assert(not page(SECOND):find("Annwn lookup pending", 1, true))
+      sbo.mapRun = function(target, planned) assert(planned); DEST = target end
+      for _, line in ipairs(SECOND.lines) do
+        for _, seg in ipairs(line) do if seg[2] == "a guard" then seg.action() end end
+      end
+      assert(DEST == "a guard")
+      local saved = sbo.dbGet("annwn:item:a silver hook")
+      assert(saved.id == "12" and #saved.sources == 2)
+      sbo.command("item a silver hook")
+      assert(#DOWNLOADS == 2 and page(sbo.viewHist[sbo.viewPos]):find("drops from a guard", 1, true))
+    """)
+
+
+@test
 def item_rows_go_to_their_room():
     # sbo item: a row with a room (sold at, picked up) is itself a link there - in the Inspector and on the main screen
     o = Oven()

@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.130"
+M.version = "1.99.131"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -23502,13 +23502,24 @@ local function annwnSources(html, name)
   return sources
 end
 
+function M.cachedAnnwnSource(name)
+  local saved = M.dbGet("annwn:item:" .. name:lower())
+  if type(saved) == "table" and saved.at and os.time() - saved.at < SEARCH_CACHE then return saved end
+end
+
 local function annwnCached(S, name)
   local saved = S.sources[name]
   if saved ~= nil then return saved end
-  saved = M.dbGet("annwn:item:" .. name:lower())
-  if type(saved) ~= "table" or not saved.at or os.time() - saved.at >= SEARCH_CACHE then saved = false end
+  saved = M.cachedAnnwnSource(name) or false
   S.sources[name] = saved
   return saved
+end
+
+local itemJobs = {}
+local function itemJob(name)
+  for i, job in ipairs(itemJobs) do
+    if job.name == name then return job, i end
+  end
 end
 
 local annwnNext
@@ -23543,7 +23554,7 @@ function M.annwnDownload(event, file, err)
     if f then html = f:read(1024 * 1024); f:close() end
   end
   os.remove(file)
-  if M.annwnPage ~= S then
+  if S and M.annwnPage ~= S and not itemJob(R.name) then
     S.requested[R.name] = nil
     M.annwnTimer = tempTimer(0.4, function() M.annwnTimer = nil; annwnNext() end)
     return true
@@ -23555,31 +23566,36 @@ function M.annwnDownload(event, file, err)
   elseif html and html:find("Item search results", 1, true) then
     local id = annwnMatch(html, R.name)
     if id then
-      S.sources[R.name] = { id = id }
-      S.dirty = true
+      if S then S.sources[R.name], S.dirty = { id = id }, true end
       M.annwnTimer = tempTimer(0.4, function()
         M.annwnTimer = nil
-        if M.annwnPage == S then annwnFetch(S, R.name, id)
+        if not S or M.annwnPage == S or itemJob(R.name) then annwnFetch(S, R.name, id)
         else S.sources[R.name], S.requested[R.name] = nil, nil; annwnNext() end
       end)
       return true
     end
     saved = { at = os.time(), sources = {} }
   end
+  local result = saved or { id = R.id, unavailable = true }
   if saved then
     M.dbSet("annwn:item:" .. R.name:lower(), saved)
-    S.sources[R.name] = saved
-  else
-    S.sources[R.name] = { id = R.id, unavailable = true }
+    for _, view in pairs(M.upgradeViews or {}) do view.sources[R.name], view.dirty = saved, true end
   end
-  S.dirty = true
+  if S then S.sources[R.name], S.dirty = result, true end
   M.annwnTimer = tempTimer(0.4, function() M.annwnTimer = nil; annwnNext() end)
+  local job, index = itemJob(R.name)
+  if job then
+    table.remove(itemJobs, index)
+    for _, ready in ipairs(job.callbacks) do ready(result) end
+  end
   return true
 end
 
 annwnNext = function()
+  if M.annwnRequest or M.annwnTimer then return end
+  if itemJobs[1] then return annwnFetch(nil, itemJobs[1].name) end
   local S = M.annwnPage
-  if not S or M.annwnRequest or M.annwnTimer then return end
+  if not S then return end
   if M.cfg.window and M.cfg.tabs and M.tabOn ~= "upgrades" and not M.tabIsOut("upgrades") then return end
   if S.dirty and M.cfg.window and M.cfg.tabs then return M.showUpgrades() end
   if S.area then
@@ -23599,6 +23615,16 @@ annwnNext = function()
       return annwnFetch(S, name)
     end
   end
+end
+
+function M.lookupItemSource(name, ready)
+  local job = itemJob(name)
+  if not job then
+    job = { name = name, callbacks = {} }
+    itemJobs[#itemJobs + 1] = job
+  end
+  job.callbacks[#job.callbacks + 1] = ready
+  annwnNext()
 end
 
 local function listedWeapon(it, combat)
@@ -23752,6 +23778,25 @@ local function sourceRows(out, details, width, deaths)
       out[#out + 1] = { { C.flag, "  " .. label } }
     end
   end
+end
+
+local function sourceStatus(source)
+  if not source then return "Annwn lookup pending" end
+  if source.unavailable then return "Annwn lookup unavailable" end
+  if source.at then return source.id and "Annwn lists no source" or "No unique Annwn match" end
+end
+
+function M.itemSourceRows(name, source, width)
+  local out = { {
+    { C.key, "Annwn sources" }, { C.dim, " · " }, { C.item, cleanText(name) }, { C.dim, "  " },
+    { C.slot, "[Annwn]", action = function()
+      openUrl(source and source.id and (ANNWN .. "/item/" .. source.id) or annwnSearch(name))
+    end },
+  } }
+  local details = source and source.sources or {}
+  if #details > 0 then sourceRows(out, details, width, {})
+  else out[#out + 1] = { { C.dim, "  " .. sourceStatus(source) } } end
+  return out
 end
 
 local draw
@@ -23978,10 +24023,7 @@ local function makePage(S, width)
     if #details > 0 then
       sourceRows(out, details, width, deaths)
     else
-      local note
-      if source and source.unavailable then note = "Annwn lookup unavailable"
-      elseif source and source.at then note = source.id and "Annwn lists no source" or "No unique Annwn match"
-      end
+      local note = source and sourceStatus(source)
       if note then out[#out + 1] = { { C.dim, "  " .. note } } end
     end
   end
@@ -24653,7 +24695,28 @@ function M.itemFind(q)
     end
   end
   if not any then out[#out + 1] = { { C.dim, "  Oven knows nothing with '" .. q .. "' in it yet - look at one, list a shop that sells it, or pick one up" } } end
+  if not selected then return M.viewOut(out, links) end
+  local name = selected.name
+  local source = M.cachedAnnwnSource(name)
+  blank(out)
+  local start = #out + 1
+  addAll(out, M.itemSourceRows(name, source, width))
   M.viewOut(out, links)
+  if source then return end
+
+  M.lookupItemSource(name, function(result)
+    local rows = M.itemSourceRows(name, result, width)
+    for i = start, #out do out[i] = nil end
+    addAll(out, rows)
+    local current = M.viewHist[M.viewPos]
+    if M.cfg.window and current and current.lines == out then
+      local shown = M.tabIsOut("view") and M.tabWins.view or M.container
+      if shown and not shown.hidden and (not M.cfg.tabs or M.tabOn == "view" or M.tabIsOut("view")) then
+        M.viewShow()
+      else M.viewStale = true end
+    end
+    if not M.cfg.window or M.cfg.mirror.view ~= false then render("main", rows) end
+  end)
 end
 
 -- compare an item with what you wear in its place

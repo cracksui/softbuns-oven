@@ -275,7 +275,8 @@ sbo limbo                    find down and say yes to the hermit; keeps searchin
 sbo stop                     cancel Oven’s active actions and show elapsed time and progress
 sbo item {text}              find an item: what you have (and in which bag), what you've
                              looked at and their saved stats, shops that sell it (nearest first, [go]),
-                             where it was picked up, quests that ask for it
+                             where it was picked up, quests that ask for it, and Annwn sources
+                             when a single item is selected
 
 sbo eq                       equipment and items (shown in the Inspector)
     compare [{a} vs {b}]     the last two items looked at, or two by name
