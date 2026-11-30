@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.127"
+M.version = "1.99.128"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -23558,6 +23558,15 @@ annwnNext = function()
   if not S or M.annwnRequest or M.annwnTimer then return end
   if M.cfg.window and M.cfg.tabs and M.tabOn ~= "upgrades" and not M.tabIsOut("upgrades") then return end
   if S.dirty and M.cfg.window and M.cfg.tabs then return M.showUpgrades() end
+  if S.area then
+    for _, name in ipairs(S.areaPending) do
+      if not S.requested[name] then
+        S.requested[name] = true
+        return annwnFetch(S, name)
+      end
+    end
+    return
+  end
   local first = (S.page - 1) * PAGE_SIZE + 1
   for i = first, math.min(first + PAGE_SIZE - 1, #S.rows) do
     local name = S.rows[i].item.name
@@ -23675,17 +23684,23 @@ local function rawDetails(name)
   if M.cfg.window and M.cfg.tabs then M.tabShow("view") end
 end
 
-local function deathAreaKey(name)
-  return trim(name):lower():gsub("^oven: ", ""):gsub("^the ", "")
+local function upgradeAreaKey(name)
+  return (trim(name):lower():gsub("^oven: ", ""):gsub("^the ", ""):gsub("^towne of ", ""):gsub("^city of ", ""))
+end
+
+local function upgradeSource(detail)
+  local area, npc = detail:match("^(.-) · drops from (.+)$")
+  if npc then return area, npc, " · drops from " end
+  area, npc = detail:match("^(.-) · sold by (.+)$")
+  if npc then return area, npc, " · sold by " end
+  return detail
 end
 
 local function sourceRows(out, details, width, deaths)
   local sources, covered = {}, {}
   for _, detail in ipairs(details) do
-    local area, npc = detail:match("^(.-) · drops from (.+)$")
-    local via = " · drops from "
-    if not npc then area, npc = detail:match("^(.-) · sold by (.+)$"); via = " · sold by " end
-    sources[#sources + 1] = { area = area or detail, npc = npc, via = via }
+    local area, npc, via = upgradeSource(detail)
+    sources[#sources + 1] = { area = area, npc = npc, via = via }
     if npc then covered[area:lower()] = true end
   end
   local function go(target, cols)
@@ -23694,7 +23709,7 @@ local function sourceRows(out, details, width, deaths)
     return { C.slot, label, action = function() M.mapRun(target, true) end, hint = "Go to " .. cleanText(target) }
   end
   for _, source in ipairs(sources) do
-    local count = deaths[deathAreaKey(source.area)]
+    local count = deaths[upgradeAreaKey(source.area)]
     local label = count and ("%d death%s (all characters)"):format(count, count == 1 and "" or "s")
     local suffix = label and (" · " .. label) or ""
     local wrap = label and width - 2 - ulen(suffix) < (source.npc and ulen(source.via) + 12 or 12)
@@ -23716,19 +23731,40 @@ local function sourceRows(out, details, width, deaths)
 end
 
 local draw
+local function refreshAreaRows(S)
+  S.rows, S.areaPending, S.areaUnavailable = {}, {}, 0
+  for _, row in ipairs(S.eligible) do
+    local name = row.item.name
+    local source = annwnCached(S, name)
+    if source and source.at then
+      for _, detail in ipairs(source.sources or {}) do
+        if upgradeAreaKey(upgradeSource(detail)) == S.area.key then
+          S.rows[#S.rows + 1] = row
+          break
+        end
+      end
+    elseif source and source.unavailable then
+      S.areaUnavailable = S.areaUnavailable + 1
+    else
+      S.areaPending[#S.areaPending + 1] = name
+    end
+  end
+end
+
 local function applyFilter(S, filter)
   S.filter, S.filterOpen, S.page = filter, nil, 1
-  S.showRestricted = M.upgradesShowRestricted == true
-  S.rows, S.missing, S.hidden = {}, 0, 0
+  S.showRestricted, S.area = M.upgradesShowRestricted == true, M.upgradesArea
+  S.eligible, S.missing, S.hidden = {}, 0, 0
   for _, row in ipairs(S.allRows) do
     if not filter or row.group == filter then
       if row.restricted and not S.showRestricted then S.hidden = S.hidden + 1
-      else S.rows[#S.rows + 1] = row end
+      else S.eligible[#S.eligible + 1] = row end
     end
   end
   for group, count in pairs(S.unread) do
     if not filter or group == filter then S.missing = S.missing + count end
   end
+  if S.area then refreshAreaRows(S) else S.rows = S.eligible end
 end
 
 local function makePage(S, width)
@@ -23745,6 +23781,7 @@ local function makePage(S, width)
     out[#out + 1] = { { C.dim, "Choose AR or Damage to compare your equipped gear." } }
     return out
   end
+  if S.dirty and S.area then refreshAreaRows(S) end
   S.dirty = nil
   local metric = S.metric == "ar" and "AR" or "Damage"
   local label = (S.metric == "ar" and "Slot" or "Type") .. " · " .. (S.filter or "All")
@@ -23754,6 +23791,18 @@ local function makePage(S, width)
   end } }
   controls[#controls + 1] = { { C.slot, S.showRestricted and "[Hide restricted gear]" or "[Show restricted gear]", action = function()
     M.upgradesShowRestricted = not S.showRestricted
+    applyFilter(S, S.filter)
+    draw(S)
+  end } }
+  controls[#controls + 1] = { { C.slot, S.area and "[Clear area filter]" or "[Current area]", action = function()
+    if M.upgradesArea then
+      M.upgradesArea = nil
+    else
+      local _, area = M.placeOf(M.currentRoom())
+      area = area or M.areaNow()
+      if not area or upgradeAreaKey(area) == "" then return M.say("couldn't identify your current area") end
+      M.upgradesArea = { name = area, key = upgradeAreaKey(area) }
+    end
     applyFilter(S, S.filter)
     draw(S)
   end } }
@@ -23771,10 +23820,22 @@ local function makePage(S, width)
     addAll(out, flowUnits(choices, width))
   end
   local first, last = (S.page - 1) * PAGE_SIZE + 1, math.min(S.page * PAGE_SIZE, #S.rows)
+  if S.area then
+    out[#out + 1] = { { C.key, "Area · " }, { C.text, cleanText(S.area.name) } }
+    if #S.eligible > 0 then
+      out[#out + 1] = { { C.dim, ("%d of %d Annwn sources checked"):format(#S.eligible - #S.areaPending, #S.eligible) } }
+    end
+    if S.areaUnavailable > 0 then
+      out[#out + 1] = { { C.flag, ("%d Annwn lookup%s unavailable"):format(S.areaUnavailable, S.areaUnavailable == 1 and "" or "s") } }
+    end
+  end
   if first <= last then
     out[#out + 1] = { { C.dim, ("%d–%d of %d · Page %d/%d"):format(first, last, #S.rows, S.page, math.ceil(#S.rows / PAGE_SIZE)) } }
   elseif not next(S.baselines) or (S.metric == "ar" and S.filter and not S.baselines[S.filter]) then
     out[#out + 1] = { { C.dim, "No saved " .. metric .. " for your equipped gear here. Use eq and look at your gear." } }
+  elseif S.area and #S.eligible > 0 then
+    local empty = #S.areaPending > 0 and "No matches in this area yet." or "No upgrades found in this area."
+    out[#out + 1] = { { C.dim, empty } }
   else
     local empty = S.metric == "damage" and "No weapons match or exceed your saved flat damage."
       or "No positive increases in the saved item database."
@@ -23800,7 +23861,7 @@ local function makePage(S, width)
         COUNT(*) AS count FROM deaths GROUP BY saved_area, legacy_room]])) do
       local area = row.saved_area or select(2, M.placeOf(row.legacy_room))
       if area then
-        local key = deathAreaKey(area)
+        local key = upgradeAreaKey(area)
         deaths[key] = (deaths[key] or 0) + tonumber(row.count)
       end
     end
@@ -23883,6 +23944,13 @@ local function makePage(S, width)
     end
     if r.reason then out[#out + 1] = { { C.flag, "  " .. cleanText(r.reason) } } end
     local details = source and source.sources or {}
+    if S.area then
+      local matches = {}
+      for _, detail in ipairs(details) do
+        if upgradeAreaKey(upgradeSource(detail)) == S.area.key then matches[#matches + 1] = detail end
+      end
+      details = matches
+    end
     if #details > 0 then
       sourceRows(out, details, width, deaths)
     else
@@ -23894,7 +23962,7 @@ local function makePage(S, width)
     end
   end
   if #navigation > 0 then out[#out + 1] = {}; out[#out + 1] = navigation end
-  if (not M.cfg.window or not M.cfg.tabs) and #S.rows > 0 then
+  if (not M.cfg.window or not M.cfg.tabs) and #S.eligible > 0 then
     out[#out + 1] = { { C.slot, "Refresh Annwn sources", action = function() draw(S) end } }
   end
   return out
@@ -23910,7 +23978,7 @@ function M.showUpgrades()
 end
 
 draw = function(S)
-  if S.showRestricted ~= (M.upgradesShowRestricted == true) then applyFilter(S, S.filter) end
+  if S.area ~= M.upgradesArea or S.showRestricted ~= (M.upgradesShowRestricted == true) then applyFilter(S, S.filter) end
   M.annwnPage = S
   if M.cfg.window and M.cfg.tabs then
     if M.upgradePg and M.tabOn == "upgrades" and not M.container.hidden then return M.showUpgrades() end

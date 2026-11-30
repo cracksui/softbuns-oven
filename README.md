@@ -219,8 +219,10 @@ comparison. Use
 `sbo eq upgrades dam [weapon <type>]` for weapons with equal or higher flat damage. Results show the equipped
 item used for comparison, the raw change, and requirements. The **Upgrades** tab has AR and Damage views,
 slot or weapon-type filters, and numbered pages. **Details** opens the item in Inspector and keeps your
-search in place. Annwn lookups run one at a time for the current page and show locations, drops, and sellers
-when the item page matches. With Oven tabs disabled, these searches print in the main console. Gear requiring
+search in place. Annwn lookups run one at a time and show locations, drops, and sellers when the item page
+matches. **Current area** pins the area you are in and checks all eligible candidates for a local source,
+including candidates outside the current page. Matches appear as lookups finish. **Clear area filter**
+restores the full list. With Oven tabs disabled, these searches print in the main console. Gear requiring
 a race change or above its stated maximum level is hidden by default. **Show restricted gear** reveals
 it for both views until you toggle it off or restart Oven.
 Sources show the recorded death count for the area across all characters in the profile. Older deaths count

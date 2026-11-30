@@ -4408,6 +4408,86 @@ def raw_upgrades_list_all_positive_deltas_and_annwn_sources():
 
 
 @test
+def upgrades_current_area_finds_cached_and_late_sources():
+    o = Oven()
+    o.lua(r"""
+      sbo.cfg.window, sbo.cfg.tabs = true, true
+      sbo.cfg.char = {total = 240}
+      CURRENT = "The Towne of Rune"
+      sbo.currentRoom = function() return 99 end
+      sbo.placeOf = function() return 12, CURRENT end
+      local function armor(name, ar, extra)
+        sbo.remember({name = name, type = "armor", worn = "on the body", ar = ar, level = 150, extra = extra})
+      end
+      local function hook(name, damage)
+        sbo.remember({name = name, type = "weapon", worn = "wielded as a weapon",
+          weapon = {name = "hook", stats = {{"Damage", "", {{tostring(damage), "weapon"}}}}}})
+      end
+      local function source(name, ...)
+        sbo.dbSet("annwn:item:" .. name, {at = os.time(), id = 3, sources = {...}})
+      end
+      armor("worn plate", 10)
+      armor("distant plate", 13)
+      armor("local plate", 12)
+      armor("unknown plate", 14)
+      armor("another unknown plate", 11)
+      armor("restricted plate", 15, {{"Max level", {{"white", "200"}}}})
+      hook("worn hook", 10)
+      hook("local hook", 12)
+      source("local plate", "Rune · sold by a merchant", "Sigil")
+      source("distant plate", "Sigil")
+      source("local hook", "Rune")
+      sbo.eqNames = {"worn plate", "worn hook"}
+      DOWNLOADS = {}
+      downloadFile = function(path, url) DOWNLOADS[#DOWNLOADS + 1] = url end
+      sbo.showSegmentPage = function(_, lines) UPROWS = lines end
+      function click(label)
+        for _, row in ipairs(UPROWS) do
+          for _, seg in ipairs(row) do
+            if seg[2] == label and seg.action then return seg.action() end
+          end
+        end
+        error("missing " .. label)
+      end
+      function viewText() return (table.concat(sbo.segsToDecho(UPROWS), "\n"):gsub("<%d+,%d+,%d+>", "")) end
+      function reply(html)
+        local req = sbo.annwnRequest
+        if html then
+          local file = assert(io.open(req.path, "w")); file:write(html); file:close()
+        end
+        sbo.onDownload(html and "sysDownloadDone" or "sysDownloadError", req.path)
+        local timer = sbo.annwnTimer
+        local callback = timers[timer][2]; timers[timer] = nil; callback()
+      end
+      sbo.command("eq upg ar slot torso")
+      click("[Current area]")
+      CURRENT = "Sigil"
+    """)
+    text = o.ev("viewText()")
+    assert "Area · The Towne of Rune" in text and "2 of 4 Annwn sources checked" in text
+    assert "local plate" in text and "sold by a merchant" in text and "Sigil" not in text
+    assert "distant plate" not in text and "unknown plate" not in text
+    o.lua("""
+      reply([[<h2>Item search results</h2><a href="/item/9">unknown plate</a>]])
+      reply([[<h2>Item: unknown plate</h2>
+        This item is dropped in Rune by the mob 'a guard'.<br />]])
+    """)
+    text = o.ev("viewText()")
+    assert "3 of 4 Annwn sources checked" in text and "drops from a guard" in text
+    assert text.index("unknown plate") < text.index("local plate")
+    o.lua("reply()")
+    assert "4 of 4 Annwn sources checked" in o.ev("viewText()")
+    assert "1 Annwn lookup unavailable" in o.ev("viewText()")
+    assert o.ev("#DOWNLOADS") == 3
+    o.lua('click("Damage")')
+    assert "local hook" in o.ev("viewText()") and "Area · The Towne of Rune" in o.ev("viewText()")
+    o.lua('click("[Clear area filter]"); click("AR")')
+    assert "distant plate" in o.ev("viewText()") and "Area · " not in o.ev("viewText()")
+    o.lua('click("[Current area]")')
+    assert "Area · Sigil" in o.ev("viewText()") and "distant plate" in o.ev("viewText()")
+
+
+@test
 def armor_upgrades_rank_by_net_ar_at_the_protected_location():
     o = Oven()
     o.lua("""
