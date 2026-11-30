@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.119"
+M.version = "1.99.120"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -23600,7 +23600,7 @@ local function rawRows(metric, filter)
             if metric == "ar" then value = tonumber(it.ar)
             else value, accuracy, crit = listedWeapon(it, character.combat or {}) end
             if not value then missing = missing + 1
-            elseif value > old.value then
+            elseif value > old.value or (metric == "damage" and value == old.value) then
               local usable, reason, unknown = M.itemUsable(it, lvl)
               if lvl and tonumber(it.level) and tonumber(it.level) > M.wearMax(lvl) then
                 reason = ("level %s required"):format(it.level) .. (reason and (" · " .. reason) or "")
@@ -23668,7 +23668,9 @@ local function makePage(S, width)
   if first <= last then
     out[#out + 1] = { { C.dim, ("%d–%d of %d upgrades"):format(first, last, #S.rows) } }
   else
-    out[#out + 1] = { { C.dim, "No positive increases in the saved item database." } }
+    local empty = S.metric == "damage" and "No weapons match or exceed your saved flat damage."
+      or "No positive increases in the saved item database."
+    out[#out + 1] = { { C.dim, empty } }
   end
   if S.missing > 0 then
     out[#out + 1] = { { C.dim, ("%d candidates lack saved %s numbers."):format(S.missing, metric) } }
@@ -23703,8 +23705,9 @@ local function makePage(S, width)
       end },
       { C.item, "  " .. item },
     }
-    local text = ("%s %g → %g (+%g)"):format(metric, r.old.value, r.value, r.delta)
-    local stats = { { C.plus, "  " .. text } }
+    local change = r.delta == 0 and "equal" or ("+%g"):format(r.delta)
+    local text = ("%s %g → %g (%s)"):format(metric, r.old.value, r.value, change)
+    local stats = { { r.delta == 0 and C.slot or C.plus, "  " .. text } }
     local used = ulen(text) + 2
     local function extra(label)
       if used + 3 + ulen(label) > width then return end
@@ -23865,7 +23868,7 @@ M.CMDS = {
         return legacy("compare " .. r)
       end },
     { name = "compare against", args = "[{item}]", desc = "compare every look to one item; no item: stop", listOnly = true },
-    { name = "upgrades", args = "ar [slot {slot}]|damage [weapon {type}] (dam)|[all] [{role}] [{max level}]|{n}", desc = "all raw AR or damage increases, or best upgrade per slot (all: anything seen, eqdb results included; a role: by that role only; a max level after all or a role: what you can wear now, then up to that level in its own section; n alone: compare it)",
+    { name = "upgrades", args = "ar [slot {slot}]|damage [weapon {type}] (dam)|[all] [{role}] [{max level}]|{n}", desc = "all raw AR increases or weapons with equal or higher damage, or best upgrade per slot (all: anything seen, eqdb results included; a role: by that role only; a max level after all or a role: what you can wear now, then up to that level in its own section; n alone: compare it)",
       run = function(r)
         local metric, filters = r:lower():match("^(%S+)%s*(.*)$")
         if metric == "dam" then metric = "damage" end

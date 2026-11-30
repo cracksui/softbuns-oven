@@ -213,8 +213,9 @@ matching resistances on gear count for more.
 
 Armor comparisons show the estimated damage change for hits to each affected body part. Swaps that improve offense at the cost of armor protection appear under **Offense trade-offs**. Use `sbo upgrades offense` to rank by offense alone.
 
-Use `sbo eq upgrades ar [slot <slot>]` or `sbo eq upgrades dam [weapon <type>]` for every positive raw
-increase in the saved item database. Results show the equipped item used for comparison, the raw change and
+Use `sbo eq upgrades ar [slot <slot>]` for every positive raw AR increase in the saved item database, or
+`sbo eq upgrades dam [weapon <type>]` for weapons with equal or higher flat damage. Results show the equipped
+item used for comparison, the raw change and
 requirements. The Details button opens the saved stats. Annwn lookups run one at a time for the current page
 and show locations, drops and sellers when the item page matches.
 

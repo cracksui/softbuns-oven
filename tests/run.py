@@ -4358,6 +4358,37 @@ def raw_upgrades_list_all_positive_deltas_and_annwn_sources():
 
 
 @test
+def damage_search_includes_equal_damage_after_upgrades():
+    o = Oven()
+    o.lua("""
+      sbo.cfg.window = true
+      downloadFile = function() end
+      local function hook(name, base)
+        sbo.remember({name = name, type = "weapon", worn = "wielded as a weapon",
+          weapon = {name = "hook", stats = {{"Damage", "360", {{tostring(base), "weapon"}}}}}})
+      end
+      hook("wearing", 185)
+      hook("equal hook", 185)
+      hook("lower hook", 175)
+      hook("higher hook", 190)
+      sbo.eqNames = {"wearing"}
+      sbo.command("eq upg dam weapon hook")
+      local result = sbo.annwnPage.rows
+      assert(#result == 2 and result[1].item.name == "higher hook" and result[2].item.name == "equal hook")
+      local colors = {}
+      for _, row in ipairs(sbo.viewHist[sbo.viewPos].lines) do
+        for _, seg in ipairs(row) do
+          if seg[2]:find("Damage 185", 1, true) then colors[#colors+1] = seg[1] end
+        end
+      end
+      assert(#colors == 2 and colors[1] ~= colors[2])
+    """)
+    page = "\n".join(o.ev("sbo.segsToDecho(sbo.viewHist[sbo.viewPos].lines)").values())
+    assert "Damage 185 → 190 (+5)" in page
+    assert "Damage 185 → 185 (equal)" in page
+
+
+@test
 def vendor_upgrades_uses_every_candidate():
     o = Oven()
     o.lua("""
