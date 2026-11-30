@@ -2532,6 +2532,20 @@ def quest_time_up():
     o.lua(f"""sbo.quests['3519'] = {{ name = 'Daily Quest - Feeding Hungry Mouths', active = true, total = 1, done = 0, deadline = {now - 5} }}
       sbo.quests['3390'] = {{ name = 'Cooking Spaghetti and Pesto', active = true, total = 10, done = 9 }}
       sbo.cfg.questPins = {{ ['3519'] = true, ['3390'] = true }}""")
+    o.lua("""
+      sbo.drawQuestTracker()
+      assert(sbo.questHudSize.quests == 1 and #sbo.questCardLayout == 1)
+      assert(sbo.quests['3519'] and sbo.cfg.questPins['3519'])
+      sbo.cfg.questPins['3390'] = nil
+      sbo.drawQuestTracker()
+      assert(not sbo.questHudSize and #sbo.questCardLayout == 0)
+      sbo.cfg.questPins['3390'] = true
+      local expired = sbo.quests['3519'].deadline
+      sbo.quests['3519'].deadline = os.time() + 300
+      sbo.drawQuestTracker()
+      assert(sbo.questHudSize.quests == 2 and #sbo.questCardLayout == 2)
+      sbo.quests['3519'].deadline = expired
+    """)
     o.lua("sbo.questTimeUpCheck(); runTimers()")
     eq(list(o.ev("SENT").values()), ["quest info"], "time's up: the quest log checked")
     eq(sorted(o.ev("sbo.cfg.questPins").keys()), ["3390"], "gone from the log: off the panel")

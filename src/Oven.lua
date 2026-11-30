@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.129"
+M.version = "1.99.130"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -3733,11 +3733,16 @@ function M.drawQuestTracker()
   if M.questContainer then M.questContainer:hide() end   -- the framed window of 0.14.0
   local pins = M.cfg.questPins or {}
   if M.cfg.questHud == false then pins = {} end           -- sbo config quest.hud off
-  local ids = {}
-  for id in pairs(pins) do ids[#ids + 1] = id end
+  local ids, nowT = {}, os.time()
+  for id in pairs(pins) do
+    local Q = M.quests[id]
+    if not Q or not Q.deadline or Q.deadline > nowT then ids[#ids + 1] = id end
+  end
+  local questCount = #ids
   local markIds = (M.cfg.questHud == false) and {} or M.markIds()
   M.questCards = M.questCards or {}
   if #ids == 0 and #markIds == 0 then
+    M.questCardLayout, M.questHudSize = {}, nil
     if M.questHud then M.questHud:hide() end
     for _, c in ipairs(M.questCards) do c:hide() end
     for _, b in ipairs({ M.ScrollUp, M.ScrollDown }) do pcall(function() b:hide() end) end
@@ -3842,7 +3847,7 @@ function M.drawQuestTracker()
     for _, lab in ipairs((M.questLines or {})[i] or {}) do M.hideQuestLine(lab) end
   end
   M.questCardLayout = layout
-  M.questHudSize = { w = width, h = total }
+  M.questHudSize = { w = width, h = total, quests = questCount }
   M.questHud:show()
   M.layoutQuestHud()   -- shows the cards that fit
   M.raiseQuestHud()
@@ -4119,9 +4124,8 @@ function M.layoutQuestHud()
     pcall(function() M.questTitle:setToolTip("drag to move the quest panel") end)
   end
   M.hudCallbacks(M.questTitle, nil, { drag = true })
-  local n, nm = 0, 0
-  for _ in pairs(M.cfg.questPins or {}) do n = n + 1 end
-  for _ in pairs(M.cfg.markPins or {}) do nm = nm + 1 end
+  local n = M.questHudSize.quests
+  local nm = #lay - n
   local font = (pcall(getFont) and getFont()) or "monospace"
   local fs = math.max(8, (M.cfg.fontSize or 10) - 1)
   M.questTitle:rawEcho(string.format("<span style=\"font-family:'%s'; font-size:%dpt;\">%s%s</span>",
@@ -25746,8 +25750,7 @@ function M.panelsWatch()
   M.panelTimer = tempTimer(4, function() pcall(M.panelsSave) end, true)   -- repeating
 end
 
--- a pinned quest whose time has run out: ask the game (quietly, once) - gone from your log, it comes off
--- the panel like a finished or abandoned quest; still listed, it stays, marked "time's up"
+-- Check the game once after a pinned quest expires so the saved log can catch up.
 function M.questTimeUpCheck()
   local nowT = os.time()
   for id in pairs(M.cfg.questPins or {}) do
