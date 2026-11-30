@@ -4277,7 +4277,7 @@ def raw_upgrades_list_all_positive_deltas_and_annwn_sources():
         end
       end
       function viewText()
-        return table.concat(sbo.segsToDecho(sbo.viewHist[sbo.viewPos].lines), "\n")
+        return (table.concat(sbo.segsToDecho(sbo.viewHist[sbo.viewPos].lines), "\n"):gsub("<%d+,%d+,%d+>", ""))
       end
       sbo.createWindow()
       sbo.tabShow("log", true)
@@ -4314,7 +4314,16 @@ def raw_upgrades_list_all_positive_deltas_and_annwn_sources():
         <span>*</span>This item is dropped in <a href="/area/99">Rune &amp; Forest</a> by the mob '<a href="/npc/3">Kaine&#39;s opponent</a>'.<br />]])
       findAction("[Annwn]")()
     """)
-    assert "Rune & Forest · drops from Kaine's opponent" in o.ev("viewText()")
+    text = o.ev("viewText()")
+    assert "Rune & Forest · drops from Kaine's opponent" in text
+    assert text.count("Rune & Forest") == 1
+    o.lua("""
+      sbo.mapRun = function(q, planned) assert(planned); DEST = q end
+      findAction("Rune & Forest")()
+      assert(DEST == "Rune & Forest")
+      findAction("Kaine's opponent")()
+      assert(DEST == "Kaine's opponent")
+    """)
     eq(o.ev("OPENED"), "https://annwn.info/item/4321", "confirmed item link")
     o.lua('findAction("[Details]")()')
     assert "new hook" in o.ev("viewText()")
@@ -4326,7 +4335,11 @@ def raw_upgrades_list_all_positive_deltas_and_annwn_sources():
     assert "search/?search=name" in o.ev("OPENED") and o.ev("#downloads") == 4
     assert "No unique Annwn match" in o.ev("viewText()")
     o.lua('sbo.command("eq upg dam")')
-    assert "drops from" in o.ev("viewText()")
+    text = o.ev("viewText()")
+    assert "drops from" in text
+    assert text.index("Dagger · replacing old hook") < text.index("strong dagger")
+    assert text.index("Hook · replacing old hook") < text.index("new hook")
+    assert text.index("strong dagger") < text.index("Hook · replacing old hook")
     o.lua("""
       sbo.command("eq upg ar slot torso")
       annwnReply([[<h2>Item search results</h2><a href="/item/14">a greater plate 17</a>]])
@@ -4336,6 +4349,12 @@ def raw_upgrades_list_all_positive_deltas_and_annwn_sources():
     assert "plate%2016" in o.ev("downloads[#downloads][2]")
     o.lua('annwnReply("<h2>Service unavailable</h2>")')
     assert "Annwn lookup unavailable" in o.ev("viewText()")
+    o.lua('findAction("Temple Crypt")()')
+    eq(o.ev("DEST"), "Temple Crypt", "an area with no known mob still links to Go")
+    o.lua('sbo.command("eq upg ar")')
+    text = o.ev("viewText()")
+    assert text.index("Head · replacing worn cap") < text.index("a better cap")
+    assert text.index("Torso · replacing worn plate") < text.index("a greater plate 17")
 
 
 @test

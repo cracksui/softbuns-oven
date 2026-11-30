@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.118"
+M.version = "1.99.119"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -23605,7 +23605,8 @@ local function rawRows(metric, filter)
               if lvl and tonumber(it.level) and tonumber(it.level) > M.wearMax(lvl) then
                 reason = ("level %s required"):format(it.level) .. (reason and (" · " .. reason) or "")
               elseif usable and unknown and #unknown > 0 then reason = "check requirements" end
-              rows[#rows + 1] = { item = it, old = old, slot = slot, kind = kind, value = value, delta = value - old.value,
+              local group = metric == "ar" and slot or kind or "unknown weapon type"
+              rows[#rows + 1] = { item = it, old = old, group = group, value = value, delta = value - old.value,
                 accuracy = accuracy, crit = crit, reason = reason }
             end
           end
@@ -23614,6 +23615,7 @@ local function rawRows(metric, filter)
     end
   end
   table.sort(rows, function(a, b)
+    if a.group ~= b.group then return a.group < b.group end
     if a.delta ~= b.delta then return a.delta > b.delta end
     return a.item.name < b.item.name
   end)
@@ -23628,6 +23630,33 @@ local function rawDetails(name)
   local out = { header("gear", "", width, cleanText(name)) }
   addAll(out, M.renderItem(it, width))
   M.viewOut(out)
+end
+
+local function sourceRows(out, details, width)
+  local sources, covered = {}, {}
+  for _, detail in ipairs(details) do
+    local area, npc = detail:match("^(.-) · drops from (.+)$")
+    local via = " · drops from "
+    if not npc then area, npc = detail:match("^(.-) · sold by (.+)$"); via = " · sold by " end
+    sources[#sources + 1] = { area = area or detail, npc = npc, via = via }
+    if npc then covered[area:lower()] = true end
+  end
+  local function go(target, cols)
+    local label = cleanText(target)
+    if ulen(label) > cols then label = M.usub(label, 1, cols - 1) .. "…" end
+    return { C.slot, label, action = function() M.mapRun(target, true) end, hint = "Go to " .. cleanText(target) }
+  end
+  for _, source in ipairs(sources) do
+    if source.npc then
+      local room = width - ulen(source.via) - 2
+      local areaCols = math.min(ulen(source.area), math.max(math.floor(room / 2), room - ulen(source.npc)))
+      out[#out + 1] = {
+        { C.dim, "  " }, go(source.area, areaCols), { C.dim, source.via }, go(source.npc, room - areaCols),
+      }
+    elseif not covered[source.area:lower()] then
+      out[#out + 1] = { { C.dim, "  " }, go(source.area, width - 2) }
+    end
+  end
 end
 
 local draw
@@ -23651,11 +23680,17 @@ local function makePage(S, width)
     navigation[#navigation + 1] = { C.slot, "Next ▶", action = function() S.page = S.page + 1; draw(S) end }
   end
   if #navigation > 0 then out[#out + 1] = navigation end
+  local group
   for i = first, last do
     local r = S.rows[i]
+    if r.group ~= group then
+      group = r.group
+      out[#out + 1] = {}
+      out[#out + 1] = { { C.title, cleanText((group:gsub("^%l", string.upper))) },
+        { C.dim, " · replacing " .. cleanText(r.old.item.name) } }
+    end
     local name = r.item.name
     local source = annwnCached(S, name)
-    local place = cleanText(r.kind or r.slot)
     local item = cleanText(name)
     if ulen(item) > width - 22 then item = M.usub(item, 1, width - 23) .. "…" end
     out[#out + 1] = {}
@@ -23691,13 +23726,11 @@ local function makePage(S, width)
       if n and n ~= 0 then extra(("%s %+g"):format(stat[2], n)) end
     end
     out[#out + 1] = stats
-    out[#out + 1] = { { C.dim, "  " .. place .. " · replacing " .. cleanText(r.old.item.name) } }
     if r.reason then out[#out + 1] = { { C.flag, "  " .. cleanText(r.reason) } } end
     local details = source and source.sources or {}
-    for _, detail in ipairs(details) do
-      out[#out + 1] = { { C.dim, "  " .. cleanText(detail) } }
-    end
-    if #details == 0 then
+    if #details > 0 then
+      sourceRows(out, details, width)
+    else
       local note
       if source and source.unavailable then note = "Annwn lookup unavailable"
       elseif source and source.at then note = source.id and "Annwn lists no source" or "No unique Annwn match"
