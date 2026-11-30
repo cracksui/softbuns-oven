@@ -381,6 +381,8 @@ time you use one, Oven tells you its new form.
 Type **`sbo version update`** (or click the version tag at the right end of the prompt bar). Oven checks this page for a newer version and installs it, keeping your
 settings and remembered items. You'll also get a one-line notice when you log in if an update
 is out. `sbo version update force` reinstalls even if you're current.
+Oven tries `curl` first (`curl.exe` on Windows) and retries through Mudlet's downloader if it fails.
+If both fail, the console shows the error from each.
 
 Want it hands-free? **`sbo config update.auto on`** checks every couple of minutes and installs new
 versions by itself.

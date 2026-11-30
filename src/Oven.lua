@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.126"
+M.version = "1.99.127"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -25131,20 +25131,12 @@ end
 M.REPO = "@@REPO@@"
 M.BRANCH = "main"
 -- Files are fetched from the exact latest commit (raw.githubusercontent.com/<repo>/<sha>/...):
--- the branch address is cached by GitHub for up to 5 minutes, a commit address is always
--- current. The latest commit comes from git's own ref list (what `git pull` reads), which
--- is never cached - the REST API can lag a minute behind a push. If that fails, the branch
--- address is used instead.
+-- Resolve the branch first so version and package always come from the same commit.
 function M.rawUrl(file)
-  return "https://raw.githubusercontent.com/" .. M.REPO .. "/" .. (M.updSha or M.BRANCH) .. "/" .. file
+  return "https://raw.githubusercontent.com/" .. M.REPO .. "/" .. M.updSha .. "/" .. file
 end
 function M.apiUrl() return "https://github.com/" .. M.REPO .. ".git/info/refs?service=git-upload-pack" end
--- the same file of the same commit from GitHub's API (api.github.com): used when a download from
--- raw.githubusercontent.com doesn't finish (a Mudlet up for days was seen stuck on that one host while
--- github.com still answered); after that, for the rest of the session, the API first. Its answer is JSON
--- with the file in base64. (60 requests an hour without logging in: one or two per check is well inside it.)
 function M.apiFileUrl(file) return "https://api.github.com/repos/" .. M.REPO .. "/contents/" .. file .. "?ref=" .. M.updSha end
-M.UPD_FALLBACK = 15   -- seconds without an answer before trying the API
 
 function M.b64decode(s)
   if not M.B64 then
@@ -25179,39 +25171,101 @@ function M.apiUnpack(jsonFile, dest)
   local enc = body:match('"encoding"%s*:%s*"(%w+)"')
   local content = body:match('"content"%s*:%s*"(.-)"')
   if enc ~= "base64" or not content or content == "" then return false end
-  local out = io.open(dest, "wb")
-  if not out then return false end
-  out:write(M.b64decode((content:gsub("\\n", "")))); out:close()
-  return true
+  local out, err = io.open(dest, "wb")
+  if not out then return nil, err end
+  local wrote, writeError = out:write(M.b64decode((content:gsub("\\n", ""))))
+  local closed, closeError = out:close()
+  if wrote and closed then return true end
+  os.remove(dest)
+  return nil, writeError or closeError
 end
 
--- step 2 and 3: VERSION, then the package - from GitHub's raw files, or its API when those don't answer
-function M.updGet(key, viaApi)
-  local file = key == "version" and "VERSION" or "Oven.mpackage"
-  viaApi = viaApi and M.updSha ~= nil
-  M.updWant = key
-  if viaApi then
-    M.updApiTried = key
-    return downloadFile(M.dl[key .. "Api"], M.apiFileUrl(file))
-  end
-  M.updApiTried = nil
-  downloadFile(M.dl[key], M.rawUrl(file))
-  local mine = M.pendingAt
-  tempTimer(M.UPD_FALLBACK, function()
-    if M.pending and M.pendingAt == mine and M.updWant == key and M.updApiTried ~= key and M.updSha then
-      M.updGet(key, true)
+M.updateGet = (function()
+  local updateFiles = { refs = "branch reference", version = "VERSION", pkg = "Oven.mpackage" }
+  local updateDownloadPrefix = getMudletHomeDir() .. "/oven_update_"
+
+  local function updateDownloadDone(R, err)
+    if M.updateDownload ~= R then return end
+    if R.timer then killTimer(R.timer) end
+    M.updateDownload = nil
+    if err then
+      M.pending = nil
+      os.remove(R.path)
+      M.notify("update download failed (" .. updateFiles[R.key] .. "): " .. err)
+    else
+      M.updateFileReady(R.key, R.path)
     end
-  end)
-end
+  end
 
--- step 1 of every check: find the latest commit, then fetch VERSION from it
-function M.fetchVersion()
-  M.updSha, M.updWant, M.updApiTried = nil, nil, nil
-  downloadFile(M.dl.api, M.apiUrl())
-end
-M.dl = { version = getMudletHomeDir() .. "/oven_latest_version.txt", pkg = getMudletHomeDir() .. "/oven_latest.mpackage",
-         api = getMudletHomeDir() .. "/oven_latest_refs.txt",
-         versionApi = getMudletHomeDir() .. "/oven_latest_version_api.json", pkgApi = getMudletHomeDir() .. "/oven_latest_pkg_api.json" }
+  local function updateWithMudlet(R, curlError)
+    os.remove(R.path)
+    R.path = R.path .. ".mudlet"
+    local function fail(reason)
+      updateDownloadDone(R, "curl: " .. curlError .. " · Mudlet: " .. reason)
+    end
+    R.fail = fail
+    local url = R.key == "refs" and M.apiUrl() or M.apiFileUrl(updateFiles[R.key])
+    R.timer = tempTimer(15, function() fail("download timed out") end)
+    local ok, result, err = pcall(downloadFile, R.path, url)
+    if not ok or result == false or not result and err then
+      fail(tostring((ok and err) or result or "could not start download"))
+    end
+  end
+
+  function M.onDownload(event, file, err)
+    if M.annwnDownload(event, file, err) then return end
+    if event == "sysDownloadError" then file, err = err, file end
+    local R = M.updateDownload
+    if not R or not R.fail or file ~= R.path then
+      -- A response from a timed-out fallback can arrive during a later update.
+      if type(file) == "string" and file:sub(1, #updateDownloadPrefix) == updateDownloadPrefix
+          and file:sub(#updateDownloadPrefix + 1):match("^%d+_%d+%.part%.mudlet$") then os.remove(file) end
+      return
+    end
+    if event == "sysDownloadError" then return R.fail(tostring(err or "download failed")) end
+    if R.key ~= "refs" then
+      local path = R.path:sub(1, -8)
+      local unpacked, err = M.apiUnpack(R.path, path)
+      if not unpacked then return R.fail(err or "GitHub's API didn't send the file") end
+      os.remove(R.path)
+      R.path = path
+    end
+    updateDownloadDone(R)
+  end
+
+  return function(key)
+    M.updateDownloadId = (M.updateDownloadId or 0) + 1
+    local R = { key = key, path = updateDownloadPrefix .. os.time() .. "_" .. M.updateDownloadId .. ".part" }
+    M.updateDownload = R
+    if type(spawn) ~= "function" then return updateWithMudlet(R, "process launching unavailable") end
+    local executable = package.config:sub(1, 1) == "\\" and "curl.exe" or "curl"
+    local url = key == "refs" and M.apiUrl() or M.rawUrl(updateFiles[key])
+    local status, curlError
+    local ok, process = pcall(spawn, function(line)
+      local code = line:match("^oven_http=(%d%d%d)%s*$")
+      if code then status = tonumber(code)
+      elseif line:match("%S") then curlError = trim(line) end
+    end, executable, "-q", "--fail", "--silent", "--show-error", "--location",
+      "--proto", "=https", "--proto-redir", "=https", "--max-time", "12", "--output", R.path,
+      "--write-out", "oven_http=%{http_code}\\n", url)
+    if not ok or not process then return updateWithMudlet(R, executable .. " could not start") end
+
+    local polls = 0
+    local function wait()
+      if M.updateDownload ~= R then return end
+      if process.isRunning() then
+        polls = polls + 1
+        if polls >= 75 then return updateWithMudlet(R, "process timed out") end
+        R.timer = tempTimer(0.2, wait)
+      elseif status and status >= 200 and status < 300 and not curlError and io.exists(R.path) then
+        updateDownloadDone(R)
+      else
+        updateWithMudlet(R, curlError or (status and status ~= 0 and ("HTTP " .. status)) or "no response")
+      end
+    end
+    R.timer = tempTimer(0.2, wait)
+  end
+end)()
 
 local function newer(a, b)  -- is version a newer than b?
   local function parts(v) local t = {} for n in tostring(v):gmatch("%d+") do t[#t + 1] = tonumber(n) end return t end
@@ -25249,7 +25303,8 @@ function M.notify(msg, secs)
   if state then M.updState = { state = state, ver = ver } end
   if M.cfg.bar and M.bar and M.bar.rawEcho then
     pcall(M.drawBar)
-  elseif long then
+  end
+  if long and (state == "err" or not (M.cfg.bar and M.bar and M.bar.rawEcho)) then
     M.log("<oven_dim>[sbo] " .. long .. "<reset>")
   end
 end
@@ -25263,10 +25318,6 @@ function M.barClick(ev)
   local tagW = (ulen(" [v" .. M.version .. " ✓]") + 2 + (M.helpFetch and 2 or 0)) * cw + 6
   local w = M.bar:get_width()
   if ev.x < w - tagW then return end
-  local st = (M.updState or {}).state
-  M.updateStale()
-  st = (M.updState or {}).state
-  if (st == "check" or st == "down" or M.updating) and M.pending then return say("already checking for an update…") end
   M.update()
 end
 
@@ -25453,36 +25504,22 @@ function M.update(arg)
     return M.installFrom(arg)
   end
   if M.REPO:find("@@", 1, true) then return say("no GitHub repository configured in this build") end
-  M.pending = (arg == "force") and "force" or "update"
-  M.pendingAt = os.time()
-  M.notify("checking for updates…")
-  M.fetchVersion()
-end
-
--- a check whose download never answered (no done, no error) is given up after 90 seconds
--- Twice in a row: Mudlet's downloads are stuck (seen after days of uptime, while GitHub answers at once) -
--- the bar keeps ✗ instead of ⟳ and says once what helps
-function M.updateStale()
-  if M.pending and M.pendingAt and os.time() - M.pendingAt > 90 then
-    M.pending = nil
-    M.updStalls = (M.updStalls or 0) + 1
-    M.updState = { state = "err" }
-    pcall(M.drawBar)
-    if M.updStalls >= 2 and not M.updStallSaid then
-      M.updStallSaid = true
-      M.notify("updates aren't arriving: Mudlet's downloads stop part way (" .. M.updStalls .. " checks in a row) - restarting Mudlet usually fixes it")
-    end
-    return true
+  if M.updating then return end
+  local mode = arg == "force" and "force" or "update"
+  if M.pending then
+    if mode == "force" or M.pending == "check" then M.pending = mode end
+    return
   end
+  M.pending = mode
+  M.notify("checking for updates…")
+  M.updateGet("refs")
 end
 
 function M.checkForUpdate()
-  M.updateStale()
-  if M.REPO:find("@@", 1, true) or not M.cfg.updateCheck or M.pending then return end
-  M.pendingAt = os.time()
+  if M.REPO:find("@@", 1, true) or not M.cfg.updateCheck or M.pending or M.updating then return end
   M.pending = M.cfg.autoUpdate and "auto" or "check"
-  if M.cfg.bar and (M.updStalls or 0) < 2 then M.updState = { state = "check" }; pcall(M.drawBar) end
-  M.fetchVersion()
+  M.notify("checking for updates…")
+  M.updateGet("refs")
 end
 
 -- with automatic updates on, look for a new version every couple of minutes
@@ -25493,53 +25530,36 @@ function M.startUpdatePoll()
   end
 end
 
-function M.onDownload(event, file, err)
-  if M.annwnDownload(event, file, err) then return end
-  -- Mudlet's sysDownloadError gives (error, file); sysDownloadDone gives (file)
-  local function ours(f) for k, v in pairs(M.dl) do if v == f then return k end end end
-  if event == "sysDownloadError" and not ours(file) then file, err = err, file end
-  local which = ours(file)
-  if not which then return end
+function M.updateFileReady(key, file)
   local mode = M.pending
-  if not mode then return end  -- nothing of ours in flight
-  local key = which:gsub("Api$", "")
-  local viaApi = key ~= which
-  -- a late answer for a step already done (the raw file arriving after the API's did): nothing to do
-  if key ~= "api" and M.updWant and key ~= M.updWant then return end
-  if key ~= "api" and not viaApi and M.updApiTried == key then
-    if event == "sysDownloadError" then return end   -- the API is on it
-    M.updApiTried = nil                             -- the raw file got there first after all
-  end
-  if key ~= "api" and event == "sysDownloadError" and not viaApi and M.updSha then
-    return M.updGet(key, true)   -- refused: the same file from the API
-  end
-  if viaApi and event ~= "sysDownloadError" then
-    -- the file is inside the API's answer
-    if not M.apiUnpack(M.dl[which], M.dl[key]) then event = "sysDownloadError"; err = "GitHub's API didn't send the file"
-    else M.updApi = true end
-  end
-  if key == "version" or key == "pkg" then file = M.dl[key] end
-  if file == M.dl.api then
-    -- latest commit id; on any problem fall back to the branch address
-    if event ~= "sysDownloadError" then
-      local f = io.open(file, "rb"); local body = f and f:read("*a") or ""; if f then f:close() end
-      -- pkt-line: "<4 hex length><40 hex sha> refs/heads/main"
-      local hex = body:match("(%x+) refs/heads/" .. M.BRANCH .. "%f[%z%s]") or body:match("(%x+) refs/heads/" .. M.BRANCH .. "$")
-      M.updSha = (hex and #hex >= 40) and hex:sub(-40) or nil
-    end
-    M.updGet("version", M.updApi)
-    return
-  end
-  if event == "sysDownloadError" then
+  if key == "pkg" then
     M.pending = nil
-    if mode ~= "check" and mode ~= "auto" then M.notify("update download failed: " .. tostring(err or file))
-    else M.updState = { state = "err" }; pcall(M.drawBar) end
-    return
+    local pkg = getMudletHomeDir() .. "/oven_latest.mpackage"
+    os.remove(pkg)
+    local moved, err = os.rename(file, pkg)
+    if moved then return M.installFrom(pkg) end
+    os.remove(file)
+    return M.notify("update failed: " .. tostring(err))
   end
-  if key == "version" then
-    local f = io.open(file); local latest = f and trim(f:read("*a") or ""); if f then f:close() end
-    if not latest or latest == "" then M.pending = nil; return end
-    M.updStalls, M.updStallSaid = 0, nil   -- downloads arrive again
+  local f = io.open(file, "rb")
+  local body = f and f:read("*a") or ""
+  if f then f:close() end
+  os.remove(file)
+  if key == "refs" then
+    -- pkt-line: "<4 hex length><40 hex sha> refs/heads/main"
+    local hex = body:match("(%x+) refs/heads/" .. M.BRANCH .. "%f[%z%s]") or body:match("(%x+) refs/heads/" .. M.BRANCH .. "$")
+    if hex and #hex >= 40 then
+      M.updSha = hex:sub(-40)
+      return M.updateGet("version")
+    end
+    M.pending = nil
+    return M.notify("update failed: GitHub's response did not contain the " .. M.BRANCH .. " branch")
+  elseif key == "version" then
+    local latest = trim(body)
+    if not latest:match("^%d+%.%d+%.%d+$") then
+      M.pending = nil
+      return M.notify("update failed: GitHub returned an invalid version")
+    end
     if mode == "check" then
       M.pending = nil
       if not newer(latest, M.version) then M.updState = { state = "ok" }; pcall(M.drawBar) end
@@ -25552,14 +25572,11 @@ function M.onDownload(event, file, err)
       M.updState = { state = "ok" }; pcall(M.drawBar)
     elseif newer(latest, M.version) or mode == "force" then
       M.notify(mode == "auto" and ("new version v" .. latest .. " - updating automatically…") or ("downloading v" .. latest .. "…"))
-      M.updGet("pkg", M.updApi)
+      M.updateGet("pkg")
     else
       M.pending = nil
       M.notify("you already have the latest version (v" .. M.version .. ")")
     end
-  elseif key == "pkg" then
-    M.pending = nil
-    M.installFrom(file)
   end
 end
 

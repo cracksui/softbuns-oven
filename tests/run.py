@@ -1235,78 +1235,88 @@ def quest_steps_are_links():
 
 
 @test
-def update_check_never_sticks():
+def update_uses_curl_with_mudlet_fallback():
+    import base64, json
     o = Oven()
-    o.lua("""sbo.REPO = 'x/y'; sbo.cfg.updateCheck = true; DL = {}; downloadFile = function(f, u) DL[#DL+1] = f end
-      sbo.checkForUpdate()""")
-    assert o.ev("sbo.pending"), "checking"
-    # Mudlet's error: (event, message, file) - the check ends, it doesn't hang
-    o.lua("sbo.onDownload('sysDownloadError', 'Host not found', DL[#DL])")
-    eq(o.ev("DL[#DL]"), o.ev("sbo.dl.version"), "the commit lookup failed: on to the version file")
-    o.lua("sbo.onDownload('sysDownloadError', 'Host not found', DL[#DL])")
-    eq(o.ev("sbo.pending"), None, "that failing too ends the check")
-    # no answer at all: given up after 90 s, and the next check goes ahead
-    o.lua("sbo.checkForUpdate(); sbo.pendingAt = os.time() - 120; DL = {}; sbo.checkForUpdate()")
-    assert o.ev("#DL") > 0, "a fresh check started"
-    # stalled twice in a row: ✗ stays on the bar (not ⟳), and Oven says once what helps
-    o.lua("sbo.cfg.bar = true; NOTES = {}; sbo.notify = function(m) NOTES[#NOTES+1] = m end; sbo.updStalls = 0")
-    o.lua("sbo.pendingAt = os.time() - 120; sbo.checkForUpdate()")
-    eq(o.ev("sbo.updState.state"), "check", "one stall: checking again")
-    o.lua("sbo.pendingAt = os.time() - 120; sbo.checkForUpdate()")
-    eq(o.ev("sbo.updState.state"), "err", "two: the bar shows ✗")
-    assert any("restarting Mudlet" in m for m in o.ev("NOTES").values()), list(o.ev("NOTES").values())
-    o.lua("sbo.pendingAt = os.time() - 120; sbo.checkForUpdate()")
-    eq(len([m for m in o.ev("NOTES").values() if "restarting" in m]), 1, "said once")
-    # a version file arrives: back to normal
-    o.lua("local f = io.open(sbo.dl.version, 'w'); f:write(sbo.version); f:close(); sbo.onDownload('sysDownloadDone', sbo.dl.version)")
-    eq(o.ev("sbo.updStalls"), 0, "downloads work again")
+    sha = "a" * 40
+    pkg = bytes(range(256)) * 50
+    o.lua(r"""
+      sbo.cfg.bar, sbo.cfg.updateCheck = true, true
+      sbo.bar = {rawEcho = function() end}
+      sbo.drawBar = function() end
+      DL, CURL, NOTES = {}, {}, {}
+      downloadFile = function(path, url) DL[#DL+1] = {path, url} end
+      sbo.log = function(message) NOTES[#NOTES+1] = message end
+      sbo.installFrom = function(path) INSTALLED = path end
+      spawn = function(read, exe, ...)
+        local args = {...}
+        local call = {read = read, exe = exe, url = args[#args], running = true}
+        for i, arg in ipairs(args) do if arg == "--output" then call.path = args[i+1] end end
+        CURL[#CURL+1] = call
+        return {isRunning = function() return call.running end}
+      end
+      function reply(status, err)
+        local call = CURL[#CURL]
+        if err then call.read(err .. "\n") end
+        call.read("oven_http=" .. status .. "\r\n")
+        call.running = false
+        local timer = sbo.updateDownload.timer
+        local callback = timers[timer][2]
+        timers[timer] = nil
+        callback()
+      end
+      package.config = "\\" .. package.config:sub(2)
+      sbo.checkForUpdate()
+      sbo.update()
+    """)
+    assert o.ev("#CURL") == 1 and o.ev("#DL") == 0
+    assert o.ev("CURL[1].exe") == "curl.exe" and o.ev("sbo.pending") == "update"
+    open(o.ev("CURL[1].path"), "w").write(f"0040{'b' * 40} refs/heads/main-old\n003d{sha} refs/heads/main\n0000")
+    o.lua('reply("200")')
+    assert o.ev("CURL[2].url").endswith(f"/{sha}/VERSION")
+    open(o.ev("CURL[2].path"), "w").write("99.0.0\n")
+    o.lua('reply("200")')
+    assert o.ev("CURL[3].url").endswith(f"/{sha}/Oven.mpackage")
+
+    # A 200 with a partial file is still a failed curl transfer.
+    open(o.ev("CURL[3].path"), "wb").write(pkg[:20])
+    o.lua('reply("200", "curl: (18) partial transfer")')
+    assert o.ev("DL[1][2]").endswith(f"/contents/Oven.mpackage?ref={sha}")
+    assert not os.path.exists(o.ev("CURL[3].path")) and not o.ev("INSTALLED")
+    with open(o.ev("DL[1][1]"), "w") as f:
+        json.dump({"content": base64.b64encode(pkg).decode(), "encoding": "base64"}, f)
+    o.lua('sbo.onDownload("sysDownloadDone", DL[1][1])')
+    assert not o.ev("sbo.pending")
+    assert open(o.ev("INSTALLED"), "rb").read() == pkg
+    assert o.ev("#DL") == 1 and not os.path.exists(o.ev("DL[1][1]"))
 
 
 @test
-def update_falls_back_to_api():
-    # GitHub's raw host never answers: after a short wait the same file of the same commit comes from GitHub's
-    # API (JSON, the file in base64), and the rest of the session goes there first
-    import base64, json
+def update_reports_both_errors_and_ignores_late_downloads():
     o = Oven()
-    home = o.L.globals().OVEN_TEST_HOME
-    pkg = open(os.path.join(ROOT, "Oven.mpackage"), "rb").read() if os.path.exists(os.path.join(ROOT, "Oven.mpackage")) else bytes(range(256)) * 50
-    def api_json(data):
-        b = base64.b64encode(data).decode()
-        return json.dumps({"name": "x", "content": "\n".join(b[k:k + 60] for k in range(0, len(b), 60)) + "\n", "encoding": "base64"})
-    open(os.path.join(home, "v.json"), "w").write(api_json(b"99.0.0\n"))
-    open(os.path.join(home, "p.json"), "w").write(api_json(pkg))
-    o.lua("""sbo.REPO = 'x/y'; sbo.cfg.updateCheck = true; sbo.cfg.autoUpdate = true
-      DL = {}; downloadFile = function(f, u) DL[#DL+1] = { f, u } end
-      INSTALLED = nil; sbo.installFrom = function(p) INSTALLED = p end
-      local function cp(a, b) local f = io.open(OVEN_TEST_HOME .. "/" .. a, "rb"); local d = f:read("*a"); f:close()
-        local g = io.open(b, "wb"); g:write(d); g:close() end
-      CP = cp
-      sbo.checkForUpdate()""")
-    sha = "a" * 40
-    o.lua("local f = io.open(sbo.dl.api, 'w'); f:write('003d%s refs/heads/main\\n'); f:close(); sbo.onDownload('sysDownloadDone', sbo.dl.api)" % sha)
-    eq(o.ev("DL[#DL][2]"), "https://raw.githubusercontent.com/x/y/%s/VERSION" % sha, "raw file first")
-    o.L.execute("runTimers()")
-    eq(o.ev("DL[#DL][2]"), "https://api.github.com/repos/x/y/contents/VERSION?ref=%s" % sha, "no answer: the API")
-    o.lua("CP('v.json', sbo.dl.versionApi); sbo.onDownload('sysDownloadDone', sbo.dl.versionApi)")
-    eq(o.ev("DL[#DL][2]"), "https://api.github.com/repos/x/y/contents/Oven.mpackage?ref=%s" % sha, "the package from the API too")
-    o.lua("sbo.onDownload('sysDownloadDone', sbo.dl.version)")   # the raw file's late answer: ignored
-    eq(o.ev("#DL"), 4, "nothing more fetched")
-    o.lua("CP('p.json', sbo.dl.pkgApi); sbo.onDownload('sysDownloadDone', sbo.dl.pkgApi)")
-    eq(o.ev("INSTALLED"), o.ev("sbo.dl.pkg"), "installed")
-    eq(open(o.ev("sbo.dl.pkg"), "rb").read() == pkg, True, "the package byte for byte")
-    # refused outright: the API at once
-    o.lua("sbo.updApi = nil; DL = {}; sbo.checkForUpdate()")
-    o.lua("local f = io.open(sbo.dl.api, 'w'); f:write('003d%s refs/heads/main\\n'); f:close(); sbo.onDownload('sysDownloadDone', sbo.dl.api)" % sha)
-    o.lua("sbo.onDownload('sysDownloadError', 'timeout', sbo.dl.version)")
-    eq(o.ev("DL[#DL][2]"), "https://api.github.com/repos/x/y/contents/VERSION?ref=%s" % sha, "an error: the API")
-    # the API saying no (rate limit): the check ends, nothing installed
-    o.lua("local f = io.open(sbo.dl.versionApi, 'w'); f:write('{\"message\":\"API rate limit exceeded\"}'); f:close(); INSTALLED = nil; sbo.onDownload('sysDownloadDone', sbo.dl.versionApi)")
-    eq(o.ev("sbo.pending"), None, "ended")
-    eq(o.ev("INSTALLED"), None, "nothing installed")
-    for n in (0, 1, 2, 3, 4, 5, 255, 256, 257):
-        data = bytes((k * 7) % 256 for k in range(n))
-        o.L.globals().ENC = base64.b64encode(data).decode()
-        eq(o.ev("(sbo.b64decode(ENC):gsub('.', function(c) return string.format('%02x', c:byte()) end))"), data.hex(), "base64 of %d bytes" % n)
+    o.lua("""
+      sbo.cfg.bar = true
+      sbo.bar = {rawEcho = function() end}
+      sbo.drawBar = function() end
+      NOTES, DL = {}, {}
+      sbo.log = function(message) NOTES[#NOTES+1] = message end
+      downloadFile = function(path) DL[#DL+1] = path end
+      spawn = function() error("missing curl") end
+      sbo.update()
+      runTimers()
+    """)
+    assert not o.ev("sbo.pending")
+    assert "curl: curl could not start" in o.ev("NOTES[#NOTES]")
+    assert "Mudlet: download timed out" in o.ev("NOTES[#NOTES]")
+    o.lua("sbo.update()")
+    assert o.ev("#DL") == 2 and o.ev("DL[1] ~= DL[2]")
+    open(o.ev("DL[1]"), "w").write(f"003d{'a' * 40} refs/heads/main\n")
+    o.lua('sbo.onDownload("sysDownloadDone", DL[1])')
+    assert o.ev("sbo.pending") and not os.path.exists(o.ev("DL[1]"))
+    o.lua('sbo.onDownload("sysDownloadError", "Host not found", DL[2])')
+    assert not o.ev("sbo.pending")
+    assert "curl: curl could not start" in o.ev("NOTES[#NOTES]")
+    assert "Mudlet: Host not found" in o.ev("NOTES[#NOTES]")
 
 
 @test
@@ -7257,19 +7267,6 @@ def combat_bar():
     eq(o.ev("sbo.cbar.shown"), False, "gone once the fights are over")
     o.lua('sbo.command("combat bar off"); ROUND("a rat", 90, 1)')
     eq(o.ev("sbo.cbar.shown"), False, "sbo combat bar off")
-
-
-@test
-def update_follows_main():
-    o = Oven()
-    a, b = "a" * 40, "b" * 40
-    def tip(body):
-        open(o.ev("sbo.dl.api"), "w").write(body)
-        o.lua('URLS = {}; downloadFile = function(p, u) URLS[#URLS + 1] = u end; sbo.pending = "check"; sbo.onDownload("sysDownloadDone", sbo.dl.api)')
-        return o.ev("sbo.updSha"), o.ev("URLS[1]")
-    sha, url = tip(f"0040{b} refs/heads/main-old\n003f{a} refs/heads/main\n0000")
-    eq(sha, a, "latest commit on main")
-    assert url.endswith(f"/{a}/VERSION"), url
 
 
 @test
