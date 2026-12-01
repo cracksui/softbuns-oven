@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.134"
+M.version = "1.99.135"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -15339,9 +15339,11 @@ end
 function M.onRoom()
   local id = M.mapRoomId()
   if not id then return end
+  local previous = M.mapRoom
   M.mapRoom = id
   pcall(M.worldOnRoom)
-  if roomExists(id) then M.centerOn(id) end
+  if previous ~= id then M.mapSearchFocus = nil end
+  if roomExists(id) and not (M.mapSearchFocus and roomExists(M.mapSearchFocus)) then M.centerOn(id) end
   pcall(M.drawMapHeader)
   -- walking: arrived where the next step should take us?
   local w = M.walk
@@ -15644,13 +15646,14 @@ local mapButtonStyle = [[
 
 -- bump when the panel's contents change, so a panel built by an older version (in the same
 -- Mudlet session) is rebuilt after an update instead of keeping its old layout
-local MAP_PANEL_LAYOUT = 8
+local MAP_PANEL_LAYOUT = 9
 
 function M.createMapPanel()
   if M.mapPanel and M.mapPanelLayout == MAP_PANEL_LAYOUT then return end
   if M.mapPanel then
     pcall(function() M.mapPanel:hide() end)
     M.mapPanel, M.mapRoomLabel, M.mapSearchBox, M.mapWidget, M.mapSearchStatus = nil, nil, nil, nil, nil
+    M.mapFloorLabel = nil
   end
   M.mapPanelLayout = MAP_PANEL_LAYOUT
   M.mapPanel = Adjustable.Container:new({
@@ -15709,6 +15712,8 @@ function M.createMapPanel()
     if M.mapMode ~= "world" then M.mapSetMode("world") end
     M.worldLayer()
   end)
+  M.mapFloorLabel = Geyser.Label:new({ name = "ovenMapFloor", height = 18, v_policy = Geyser.Fixed }, box)
+  M.mapFloorLabel:setStyleSheet(mapHeaderStyle .. " color: " .. M.hex("text") .. ";")
   -- the room map and the world map share one place; one is shown
   local stack = Geyser.Container:new({ name = "ovenMapStack", v_policy = Geyser.Dynamic }, box)
   M.mapWidget = Geyser.Mapper:new({ name = "ovenMapper", x = 0, y = 0, width = "100%", height = "100%" }, stack)
@@ -17355,7 +17360,8 @@ function M.mapSetMode(mode, auto)
     else M.worldLabel:hide(); if M.mapWidget then M.mapWidget:show() end end
   end
   if M.mapModeButton then M.mapModeButton:echo(mode == "world" and "local" or "world") end
-  if mode == "world" then M.worldDraw() else pcall(M.mapSearchDraw) end
+  if mode == "world" then M.worldDraw() else pcall(M.mapSearchLight) end
+  pcall(M.drawMapHeader)
 end
 
 -- a room change: the world map follows; into the wilds it switches to World, back in a town to Local
@@ -17445,6 +17451,32 @@ end
 -- light up again as you go into another area (or the map is moved to one)
 ---------------------------------------------------------------------------
 local SEARCH_RGB = { 120, 200, 255 }
+function M.mapFloor(id)
+  if not id or not roomExists(id) then return nil end
+  local ok, _, _, z = pcall(getRoomCoordinates, id)
+  if ok then return tonumber(z) end
+end
+
+function M.mapFloorLabelText(id, viewing)
+  local z, you = M.mapFloor(id), M.mapFloor(M.mapRoom)
+  if not z then return viewing and you and ("You " .. (you == 0 and "0" or ("%+d"):format(you))) or "" end
+  local text = (viewing and "Viewing " or "Floor ") .. (z == 0 and "0" or ("%+d"):format(z))
+  if viewing and you then text = text .. " · You " .. (you == 0 and "0" or ("%+d"):format(you)) end
+  local area = you and z ~= you and getRoomArea(id)
+  if area and area > 0 and area == getRoomArea(M.mapRoom) then
+    local n = math.abs(z - you)
+    text = text .. (" · %d floor%s %s you"):format(n, n == 1 and "" or "s", z > you and "above" or "below")
+  end
+  return text
+end
+
+function M.mapSearchShow(id)
+  if not roomExists(id) then return end
+  if M.mapPanel and M.mapPanel.hidden then M.showMapPanel(true) end
+  if M.mapMode == "world" then M.mapSetMode("local", true) end
+  M.centerOn(id, true)
+end
+
 -- the area the map panel is showing
 function M.mapShownArea()
   local id = M.mapCenter or M.mapRoom
@@ -17454,6 +17486,7 @@ end
 function M.mapSearchRooms(q)
   local ids, seen = {}, {}
   local function add(id) id = tonumber(id); if id and not seen[id] and roomExists(id) then seen[id] = true; ids[#ids + 1] = id end end
+  if tonumber(q) then add(q); return ids end
   local okT, targets = pcall(M.runTargets, q)
   if okT and type(targets) == "table" then for _, t in ipairs(targets) do add(t.id) end end
   local ok, rooms = pcall(searchRoom, q)
@@ -17469,16 +17502,17 @@ function M.mapSearchUnlight()
   pcall(M.targetLightSoon)
 end
 -- light the matches in the area on show
-function M.mapSearchLight()
+function M.mapSearchLight(all)
   M.mapSearchUnlight()
   local q = M.mapSearchQuery
-  if not q then M.mapSearchArea = nil; return M.mapSearchDraw() end
+  if not q then M.mapSearchArea, M.mapSearchFloor = nil, nil; return M.mapSearchDraw() end
   local area = M.mapShownArea()
-  M.mapSearchArea = area
-  local all = M.mapSearchRooms(q)
+  local floor = M.mapFloor(M.mapCenter or M.mapRoom)
+  M.mapSearchArea, M.mapSearchFloor = area, floor
+  all = all or M.mapSearchRooms(q)
   local here = 0
   for _, id in ipairs(all) do
-    if area and getRoomArea(id) == area then
+    if area and getRoomArea(id) == area and (floor == nil or M.mapFloor(id) == floor) then
       local r, g, b = SEARCH_RGB[1], SEARCH_RGB[2], SEARCH_RGB[3]
       pcall(highlightRoom, id, r, g, b, r, g, b, 1.3, 230, 90)
       M.mapSearchLit[#M.mapSearchLit + 1] = id
@@ -17496,8 +17530,9 @@ function M.mapSearchDraw()
   local text = ""
   if q and n then
     local col = n.here > 0 and M.hex("slot") or M.hex("dim")
-    text = string.format("<span style=\"font-family:'%s'; color:%s;\">'%s': %d here</span>"
-      .. "<span style=\"font-family:'%s'; color:" .. M.hex("dim") .. ";\"> · %d in all</span>", font, col, esc(q), n.here, font, n.all)
+    local scope = M.mapMode ~= "world" and M.mapSearchFloor ~= nil and "on floor" or "here"
+    text = string.format("<span style=\"font-family:'%s'; color:%s;\">'%s': %d %s</span>"
+      .. "<span style=\"font-family:'%s'; color:" .. M.hex("dim") .. ";\"> · %d total</span>", font, col, esc(q), n.here, scope, font, n.all)
   end
   M.mapSearchStatus:echo(text)
 end
@@ -17510,18 +17545,41 @@ function M.mapSearch(q)
     return M.mapSearchLight()
   end
   M.mapSearchQuery = q
-  M.mapSearchLight()
-  local okW, n = pcall(M.worldSearch, q)
-  if okW and M.mapMode == "world" and M.mapSearchStatus and M.mapSearchCount then
-    M.mapSearchCount.here = n or 0
-    pcall(M.mapSearchDraw)
+  if tonumber(q) then
+    local id = tonumber(q)
+    if not roomExists(id) then M.mapSearchLight({}); return M.say("room #" .. id .. " isn't on the map") end
+    M.mapSearchShow(id)
+    return M.mapSearchLight({id})
   end
-  if tonumber(q) then return M.mapShow(tonumber(q)) end
-  M.placesFind(q)
+  local all = M.mapSearchRooms(q)
+  M.mapSearchLight(all)
+  if M.mapMode == "world" then
+    local okW, n = pcall(M.worldSearch, q)
+    if okW and M.mapSearchCount then M.mapSearchCount.here = n or 0; pcall(M.mapSearchDraw) end
+    return M.placesFind(q)
+  end
+  if #all == 1 then M.mapSearchShow(all[1]) end
+  local width = M.cfg.window and M.viewCols() or columns("main")
+  local out = { header("map", "", width, ("Find %s (%d)"):format(q, #all)) }
+  if #all == 0 then out[#out + 1] = { { C.dim, "No matching rooms." } } end
+  for _, id in ipairs(all) do
+    local name = getRoomName(id) or ("#" .. id)
+    local area = M.areaNameOf(getRoomArea(id))
+    local floor = M.mapFloorLabelText(id)
+    out[#out + 1] = {
+      { C.slot, name, action = function() M.mapSearchShow(id) end, hint = "Show " .. name .. " on its floor" },
+      { C.dim, " · #" .. id .. (area and (" · " .. area) or "") },
+      { C.slot, "  go ▸", action = function() M.mapWalkTo(id) end, hint = "Go to " .. name },
+    }
+    if floor ~= "" then out[#out + 1] = { { C.dim, "  " .. floor } } end
+  end
+  M.viewOut(out)
 end
--- the map moved to another area (you walked, or it was centred somewhere): light that area's matches
+
+-- A floor change within one area changes which highlighted rooms are visible.
 function M.mapSearchFollow()
-  if M.mapSearchQuery and M.mapShownArea() ~= M.mapSearchArea then pcall(M.mapSearchLight) end
+  if M.mapSearchQuery and (M.mapShownArea() ~= M.mapSearchArea
+      or M.mapFloor(M.mapCenter or M.mapRoom) ~= M.mapSearchFloor) then pcall(M.mapSearchLight) end
 end
 
 function M.mapZoom(factor)
@@ -17552,6 +17610,14 @@ function M.mapShownOther()
   if id and id ~= M.mapRoom and roomExists(id) then return id end
 end
 function M.drawMapHeader()
+  if M.mapFloorLabel then
+    if M.mapMode == "world" then M.mapFloorLabel:hide()
+    else
+      local text = M.mapFloorLabelText(M.mapCenter or M.mapRoom, true)
+      M.mapFloorLabel:echo(text)
+      if text == "" then M.mapFloorLabel:hide() else M.mapFloorLabel:show() end
+    end
+  end
   if not M.mapRoomLabel then return end
   local info = type(gmcp) == "table" and gmcp.room and gmcp.room.info or {}
   local id = tonumber(info.num) or M.mapRoom
@@ -17578,10 +17644,10 @@ end
 -- kills, loot picked up, your deaths (and your level then). Mudlet itself decides which
 -- room was clicked (its map selection), so it's always the right one.
 ---------------------------------------------------------------------------
-function M.centerOn(id)
+function M.centerOn(id, search)
   if not id or not roomExists(id) then return end
-  M.mapCenter = id
-  centerview(id)
+  M.mapCenter, M.mapSearchFocus = id, search and id or nil
+  if search then centerview(id, false) else centerview(id) end
   if M.mapSearchFollow then M.mapSearchFollow() end
   pcall(M.drawMapHeader)
 end

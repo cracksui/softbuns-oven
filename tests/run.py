@@ -1735,6 +1735,62 @@ def world_map():
     eq(o.ev("sbo.worldV.follow"), False, "and stops following (◎ to follow again)")
 
 @test
+def map_search_switches_floors_and_keeps_character_floor_separate():
+    o = Oven()
+    o.lua("""
+      local levels = {[101] = 0, [102] = 2, [103] = -1, [104] = 3, [105] = 1}
+      local names = {[101] = "Lobby", [102] = "Upper Study", [103] = "Lower Study",
+        [104] = "Distant Study", [105] = "Landing"}
+      roomExists = function(id) return levels[id] ~= nil end
+      getRoomCoordinates = function(id) return 0, 0, levels[id] end
+      getRoomArea = function(id) return id == 104 and 2 or 1 end
+      getRoomAreaName = function(id) return id == 1 and "Tower" or "Other Tower" end
+      getRoomName = function(id) return names[id] end
+      sbo.runTargets = function() return {} end
+      searchRoom = function(q)
+        if q == "upper" then return {[102] = names[102]} end
+        if q == "study" then return {[102] = names[102], [103] = names[103], [104] = names[104]} end
+        return {}
+      end
+      sbo.mapRoom, sbo.mapMode = 101, "local"
+      sbo.mapFloorLabel = {echo = function(_, s) FLOORS = s end, hide = function() end, show = function() end}
+      sbo.mapSearchStatus = {echo = function(_, s) SEARCH = s end}
+      sbo.viewOut = function(rows) RESULTS = rows end
+      centerview = function(id, move) SHOWN, MOVE = id, move end
+      local function here(id)
+        gmcp.room = {info = {num = tostring(id), name = names[id], wilds = "false", zone = "Tower"}}
+        sbo.onRoom()
+      end
+      sbo.mapSearch("upper")
+      assert(SHOWN == 102 and MOVE == false and sbo.mapRoom == 101)
+      assert(FLOORS == "Viewing +2 · You 0 · 2 floors above you")
+      assert(SEARCH:find("1 on floor", 1, true))
+      here(101)
+      assert(SHOWN == 102)
+      sbo.mapSearch("study")
+      local actions, labels = {}, {}
+      for _, row in ipairs(RESULTS) do
+        for _, seg in ipairs(row) do
+          if seg.action then actions[seg[2]] = seg.action end
+          labels[seg[2]] = true
+        end
+      end
+      assert(labels["  Floor -1 · 1 floor below you"] and labels["  Floor +3"])
+      actions["Lower Study"]()
+      assert(SHOWN == 103 and FLOORS == "Viewing -1 · You 0 · 1 floor below you")
+      assert(sbo.mapSearchCount.here == 1 and sbo.mapSearchCount.all == 3)
+      sbo.centerOn(sbo.mapRoom)
+      assert(SHOWN == 101 and FLOORS == "Viewing 0 · You 0")
+      actions["Distant Study"]()
+      assert(SHOWN == 104 and FLOORS == "Viewing +3 · You 0")
+      here(105)
+      assert(SHOWN == 105 and FLOORS == "Viewing +1 · You +1")
+      sbo.mapSearch("103")
+      assert(SHOWN == 103 and sbo.mapSearchCount.all == 1)
+    """)
+
+
+@test
 def route_plan_text():
     o = Oven()
     o.lua("""sbo.mapRoom = 1
@@ -3640,7 +3696,7 @@ def map_search_box():
     o.lua('WIDGETS["ovenMapSearch"].action("bakery")')
     eq(sorted(o.ev("LIT").keys()), [5, 6], "the matches in the area on show light up")
     st = o.ev("WIDGETS['ovenMapFindStatus'].text")
-    assert "2 here" in st and "3 in all" in st, st
+    assert "2 here" in st and "3 total" in st, st
     o.lua('sbo.centerOn(400)')
     eq(sorted(o.ev("LIT").keys()), [500], "another area: its matches")
     o.lua("""sbo.dbx("INSERT INTO room_npcs (room, key, text, tags, seen, last) VALUES (450, 'b', 'A baker of bakery goods.', '', 1, 1)")
