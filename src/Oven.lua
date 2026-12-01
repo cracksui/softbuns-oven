@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.145"
+M.version = "1.99.146"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -18564,8 +18564,10 @@ function M.runStopped(atSign)
         "- out of stamina partway through the run")
     end
     if not (atSign and R.started) and here ~= R.target then
-      M.trip = nil
-      return M.notifyWalk("stopped: the run was cut short" .. (here and (" at #" .. here) or "") .. " - sbo go again to go on")
+      local T = M.trip
+      T.used["interrupted run:" .. R.name] = true
+      T.runInterrupted = true
+      return tempTimer(0.5, function() if M.trip == T then M.tripContinue() end end)
     end
     return tempTimer(0.5, function() M.tripContinue() end)
   end
@@ -21092,7 +21094,7 @@ function M.planTripOnce(here, targets, used)
     -- (a run the game wouldn't start from there a moment ago: left out for M.RUN_REFUSED_FOR seconds)
     local refused = e.run and (M.runRefused or {})[e.run .. ":" .. tostring(e.from)]
     if refused and os.time() - refused > M.RUN_REFUSED_FOR then refused = nil end
-    if refused then
+    if refused or (e.run and used["interrupted run:" .. e.run]) then
     elseif e.run and not used["run:" .. e.from .. ":" .. e.run] and not used["run:" .. e.run .. ":" .. e.from] then
       local rooms = M.stRunRooms(e.from, e.to) or 0
       edge(e.from, e.to, rooms * runSt + (M.PLAN_RUN_EXTRA + (e.guess and M.PLAN_RUN_GUESS or 0)) * typical,
@@ -21535,7 +21537,18 @@ function M.tripContinue()
     T.legs = T.legs - 1
     return M.recallRefresh(function() if M.trip == T then M.tripContinue() end end)
   end
-  if not plan or not plan.legs[1] then M.trip = nil; return M.notifyWalk("stopped: no way on from here") end
+  if not plan or not plan.legs[1] then
+    M.trip = nil
+    return M.notifyWalk(T.runInterrupted and "stopped: the run was cut short and there's no alternate route from here - sbo go resume"
+      or "stopped: no way on from here")
+  end
+  if T.runInterrupted then
+    M.trip = nil
+    M.finishRoute("Awaiting confirmation")
+    T.runInterrupted = nil
+    T.legs, T.from[here] = T.legs - 1, T.from[here] - 1
+    return M.askTrip(plan, T.targets, "The run was cut short - the way from here:", T)
+  end
   if T.approval then
     local changed = (plan.gold or 0) > T.approval.gold
     for _, leg in ipairs(plan.legs) do

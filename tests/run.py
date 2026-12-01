@@ -3071,6 +3071,43 @@ def run_stops_at_a_signpost_on_the_way():
 
 
 @test
+def interrupted_run_asks_before_taking_an_alternate_route():
+    o = Oven()
+    o.lua("""sbo.cfg.promptPattern = "<%d+hp"; LOGS = {}
+      sbo.log = function(m) LOGS[#LOGS+1] = m end
+      sbo.recallToAsk = function() return false end
+      sbo.allGates = function() return {} end
+      MAPSTUB({ [3324605] = {}, [44168] = {} })
+      sbo.placeKey = function() return "Alyria" end
+      getRoomName = function(id) return tostring(id) end
+      sbo.mapRoom = 3324605
+      sbo.planTrip = function(here, targets, used)
+        assert(here == 3324605 and targets[1] == 44168)
+        assert(used["interrupted run:newkolvir"])
+        if ALTERNATE then return { legs = {{kind = "walk", from = here, to = 44168, n = 30}}, cost = 30 } end
+      end
+      function STOP_RUN()
+        sbo.lastRoute = { target = 44168, route = {}, done = {} }
+        sbo.trip = { target = 44168, targets = {44168}, used = {}, legs = 0,
+          approval = { gold = 0, legs = {} } }
+        sbo.running = { name = "newkolvir", target = 3881069, started = true, ours = true, trip = sbo.trip }
+      end
+      ALTERNATE = true; STOP_RUN()""")
+    o.feed("A signpost indicating that everything to the east is CPK is here.", "You stop running.",
+           "Your travel abruptly comes to a halt.", "<1722hp 1917sp 1057st>")
+    o.lua("runTimers()")
+    eq(o.ev("sbo.lastRoute.status"), "Awaiting confirmation", "must ask before walking")
+    eq(o.ev("sbo.goAsk.id[1]"), 44168, "kept the destination")
+    eq(o.ev("sbo.runData().ends.newkolvir"), None, "did not learn a false endpoint")
+    o.lua("""sbo.legStart = function(leg) NEXT_LEG = leg end
+      sbo.goAnswer("y"); runTimers()""")
+    eq(o.ev("NEXT_LEG.to"), 44168, "the accepted route continues to the destination")
+    o.lua("ALTERNATE = false; STOP_RUN(); sbo.runStopped(false); runTimers()")
+    eq(o.ev("sbo.lastRoute.status"), "Stopped", "no alternate route")
+    eq(o.ev("sbo.lastRoute.target"), 44168, "still available to resume")
+
+
+@test
 def signpost_learning():
     o = Oven()
     o.lua('sbo.cfg.promptPattern = "<%d+hp"; sbo.cfg.map = true; SAYS = {}; sbo.log = function(m) SAYS[#SAYS+1] = m end')
