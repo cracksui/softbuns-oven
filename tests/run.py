@@ -2476,11 +2476,11 @@ def training_cost_breakdowns():
         return (table.concat(words, " "):gsub("%s+", " "))
       end
       local prof = TEXT({"[ # ] [ Proficiency Name ]", "1 hide  TEC 30% 75%"})
-      assert(prof:find("hide TEC 30% 75% – – ~63", 1, true), prof)
+      assert(prof:find("hide TEC 30% 75% ✓ – ~63", 1, true), prof)
       local raw = {"[ # ] [ Spell Name ]", "1 ward  ABJ 10 20% 70%", "2 long spell name  ABJ 20 50% 98%"}
       local spell = TEXT(raw)
       assert(spell:find("ward ABJ 10 20% 70% ~13 ? ?", 1, true), spell)
-      assert(spell:find("long spell name ABJ 20 50% 98% – – ?", 1, true), spell)
+      assert(spell:find("long spell name ABJ 20 50% 98% ✓ ✓ ?", 1, true), spell)
       local rows = sbo.formatters.skills(raw, 50)
       assert(rows[2][2][2] == "ward" and rows[3][2][2] == "long spell name")
       assert(#rows[4] == 0)
@@ -2494,6 +2494,28 @@ def training_cost_breakdowns():
       assert(train:find("to max ~160 pr", 1, true) and train:find("to max 80 pr", 1, true)
         and train:find("to max ? pr", 1, true), train)
     """)
+
+
+@test
+def skill_lists_continue_through_the_game_pager():
+    for command, heading, first, second in (
+        ("skill prof", "Proficiency", "1 hide  TEC 30% 75%", "2 dodge  COM 35% 95%"),
+        ("skill spell", "Spell", "1 ward  ABJ 10 20% 70%", "2 heal  ABJ 30 25% 100%"),
+    ):
+        o = Oven()
+        o.lua("""SENT = {}; send = function(cmd) SENT[#SENT + 1] = cmd end
+          sbo.cfg.promptPattern = "<%d+hp"; sbo.cfg.maxLines = 3""")
+        o.ev("sbo.onSend")(None, command)
+        o.feed("[ # ] [ " + heading + " Name ]", first,
+               "[C]ontinue [R]edraw [B]ack [E]xit: ")
+        eq(o.ev("SENT[1]"), "c", command)
+        assert o.ev("sbo.cap and sbo.cap.pages") == 2
+        o.feed(second, "You have [100] practice sessions.", "<270hp 550sp 401st>")
+        assert o.ev("sbo.cap") is None
+        o.lua("runTimers()")
+        for row in (first, second):
+            name = row.split()[1]
+            eq(o.ev("sbo.cfg.skills['" + name + "'].lrnd"), int(row.split()[-1][:-1]), name)
 
 
 @test

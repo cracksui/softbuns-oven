@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.149"
+M.version = "1.99.150"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -2468,12 +2468,17 @@ end
 local function skillKey(n) return trim(n):lower() end
 
 -- `skills spells` / `skills prof` table
+function M.skillTableKind(t)
+  if t:match("^%[ # %] %[%s*Spell Name") then return "spells" end
+  if t:match("^%[ # %] %[%s*Proficiency Name") then return "proficiencies" end
+end
+
 function M.parseSkillTable(raw)
   local rows, kind, footer = {}, nil, {}
   for idx, l in ipairs(raw) do
     local t = trim(l)
-    if t:match("^%[ # %] %[%s*Spell Name") then kind = "spells"
-    elseif t:match("^%[ # %] %[%s*Proficiency Name") then kind = "proficiencies"
+    local heading = M.skillTableKind(t)
+    if heading then kind = heading
     else
       local n, name, grp, rest = t:match("^(%d+)%s+(.-)%s%s+(%u%u%u)%s+(.*)$")
       if n then
@@ -2613,14 +2618,19 @@ end
 
 function M.skillTrainingCosts(pct, ability)
   local cap = ability and ability.trainCap or 100
-  if pct >= cap then return "–", "–", "–" end
   local rate = ability and ability.practice
   local function baseCost(target)
     return rate and ("~" .. commaNum(math.ceil((target - pct) * rate - 1e-9))) or "?"
   end
-  if cap <= 75 then return baseCost(cap), "–", "–" end
-  if ability and ability.fullEfficacy then return "–", "–", baseCost(cap) end
-  return pct < 75 and baseCost(75) or "–", pct < math.min(cap, 95) and "?" or "–", cap > 95 and "?" or "–"
+  if cap <= 75 then return pct >= cap and "✓" or baseCost(cap), "–", "–" end
+  local at75 = pct >= 75 and "✓" or "–"
+  local at95 = pct >= 95 and "✓" or "–"
+  if ability and ability.fullEfficacy then
+    return at75, at95, pct >= cap and "✓" or baseCost(cap)
+  end
+  return pct >= 75 and "✓" or baseCost(75),
+    pct >= math.min(cap, 95) and "✓" or "?",
+    cap <= 95 and "–" or (pct >= cap and "✓" or "?")
 end
 
 function M.formatters.skills(raw, width)
@@ -2688,12 +2698,12 @@ function M.formatters.skills(raw, width)
       local ability = abilityCosts[skill] or (M.cfg.abilities or {})[skill]
       local base, mastery, grandmastery = M.skillTrainingCosts(r.lrnd, ability)
       for _, cost in ipairs({ base, mastery, grandmastery }) do
-        row[#row + 1] = { C.dim, string.rep(" ", math.max(1, 7 - ulen(cost))) .. cost }
+        row[#row + 1] = { cost == "✓" and C.plus or C.dim, string.rep(" ", math.max(1, 7 - ulen(cost))) .. cost }
       end
       out[#out + 1] = row
     end
     blank(out)
-    addAll(out, wrapWords("Practices by tier · ~ estimate · ? unknown · – no cost in tier", width, 0, C.dim))
+    addAll(out, wrapWords("Practices by tier · ✓ complete · ~ estimate · ? unknown · – skipped", width, 0, C.dim))
     addAll(out, wrapWords("Mastery extras per point: 85%+ 50k gp · 90%+ velocity · 95%+ Glacius (HELP PRACTICE)", width, 0, C.dim))
     -- the game's own footer lines (colour key etc.), in its colours
     for _, o in ipairs(tbl.footer.other or {}) do
@@ -14749,8 +14759,15 @@ function M.onLineWork()
       tempTimer(0, function() M.finish("pager") end)
       return
     end
-    if cap and ((cap.kind == "help" and (cap.pages or 1) < 30) or (cap.kind == "skills" and cap.quiet and (cap.pages or 1) < 20)) then
-      -- keep reading the help page into the window: answer the pager ourselves
+    local skillList = cap and cap.kind == "skills" and (cap.quiet or (cap.skillTable and not cap.readOnly))
+    if skillList and (cap.pages or 1) >= 20 then
+      if cap.gag then deleteLine() end
+      M.sendOwn("e", false)
+      tempTimer(0, function() if M.cap == cap then M.finish("pager") end end)
+      return
+    end
+    if (cap and cap.kind == "help" and (cap.pages or 1) < 30) or skillList then
+      -- keep the pages together and answer the pager ourselves
       cap.pages = (cap.pages or 1) + 1
       if cap.gag then deleteLine() end
       if cap.maxTimer then killTimer(cap.maxTimer) end
@@ -14821,13 +14838,14 @@ function M.onLineWork()
     if cap.gag then deleteLine() end
     return
   end
+  if cap.kind == "skills" and not cap.skillTable then cap.skillTable = M.skillTableKind(trim(line)) end
   cap.plain[#cap.plain + 1] = line
   cap.decho[#cap.decho + 1] = selectionDecho() or line   -- keeps the game's colours
   if cap.gag then deleteLine() end
   if cap.idleTimer then killTimer(cap.idleTimer) end
   cap.idleTimer = tempTimer(M.cfg.idle, function() M.finish("idle") end)
   -- (help pages and the class analyses Oven reads for itself run long: they get room)
-  local long = cap.kind == "help" or (cap.kind == "skills" and cap.quiet)
+  local long = cap.kind == "help" or (cap.kind == "skills" and (cap.quiet or cap.skillTable))
   if #cap.plain >= (long and 2000 or M.cfg.maxLines) then M.finish("maxlines") end
 end
 
