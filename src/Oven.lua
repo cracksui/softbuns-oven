@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.151"
+M.version = "1.99.152"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -2620,7 +2620,7 @@ function M.skillTrainingCosts(pct, ability)
   local cap = ability and ability.trainCap or 100
   local rate = ability and ability.practice
   local function baseCost(target)
-    return rate and ("~" .. commaNum(math.ceil((target - pct) * rate - 1e-9))) or "?"
+    return rate and math.ceil((target - pct) * rate - 1e-9) or "?"
   end
   if cap <= 75 then return pct >= cap and "✓" or baseCost(cap), "–", "–" end
   local at75 = pct >= 75 and "✓" or "–"
@@ -2673,7 +2673,7 @@ function M.formatters.skills(raw, width)
     local out = {}
     local spells = tbl.kind == "spells"
     local first = spells and "Spell" or "Proficiency"
-    local nameW = ulen(first)
+    local nameW = math.max(7, ulen(first))
     for _, r in ipairs(tbl.rows) do nameW = math.max(nameW, ulen(r.name)) end
     local details = nameW + (spells and 47 or 42) <= width
     local columns = details and (spells and "Sch     SP Cmplx" or "Type  Cmplx") or ""
@@ -2684,6 +2684,7 @@ function M.formatters.skills(raw, width)
     for name, ability in pairs(M.cfg.abilities or {}) do
       abilityCosts[ability.practiceName or name] = ability
     end
+    local totals, unknown = { 0, 0, 0 }, {}
     for _, r in ipairs(tbl.rows) do
       local skill = skillKey(r.name)
       local ability = abilityCosts[skill] or (M.cfg.abilities or {})[skill]
@@ -2701,11 +2702,24 @@ function M.formatters.skills(raw, width)
       end
       row[#row + 1] = { C.num, string.format("%5d%%", r.lrnd) }
       local base, mastery, grandmastery = M.skillTrainingCosts(r.lrnd, ability)
-      for _, cost in ipairs({ base, mastery, grandmastery }) do
+      for i, cost in ipairs({ base, mastery, grandmastery }) do
+        if type(cost) == "number" then
+          totals[i] = totals[i] + cost
+          cost = "~" .. commaNum(cost)
+        elseif cost == "?" then
+          unknown[i] = true
+        end
         row[#row + 1] = { cost == "✓" and C.plus or C.dim, string.rep(" ", math.max(1, 7 - ulen(cost))) .. cost }
       end
       out[#out + 1] = row
     end
+    local total = { { C.key, pad("  Total practices", nameW + 10 + ulen(columns)) } }
+    for i, cost in ipairs(totals) do
+      local label = unknown[i] and "?" or (cost > 0 and ("~" .. commaNum(cost)) or "0")
+      if ulen(label) > 6 and not unknown[i] then label = "~" .. cost end
+      total[#total + 1] = { unknown[i] and C.dim or C.num, string.format("%7s", label) }
+    end
+    out[#out + 1] = total
     blank(out)
     addAll(out, wrapWords("Practices by tier · ✓ complete · ~ estimate · ? unknown · – skipped", width, 0, C.dim))
     addAll(out, wrapWords("Mastery extras per point: 85%+ 50k gp · 90%+ velocity · 95%+ Glacius (HELP PRACTICE)", width, 0, C.dim))
