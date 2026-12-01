@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.131"
+M.version = "1.99.132"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -21165,16 +21165,27 @@ function M.tripContinue()
   if not outside(here) then
     local hk = M.placeKey(here)
     local leaves = false
-    -- (the first room out of this place on the way: another place - nested - or the wilds - straight out)
+    -- Map areas can split a single game zone. Keep following the route across those boundaries.
+    local hereZone
+    local function isOutsidePlace(room)
+      if outside(room) then return true end
+      if M.placeKey(room) == hk then return false end
+      if hereZone == nil then
+        local r = M.dbRow("SELECT zone FROM room_xy WHERE room = %s", here)
+        hereZone = r and r.zone and r.zone ~= "" and r.zone or false
+      end
+      local r = hereZone and M.dbRow("SELECT zone FROM room_xy WHERE room = %s", room)
+      return not r or r.zone ~= hereZone
+    end
     local function firstOut(L)
       if L.kind == "walk" then
         local _, path = M.legPath(L)
         for _, r in ipairs(path or {}) do
           r = tonumber(r)
-          if r and (outside(r) or M.placeKey(r) ~= hk) then return r end
+          if r and isOutsidePlace(r) then return r end
         end
       end
-      if outside(L.to) or M.placeKey(L.to) ~= hk then return L.to end
+      if isOutsidePlace(L.to) then return L.to end
     end
     for _, L in ipairs(plan.legs) do
       if L.kind == "walk" or L.kind == "step" then
@@ -21286,6 +21297,31 @@ function M.legStart(leg, T)
       if M.trip ~= T then return end
       local dirs = M.whereDirs(lines, "exit")
       if not dirs then
+        for _, line in ipairs(lines or {}) do
+          if trim(line) == "It is right in front of you." then
+            local here = M.mapRoom or M.currentRoom()
+            local info = M.gmcpGet("room.info")
+            local exits = type(info) == "table" and tonumber(info.num) == here and info.exits
+            local preferred = leg.fallback and leg.fallback.to or leg.to
+            local step, ambiguous
+            for _, gate in ipairs(M.allGates()) do
+              if gate.room == here then
+                local cmd = gate.out
+                if type(exits) == "table" and next(exits) and M.DIR_OPP[cmd] then
+                  cmd = M.exitTo(exits, gate.wild)
+                end
+                if cmd then
+                  if gate.wild == preferred then return M.walkDirs({ cmd }, cont) end
+                  if step and step ~= cmd then ambiguous = true end
+                  step = cmd
+                end
+              end
+            end
+            if step and not ambiguous then return M.walkDirs({ step }, cont) end
+            M.trip = nil
+            return M.notifyWalk("stopped at the exit: no verified outward step - cross it, then sbo go resume")
+          end
+        end
         -- (no exit the game knows: the walk planned, else stopped)
         if leg.fallback then
           pcall(function()

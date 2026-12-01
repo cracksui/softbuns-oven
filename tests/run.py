@@ -6512,6 +6512,54 @@ def realty_where_is_exit_first():
 
 
 @test
+def new_rigel_exit_keeps_the_route_to_tellerium():
+    o = Oven()
+    o.lua("""
+      MAPSTUB({[62036] = {n = 61834}, [61834] = {s = 62036}, [47000] = {}})
+      getRoomArea = function(id) return ({[62036] = 10, [61834] = 20, [47000] = 30})[id] end
+      getRoomAreaName = function(id) return ({[10] = "New Rigel Town Square", [20] = "New Rigel North Gate",
+        [30] = "Tellerium"})[id] end
+      sbo.dbx([[INSERT INTO room_xy (room, zone) VALUES
+        (62036, 'The Towne of New Rigel'), (61834, 'The Towne of New Rigel')]])
+      sbo.dbx([[INSERT INTO entrances (wild, room, cmd, out) VALUES (2315135, 61834, 's', 'n')]])
+      SENT = {}; sbo.sendOwn = function(command) SENT[#SENT + 1] = command end
+      sbo.quietly = function(cmd, _, fn) QUERY, REPLY = cmd, fn end
+      sbo.recallToAsk = function() return false end
+      sbo.stShort = function() return false end
+      sbo.mapRoom = 62036
+      sbo.planTrip = function()
+        return {cost = 3, gold = 0, legs = {
+          {kind = "walk", from = 62036, to = 61834, n = 1},
+          {kind = "step", from = 61834, to = 2315135, cmd = "n"},
+        }}
+      end
+      sbo.tripStart({47000})
+      assert(not QUERY and SENT[1] == "n")
+      sbo.walk = nil
+      sbo.mapRoom = 61834
+      gmcp.room = {info = {num = "61834", wilds = "false", exits = {n = "2315135", s = "62036"}}}
+      sbo.planTrip = function()
+        return {cost = 3, gold = 0, legs = {{kind = "whereout", from = 61834, to = 2315135}}}
+      end
+      sbo.tripContinue()
+      assert(QUERY == "where is exit")
+      REPLY({"It is right in front of you."})
+      assert(SENT[2] == "n" and sbo.trip.target == 47000)
+      -- A stale entrance that disagrees with the current room exits must leave the trip resumable.
+      gmcp.room.info.exits.n = nil
+      sbo.dirWalk = nil
+      sbo.tripContinue()
+      REPLY({"It is right in front of you."})
+      assert(#SENT == 2 and not sbo.trip)
+      assert(sbo.lastRoute.status == "Stopped" and sbo.lastRoute.target == 47000)
+      sbo.busyWhy = function() end
+      sbo.goTo = function(id) RESUMED = id end
+      sbo.goResume()
+      assert(RESUMED == 47000)
+    """)
+
+
+@test
 def walk_rest_by_terrain():
     # a walk in a place: roads and floors (learned there, or the terrain table's), not the wilds' average - swimming
     # and mountains made that 10.5 a room; a walk through the wilds: the planner's stamina for its path
