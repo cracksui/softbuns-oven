@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.143"
+M.version = "1.99.144"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -21707,7 +21707,9 @@ function M.legStart(leg, T)
             local here = M.mapRoom or M.currentRoom()
             local info = M.gmcpGet("room.info")
             local exits = type(info) == "table" and tonumber(info.num) == here and info.exits
-            local preferred = leg.fallback and leg.fallback.to or leg.to
+            local fallback = leg.fallback
+            local _, path = M.legPath(fallback or leg)
+            local preferred = path and path[1] or (fallback and fallback.to) or leg.to
             local step, ambiguous
             for _, gate in ipairs(M.allGates()) do
               if gate.room == here then
@@ -21719,6 +21721,20 @@ function M.legStart(leg, T)
                   if gate.wild == preferred then return M.walkDirs({ cmd }, cont) end
                   if step and step ~= cmd then ambiguous = true end
                   step = cmd
+                end
+              end
+            end
+            -- A nested area can exit into another mapped area without crossing the wilds.
+            if type(exits) == "table" and info.zone and info.zone ~= "" then
+              for dir, id in pairs(exits) do
+                local to = M.DIR_OPP[dir] and tonumber(id)
+                if to and not M.isWildRoom(to) and roomExists(to) then
+                  local record = M.dbRow("SELECT zone FROM room_xy WHERE room = %s", to)
+                  if record and record.zone and record.zone ~= "" and record.zone ~= info.zone then
+                    if to == preferred then return M.walkDirs({ dir }, cont) end
+                    if step and step ~= dir then ambiguous = true end
+                    step = dir
+                  end
                 end
               end
             end

@@ -6872,6 +6872,42 @@ def sigil_south_gate_exit_reply_reaches_route_handler():
 
 
 @test
+def runic_castle_exit_crosses_into_the_enclosing_town():
+    o = Oven()
+    o.lua("""
+      MAPSTUB({[31134] = {s = 10435, n = 31135}, [10435] = {}, [31135] = {s = 31134}, [47000] = {}})
+      getRoomArea = function(id) return id == 10435 and 1 or 2 end
+      getRoomAreaName = function(id) return id == 1 and "Towne of Rune" or "Runic Castle" end
+      sbo.dbx([[INSERT INTO room_xy (room, zone) VALUES
+        (31134, 'Runic Castle'), (31135, 'Runic Castle'), (10435, 'Towne of Rune')]])
+      SENT = {}
+      send = function(cmd)
+        SENT[#SENT + 1] = cmd
+        sbo.onSend("sysDataSendRequest", cmd)
+      end
+      sbo.cfg.promptPattern = "<%d+hp"
+      sbo.mapRoom = 31134
+      gmcp.room = {info = {num = "31134", zone = "Runic Castle", wilds = "false",
+        exits = {n = "31135", s = "10435", e = "31135", s_realnum = 25300, door = {}}}}
+      sbo.recallToAsk = function() return false end
+      sbo.planTrip = function()
+        return {cost = 3, gold = 0, legs = {{kind = "whereout", from = 31134, to = 47000}}}
+      end
+      sbo.tripStart({47000})
+      assert(SENT[1] == "where is exit" and sbo.cap.kind == "where")
+    """)
+    o.feed("It is right in front of you.", "<1722hp 1917sp 1600st>")
+    # Run the queued capture completion before the movement timeout.
+    o.lua("""
+      for id, timer in pairs(timers) do
+        if timer[1] == 0.3 then timers[id] = nil; timer[2]() end
+      end
+      assert(sbo.trip and sbo.trip.target == 47000)
+    """)
+    assert list(o.ev("SENT").values()) == ["where is exit", "s"]
+
+
+@test
 def walk_rest_by_terrain():
     # a walk in a place: roads and floors (learned there, or the terrain table's), not the wilds' average - swimming
     # and mountains made that 10.5 a room; a walk through the wilds: the planner's stamina for its path
