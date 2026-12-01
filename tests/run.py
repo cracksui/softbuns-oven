@@ -3747,6 +3747,20 @@ def map_search_box():
 
 
 @test
+def travel_ignores_saved_chat_room_transitions():
+    o = Oven()
+    o.lua("""
+      MAPSTUB({[111190] = {["chat enter"] = 26941, ["enter portal"] = 500},
+        [26941] = {["chat exit"] = 111190}, [500] = {}})
+      assert(not sbo.wayCommand("chat enter") and not sbo.wayCommand("chat exit"))
+      local graph = sbo.roomGraph()
+      assert(#graph.fwd[111190] == 1 and graph.fwd[111190][1][2] == "enter portal")
+      assert(#graph.fwd[26941] == 0)
+      assert(not sbo.mapSteps(111190)[26941] and sbo.mapSteps(111190)[500] == 1)
+    """)
+
+
+@test
 def map_exit_manager_adds_and_removes_exact_edges():
     o = Oven()
     o.lua("""

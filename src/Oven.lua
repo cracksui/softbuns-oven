@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.138"
+M.version = "1.99.139"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -19521,7 +19521,7 @@ end
 M.WAY_DIRS = { n = 1, s = 1, e = 1, w = 1, ne = 1, nw = 1, se = 1, sw = 1, u = 1, d = 1, up = 1, down = 1,
   north = 1, south = 1, east = 1, west = 1, northeast = 1, northwest = 1, southeast = 1, southwest = 1 }
 -- commands that move you but aren't a way from one room to the next
-M.WAY_NOT = { "give", "buy", "shop", "track", "mount", "dismount", "hitch", "recall", "cast", "clan", "quest", "sbo",
+M.WAY_NOT = { "give", "buy", "shop", "track", "mount", "dismount", "hitch", "recall", "cast", "clan", "quest", "chat", "sbo",
   "oven", "run", "where", "look", "l", "scan", "sca", "sleep", "sl", "wake", "stand", "rest", "flee", "follow",
   "kill", "k", "kick", "get", "drop", "put", "wear", "remove", "eq", "i", "inventory", "score", "aff", "prac",
   "train", "c", "gohall", "portal", "transfer", "summon", "goto", "travel", "check", "eqdb", "help", "tell",
