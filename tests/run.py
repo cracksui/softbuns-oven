@@ -2476,12 +2476,12 @@ def training_cost_breakdowns():
         return (table.concat(words, " "):gsub("%s+", " "))
       end
       local prof = TEXT({"[ # ] [ Proficiency Name ]", "1 hide  TEC 30% 75%"})
-      assert(prof:find("hide TEC 30% 75% ✓ – ~63", 1, true), prof)
+      assert(prof:find("hide ☐ TEC 30% 75% ✓ – ~63", 1, true), prof)
       local raw = {"[ # ] [ Spell Name ]", "1 ward  ABJ 10 20% 70%", "2 long spell name  ABJ 20 50% 98%"}
       local spell = TEXT(raw)
-      assert(spell:find("ward ABJ 10 20% 70% ~13 ? ?", 1, true), spell)
-      assert(spell:find("long spell name ABJ 20 50% 98% ✓ ✓ ?", 1, true), spell)
-      local rows = sbo.formatters.skills(raw, 50)
+      assert(spell:find("ward ☐ ABJ 10 20% 70% ~13 ? ?", 1, true), spell)
+      assert(spell:find("long spell name ☐ ABJ 20 50% 98% ✓ ✓ ?", 1, true), spell)
+      local rows = sbo.formatters.skills(raw, 57)
       assert(rows[2][2][2] == "ward" and rows[3][2][2] == "long spell name")
       local sent = {}
       send = function(cmd) sent[#sent + 1] = cmd end
@@ -2491,18 +2491,39 @@ def training_cost_breakdowns():
       profRows[2][2].action()
       assert(sent[1] == "help 42" and sent[2] == "help long spell name" and sent[3] == "help 1335")
       assert(rows[4][1][2]:sub(1, #"─") == "─")
-      assert(rows[5][1][2]:find("Total practices", 1, true) and #rows[6] == 0)
+      assert(rows[5][1][2]:find("Total practices", 1, true) and #rows[7] == 0)
       local function assertTotals(row, a, b, c)
         assert(row[2][2]:match("%S+") == a and row[3][2]:match("%S+") == b and row[4][2]:match("%S+") == c)
       end
       assertTotals(rows[5], "~13", "?", "?")
       assertTotals(profRows[4], "0", "0", "~63")
+      assertTotals(rows[6], "0", "0", "0")
+      sbo.characterName = "first"
+      local planning = sbo.formatters.skills(raw, 57)
+      planning[2][4].action()
+      planning = sbo.formatters.skills(raw, 57, true)
+      assert(planning[2][4][2] == "☑")
+      assertTotals(planning[6], "~13", "0*", "0*")
+      local missing = TEXT(raw)
+      assert(missing:find("75%: 0 · 95%: 1 · 100%: 1", 1, true), missing)
+      local profRaw = {"[ # ] [ Proficiency Name ]", "1 hide  TEC 30% 75%"}
+      local planningProf = sbo.formatters.skills(profRaw, 78)
+      planningProf[2][4].action()
+      assertTotals(sbo.formatters.skills(profRaw, 78, true)[5], "0", "0", "~63")
+      sbo.characterName = "second"
+      assertTotals(sbo.formatters.skills(raw, 57, true)[6], "0", "0", "0")
+      planning[2][4].action()
+      assert(sbo.cfg.trainingPicks.first.ward and not sbo.cfg.trainingPicks.second)
+      sbo.characterName = "first"
+      planning[2][4].action()
+      assertTotals(sbo.formatters.skills(raw, 57, true)[6], "0", "0", "0")
+      assert(sbo.cfg.trainingPicks.first.hide and not sbo.cfg.trainingPicks.first.ward)
       local both = sbo.formatters.skills({"[ # ] [ Spell Name ]", "1 ward  ABJ 10 20% 70%",
         "2 ward  ABJ 10 20% 71%"}, 78)
       assertTotals(both[5], "~23", "?", "?")
       local text = ""
       for _, seg in ipairs(rows[3]) do text = text .. seg[2] end
-      assert(utf8.len(text) <= 50 and not text:find("ABJ", 1, true), text)
+      assert(utf8.len(text) <= 57 and not text:find("ABJ", 1, true), text)
       local base, mastery, grandmastery = sbo.skillTrainingCosts(70, {practice = 2, trainCap = 75})
       assert(base == 10 and mastery == "–" and grandmastery == "–")
       local train = TEXT({"You have 100 practice sessions.", "Attribute Name Current Stat Practice Cost",

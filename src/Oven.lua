@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.153"
+M.version = "1.99.154"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -2633,7 +2633,7 @@ function M.skillTrainingCosts(pct, ability)
     cap <= 95 and "–" or (pct >= cap and "✓" or "?")
 end
 
-function M.formatters.skills(raw, width)
+function M.formatters.skills(raw, width, redraw)
   local tr = M.parseTrain(raw)
   if tr then
     local out, prac = {}, tr.prac or 0
@@ -2663,28 +2663,50 @@ function M.formatters.skills(raw, width)
 
   local tbl = M.parseSkillTable(raw)
   if tbl then
-    -- remember them for the practice planner
-    M.cfg.skills = M.cfg.skills or {}
-    for _, r in ipairs(tbl.rows) do
-      M.cfg.skills[skillKey(r.name)] = { lrnd = r.lrnd, cmplx = r.cmplx, rec = r.rec, group = r.group }
+    if not redraw then
+      M.cfg.skills = M.cfg.skills or {}
+      for _, r in ipairs(tbl.rows) do
+        M.cfg.skills[skillKey(r.name)] = { lrnd = r.lrnd, cmplx = r.cmplx, rec = r.rec, group = r.group }
+      end
+      M.saveSettings()
+      M.dataChanged()
     end
-    M.saveSettings()
-    M.dataChanged()
     local out = {}
     local spells = tbl.kind == "spells"
     local first = spells and "Spell" or "Proficiency"
     local nameW = math.max(7, ulen(first))
     for _, r in ipairs(tbl.rows) do nameW = math.max(nameW, ulen(r.name)) end
-    local details = nameW + (spells and 47 or 42) <= width
+    local details = nameW + (spells and 52 or 47) <= width
     local columns = details and (spells and "Sch     SP Cmplx" or "Type  Cmplx") or ""
-    out[#out + 1] = { { C.key, "  " .. pad(first, nameW + 2) .. columns .. "   Now   →75%   →95%  →100%" } }
+    out[#out + 1] = { { C.key, "  " .. pad(first, nameW + 2) .. "Plan " .. columns .. "   Now   →75%   →95%  →100%" } }
     local usual = usualColour(tbl.rows)
     M.loadAbilityHelp()
     local abilityCosts = {}
     for name, ability in pairs(M.cfg.abilities or {}) do
       abilityCosts[ability.practiceName or name] = ability
     end
-    local totals, unknown = { 0, 0, 0 }, {}
+    local character = M.characterName
+    local tiers = {}
+    local function summary(selected)
+      local totals, unknown = { 0, 0, 0 }, { 0, 0, 0 }
+      local picks = ((M.cfg.trainingPicks or {})[character]) or {}
+      for _, tier in ipairs(tiers) do
+        if not selected or picks[tier.skill] then
+          for i, cost in ipairs(tier.costs) do
+            if type(cost) == "number" then totals[i] = totals[i] + cost
+            elseif cost == "?" then unknown[i] = unknown[i] + 1 end
+          end
+        end
+      end
+      local labels = {}
+      for i, cost in ipairs(totals) do
+        local label = cost > 0 and ("~" .. commaNum(cost)) or "0"
+        if selected and unknown[i] > 0 then label = label .. "*" end
+        if ulen(label) > 7 then label = "~" .. cost .. (selected and unknown[i] > 0 and "*" or "") end
+        labels[i] = not selected and unknown[i] > 0 and "?" or label
+      end
+      return labels, unknown
+    end
     for _, r in ipairs(tbl.rows) do
       local skill = skillKey(r.name)
       local ability = abilityCosts[skill] or (M.cfg.abilities or {})[skill]
@@ -2695,32 +2717,54 @@ function M.formatters.skills(raw, width)
         row[#row + 1] = { seg[1], seg[2], action = openHelp, hint = "Help for " .. r.name }
       end
       row[#row + 1] = { C.text, string.rep(" ", nameW + 2 - ulen(r.name)) }
+      local checked = (((M.cfg.trainingPicks or {})[character]) or {})[skill]
+      row[#row + 1] = { checked and C.plus or C.dim, checked and "☑" or "☐", hint = "Toggle training plan for " .. r.name,
+        action = function()
+          if not character or M.characterName ~= character then
+            return M.say("Type score to identify your character, then reopen the skill list.")
+          end
+          M.cfg.trainingPicks = M.cfg.trainingPicks or {}
+          local picks = M.cfg.trainingPicks[character] or {}
+          M.cfg.trainingPicks[character] = picks
+          picks[skill] = not picks[skill] or nil
+          M.saveSettings()
+          M.dataChanged()
+          local selected, missing = summary(true)
+          for i, target in ipairs({ 75, 95, 100 }) do
+            selected[i] = target .. "% " .. selected[i]:gsub("%*$", "") ..
+              (missing[i] > 0 and (" + " .. missing[i] .. " unknown") or "")
+          end
+          M.say((picks[skill] and "Selected " or "Removed ") .. r.name .. " · plan " .. table.concat(selected, " · "))
+        end }
+      row[#row + 1] = { C.text, "    " }
       if details then
         row[#row + 1] = { C.slot, pad(r.group, 5) }
         if r.sp then row[#row + 1] = { C.num, string.format("%5s", r.sp) } end
         row[#row + 1] = { C.dim, string.format("%5d%%", r.cmplx) }
       end
       row[#row + 1] = { C.num, string.format("%5d%%", r.lrnd) }
-      local base, mastery, grandmastery = M.skillTrainingCosts(r.lrnd, ability)
-      for i, cost in ipairs({ base, mastery, grandmastery }) do
-        if type(cost) == "number" then
-          totals[i] = totals[i] + cost
-          cost = "~" .. commaNum(cost)
-        elseif cost == "?" then
-          unknown[i] = true
-        end
+      local costs = { M.skillTrainingCosts(r.lrnd, ability) }
+      tiers[#tiers + 1] = { skill = skill, costs = costs }
+      for _, value in ipairs(costs) do
+        local cost = type(value) == "number" and ("~" .. commaNum(value)) or value
         row[#row + 1] = { cost == "✓" and C.plus or C.dim, string.rep(" ", math.max(1, 7 - ulen(cost))) .. cost }
       end
       out[#out + 1] = row
     end
-    local total = { { C.key, pad("  Total practices", nameW + 10 + ulen(columns)) } }
-    for i, cost in ipairs(totals) do
-      local label = unknown[i] and "?" or (cost > 0 and ("~" .. commaNum(cost)) or "0")
-      if ulen(label) > 6 and not unknown[i] then label = "~" .. cost end
-      total[#total + 1] = { unknown[i] and C.dim or C.num, string.format("%7s", label) }
+    local function totalRow(title, labels)
+      local row = { { C.key, pad(title, nameW + 15 + ulen(columns)) } }
+      for _, label in ipairs(labels) do row[#row + 1] = { C.num, string.format("%7s", label) } end
+      return row
     end
+    local total = totalRow("  Total practices", summary(false))
     out[#out + 1] = { { C.rule, string.rep("─", segLen(total)) } }
     out[#out + 1] = total
+    local selected, missing = summary(true)
+    out[#out + 1] = totalRow("  Selected practices", selected)
+    if missing[1] + missing[2] + missing[3] > 0 then
+      addAll(out, wrapWords(string.format("* Selected costs unknown · 75%%: %d · 95%%: %d · 100%%: %d",
+        missing[1], missing[2], missing[3]), width, 0, C.dim))
+    end
     blank(out)
     addAll(out, wrapWords("Practices by tier · ✓ complete · ~ estimate · ? unknown · – skipped", width, 0, C.dim))
     addAll(out, wrapWords("Mastery extras per point: 85%+ 50k gp · 90%+ velocity · 95%+ Glacius (HELP PRACTICE)", width, 0, C.dim))
@@ -4707,10 +4751,10 @@ local function columns(win)
   return math.min(n - 1, 110)
 end
 
-function M.format(kind, target, raw, width, dechoLines)
+function M.format(kind, target, raw, width, dechoLines, redraw)
   M.curPlain, M.curDecho = raw, dechoLines
   local f = M.formatters[kind] or M.formatters.generic
-  local ok, res, title = pcall(f, raw, width)
+  local ok, res, title = pcall(f, raw, width, redraw)
   if not ok then
     debugc("Oven formatter error: " .. tostring(res))
     return nil
@@ -5534,11 +5578,7 @@ function M.charShow(arrived)
   end
   for _, l in ipairs(e.links or {}) do links[#links + 1] = l end
   local prev = arrived and M.tabBegin("char")
-  local rowLinks = {}
-  for i, segs in ipairs(e.lines or {}) do
-    if type(segs.link) == "table" then rowLinks[#rowLinks + 1] = { line = i, fn = segs.link[1], hint = segs.link[2] } end
-  end
-  M.pageShow(M.charPg, segsToDecho(e.lines), "decho", links, rowLinks)
+  M.showSegmentPage(M.charPg, e.lines, links)
   if arrived then M.tabEnd("char", prev) end
 end
 
@@ -15084,11 +15124,11 @@ function M.finish(reason)
       M.pendingLinks = nil
       -- eq, inventory, score: laid out again from the same reply when what they show changes
       -- (an item learned fills the eq stats column; a trained stat moves score's numbers)
-      if entry and (cap.kind == "eq" or cap.kind == "contents" or cap.kind == "score") then
+      if entry and (cap.kind == "eq" or cap.kind == "contents" or cap.kind == "score" or cap.skillTable) then
         local kind, target, plain, dch = cap.kind, cap.target, cap.plain, cap.decho
         entry.make = function(w)
           M.pendingLinks = nil
-          local l = M.format(kind, target, plain, w, dch)
+          local l = M.format(kind, target, plain, w, dch, true)
           local k = M.pendingLinks or {}
           M.pendingLinks = nil
           return l, k
