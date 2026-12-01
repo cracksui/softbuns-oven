@@ -3761,6 +3761,24 @@ def travel_ignores_saved_chat_room_transitions():
 
 
 @test
+def travel_rebuilds_cached_exits_after_an_in_session_update():
+    previous = previous_release()
+    if not previous:
+        return "skipped (no previous release in git)"
+    o = Oven(prev=previous.replace("@@REPO@@", "x/y") + """
+      MAPSTUB({[111190] = {["chat enter"] = 26941, ["enter portal"] = 500},
+        [26941] = {["chat exit"] = 111190}, [500] = {}})
+      sbo.roomGraphCache = {
+        fwd = {[111190] = {{26941, "chat enter"}}, [26941] = {{111190, "chat exit"}}},
+        rev = {}, at = os.time(),
+      }
+      assert(sbo.roomGraph().fwd[111190][1][2] == "chat enter")
+    """)
+    assert o.ev("sbo.roomGraph().fwd[111190][1][2]") == "enter portal"
+    assert o.ev("#sbo.roomGraph().fwd[26941]") == 0
+
+
+@test
 def map_exit_manager_adds_and_removes_exact_edges():
     o = Oven()
     o.lua("""

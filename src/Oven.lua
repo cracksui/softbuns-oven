@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.139"
+M.version = "1.99.140"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -20597,6 +20597,7 @@ end
 -- (The Wandering Sidhe, which wanders) and locked exits. Read when a trip is planned, kept until Oven changes the
 -- map (a way or a lock learned, a temporary map) or M.ROOM_GRAPH_AGE seconds have gone by (the map edited by hand)
 M.ROOM_GRAPH_AGE = 600
+M.roomGraphCache = nil  -- A package update can change which commands count as exits.
 function M.roomGraph()
   local C = M.roomGraphCache
   if C and os.time() - C.at < M.ROOM_GRAPH_AGE then return C end
