@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.150"
+M.version = "1.99.151"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -2685,8 +2685,14 @@ function M.formatters.skills(raw, width)
       abilityCosts[ability.practiceName or name] = ability
     end
     for _, r in ipairs(tbl.rows) do
+      local skill = skillKey(r.name)
+      local ability = abilityCosts[skill] or (M.cfg.abilities or {})[skill]
+      local cmd = "help " .. (ability and ability.helpId or skill)
+      local function openHelp() send(cmd) end
       local row = { starSeg(r.rec) }
-      addAll(row, nameSegs(r, r.rec, usual))
+      for _, seg in ipairs(nameSegs(r, r.rec, usual)) do
+        row[#row + 1] = { seg[1], seg[2], action = openHelp, hint = "Help for " .. r.name }
+      end
       row[#row + 1] = { C.text, string.rep(" ", nameW + 2 - ulen(r.name)) }
       if details then
         row[#row + 1] = { C.slot, pad(r.group, 5) }
@@ -2694,8 +2700,6 @@ function M.formatters.skills(raw, width)
         row[#row + 1] = { C.dim, string.format("%5d%%", r.cmplx) }
       end
       row[#row + 1] = { C.num, string.format("%5d%%", r.lrnd) }
-      local skill = skillKey(r.name)
-      local ability = abilityCosts[skill] or (M.cfg.abilities or {})[skill]
       local base, mastery, grandmastery = M.skillTrainingCosts(r.lrnd, ability)
       for _, cost in ipairs({ base, mastery, grandmastery }) do
         row[#row + 1] = { cost == "✓" and C.plus or C.dim, string.rep(" ", math.max(1, 7 - ulen(cost))) .. cost }
@@ -9572,7 +9576,7 @@ function M.parseAbilityHelp(lines)
   local a = {}
   for _, l in ipairs(lines or {}) do
     local t = trim(l)
-    a.name = a.name or (t:match("^%[%s*%d+%s*%]%s+(.+)$"))
+    if not a.name then a.helpId, a.name = t:match("^%[%s*(%d+)%s*%]%s+(.+)$") end
     local kind = t:match("^%*%a+%s+(spell)%s*%(") or t:match("^%*%a+ (physical%-spell)") or t:match("^%*%a+ (proficiency)%s*%(")
     if kind then a.kind = kind:find("spell") and "spell" or "skill" end
     a.sp = a.sp or tonumber(t:match("^%*Spell Points Required:%s*(%d+)"))
@@ -9620,7 +9624,7 @@ function M.abilitiesFromHelpFile()
 end
 
 function M.loadAbilityHelp()
-  local READER = 3
+  local READER = 4
   if M.cfg.abilitiesRead ~= READER then
     M.cfg.abilitiesRead = READER
     pcall(M.abilitiesFromHelpFile)

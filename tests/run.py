@@ -2461,7 +2461,7 @@ def practice_dummy():
 @test
 def training_cost_breakdowns():
     o = Oven()
-    o.lua("""sbo.cfg.abilitiesRead = 3
+    o.lua("""sbo.cfg.abilitiesRead = 4
       sbo.noteAbilityHelp({"[1335 ] HIDING", "*Technical proficiency (30% complexity)",
         "*Costs 2.5 practices per percent learned.", "*This proficiency can be practiced to 100% efficacy.",
         "*'hide' is available for practice from the shop: 'Basic Combat Training'."})
@@ -2483,6 +2483,13 @@ def training_cost_breakdowns():
       assert(spell:find("long spell name ABJ 20 50% 98% ✓ ✓ ?", 1, true), spell)
       local rows = sbo.formatters.skills(raw, 50)
       assert(rows[2][2][2] == "ward" and rows[3][2][2] == "long spell name")
+      local sent = {}
+      send = function(cmd) sent[#sent + 1] = cmd end
+      rows[2][2].action()
+      rows[3][2].action()
+      local profRows = sbo.formatters.skills({"[ # ] [ Proficiency Name ]", "1 hide  TEC 30% 75%"}, 78)
+      profRows[2][2].action()
+      assert(sent[1] == "help 42" and sent[2] == "help long spell name" and sent[3] == "help 1335")
       assert(#rows[4] == 0)
       local text = ""
       for _, seg in ipairs(rows[3]) do text = text .. seg[2] end
