@@ -229,8 +229,8 @@ Sources show the recorded death count for the area across all characters in the 
 when their recorded room can be matched to an area on the map.
 
 **Bazaar.** `sbo vendor upgrades 10000 250000` checks which wearable candidates from your item database
-are for sale within an inclusive gold range. It keeps separate offers and shows the vendor, price, and
-gear comparison by equipment slot. Add `weapon hook` for hooks or `slot hands attr *-fists` for hand
+are for sale within an inclusive gold range. It uses the same net AR and flat weapon damage comparisons as
+the Upgrades tab and shows the raw change, price, and vendor by equipment slot. Add `weapon hook` for hooks or `slot hands attr *-fists` for hand
 armor with fist attributes. Oven searches shared name fragments, advances its own result pages, and
 waits out the game's vendor cooldown. Use `sbo stop` to see partial results.
 

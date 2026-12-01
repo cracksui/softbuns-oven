@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.144"
+M.version = "1.99.145"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -7664,8 +7664,7 @@ function M.rankUpgrade(cur, it, w, opt, unknown)
   end
 end
 
--- Keep every valid item/slot pair here. The upgrade page chooses one per slot;
--- the Bazaar lookup needs every candidate, even when several fit the same slot.
+-- Keep every valid item/slot pair here so the modeled upgrade page can choose one per slot.
 function M.upgradePairs(stock, w, opt)
   local out = {}
   opt.offenseWeight = M.roleMix().offense or 1
@@ -23631,8 +23630,7 @@ local function showVendorResults(V, problem)
     for _, pair in ipairs(groups[slot]) do
       local it = M.items[pair.name]
       local copyDependent = it and #(it.relicAffects or {}) > 0
-      local status = pair.tradeoff and "Trade-off" or
-        (pair.review or #pair.unknown > 0 or copyDependent) and "Needs inspection" or nil
+      local status = (#pair.unknown > 0 or copyDependent) and "Needs inspection" or nil
       local offers = V.offers[pair.name:lower()]
       table.sort(offers, function(a, b)
         if a.price ~= b.price then return a.price < b.price end
@@ -23650,18 +23648,7 @@ local function showVendorResults(V, problem)
         out[#out + 1] = { { C.flag, "  Check requirements: " .. table.concat(pair.unknown, ", ") } }
       end
       if copyDependent then out[#out + 1] = { { C.flag, "  Check this copy's relics." } } end
-      for _, cat in ipairs(M.swapCategories(pair.model)) do
-        local units, unit = {}, {}
-        for _, seg in ipairs(cat[2]) do
-          if seg[2] == " · " then units[#units + 1], unit = unit, {} else unit[#unit + 1] = seg end
-        end
-        if #unit > 0 then units[#units + 1] = unit end
-        for i, line in ipairs(flowUnits(units, math.max(20, width - 13))) do
-          local label = { { C.key, pad("  " .. (i == 1 and cat[1] or ""), 13) } }
-          addAll(label, line)
-          out[#out + 1] = label
-        end
-      end
+      out[#out + 1] = { { C.key, pad("  Change", 13) }, { pair.delta == 0 and C.slot or C.plus, pair.change } }
       for _, offer in ipairs(offers) do
         out[#out + 1] = { { C.key, pad("  Price", 13) }, { C.num, commas(offer.price) .. " gp" } }
         out[#out + 1] = { { C.key, pad("  Vendor", 13) },
@@ -23865,13 +23852,10 @@ function M.vendorUpgrades(args)
   local why = M.busyWhy(M.lastStatusPrompt or M.lastPromptText)
   if why then return M.say("can't search the Bazaar while " .. why) end
   if not M.mayAutoSend() then return end
-  local c = M.cfg.char or {}
-  local level = tonumber(c.total or c.level)
   local stock = M.upgradeStock()
-  if #stock.wearing == 0 or not M.combatModel(nil, nil) then
+  if #stock.wearing == 0 then
     return M.say("type eq and let Oven inspect your equipped gear first")
   end
-  local _, w = M.activeBuild()
   local candidates, names, attributes = {}, {}, {}
   local attrPattern = filters.attr and ("^" .. filters.attr:gsub("%-", "%%-"):gsub("%*", ".*"):gsub("%?", ".") .. "$")
   local function accepts(it)
@@ -23881,15 +23865,21 @@ function M.vendorUpgrades(args)
     attributes[it.name] = attributes[it.name] or vendorAttributeMatches(it, attrPattern)
     return #attributes[it.name] > 0
   end
-  for _, pair in ipairs(M.upgradePairs(stock, w, { level = level, limit = M.wearMax(level), accept = accepts })) do
-    local key = pair.name:lower()
-    if not names[key] then
-      names[key] = true
-      pair.slot = M.upgradeWearSlot(M.items[pair.name])
-      pair.attributes = attributes[pair.name]
-      candidates[#candidates + 1] = pair
+  for _, metric in ipairs({ "ar", "damage" }) do
+    for _, row in ipairs(M.rawUpgradeRows(metric, stock)) do
+      local it = row.item
+      local key = it.name:lower()
+      if row.wearable and not names[key] and accepts(it) then
+        names[key] = true
+        candidates[#candidates + 1] = { name = it.name, old = row.old.item.name, slot = M.upgradeWearSlot(it),
+          delta = row.delta, change = M.rawUpgradeChange(metric, row), unknown = row.unknown, attributes = attributes[it.name] }
+      end
     end
   end
+  table.sort(candidates, function(a, b)
+    if a.delta ~= b.delta then return a.delta > b.delta end
+    return a.name < b.name
+  end)
   if #candidates == 0 then return M.say("no wearable upgrade candidates match in the item database") end
   local labels = {}
   for _, key in ipairs({ "weapon", "slot", "attr" }) do
@@ -24126,8 +24116,8 @@ local function armorLocations()
   return locations
 end
 
-local function rawRows(metric)
-  local stock = M.upgradeStock()
+function M.rawUpgradeRows(metric, stock)
+  stock = stock or M.upgradeStock()
   local character = M.cfg.char or {}
   local lvl = tonumber(character.total or character.level)
   local baselines, rows, seen, missing = {}, {}, {}, {}
@@ -24162,11 +24152,14 @@ local function rawRows(metric)
             local usable, reason, unknown = M.itemUsable(it, lvl)
             local _, restricted = M.itemUsable(it, lvl, true)
             if restricted and restricted ~= reason then reason = restricted .. (reason and (" · " .. reason) or "") end
-            if lvl and tonumber(it.level) and tonumber(it.level) > M.wearMax(lvl) then
+            local level = tonumber(it.level)
+            local future = lvl and level and level > M.wearMax(lvl)
+            if future then
               reason = ("level %s required"):format(it.level) .. (reason and (" · " .. reason) or "")
             elseif usable and not reason and unknown and #unknown > 0 then reason = "check requirements" end
             rows[#rows + 1] = { item = it, old = old, group = group, value = value, delta = value - old.value,
-              accuracy = accuracy, crit = crit, reason = reason, armor = armor, restricted = restricted ~= nil }
+              accuracy = accuracy, crit = crit, reason = reason, armor = armor, restricted = restricted ~= nil,
+              wearable = usable and not restricted and not future, unknown = unknown or {} }
           end
         end
       end
@@ -24178,6 +24171,13 @@ local function rawRows(metric)
     return a.item.name < b.item.name
   end)
   return rows, missing, baselines
+end
+
+function M.rawUpgradeChange(metric, row)
+  local change = row.delta == 0 and "equal" or ("+%g"):format(row.delta)
+  local label = metric == "damage" and "Damage"
+    or ((row.old.location or "slot"):gsub("^%l", string.upper)) .. " AR"
+  return ("%s %g → %g (%s)"):format(label, row.old.value, row.value, change)
 end
 
 local function cleanText(s) return (tostring(s):gsub("<", "‹"):gsub(">", "›")) end
@@ -24423,9 +24423,7 @@ local function makePage(S, width)
         openUrl(cached and cached.id and (ANNWN .. "/item/" .. cached.id) or annwnSearch(name))
       end },
     }
-    local change = r.delta == 0 and "equal" or ("+%g"):format(r.delta)
-    local primary = r.armor and ((r.old.location or "slot"):gsub("^%l", string.upper) .. " AR") or metric
-    local text = ("%s %g → %g (%s)"):format(primary, r.old.value, r.value, change)
+    local text = M.rawUpgradeChange(S.metric, r)
     local stats = { { r.delta == 0 and C.slot or C.plus, "  " .. text } }
     local used = ulen(text) + 2
     local function extra(label)
@@ -24524,7 +24522,7 @@ function M.rawUpgradeSearch(metric, args)
     end
   end
   if not valid then return M.say("usage: sbo eq upgrades " .. metric .. " [" .. key .. " <" .. (metric == "ar" and "wear slot" or "weapon type") .. ">]") end
-  local rows, unread, baselines = rawRows(metric)
+  local rows, unread, baselines = M.rawUpgradeRows(metric)
   local S = { metric = metric, allRows = rows, unread = unread, baselines = baselines, sources = {}, requested = {} }
   applyFilter(S, filter)
   M.upgradeViews = M.upgradeViews or {}

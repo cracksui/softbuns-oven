@@ -4922,15 +4922,16 @@ def vendor_upgrades_uses_every_candidate():
       sbo.cfg.char = { total = 234, combat = { damage = 168, accuracy = 75 } }
       sbo.cfg.maxes = { hp = 1653 }
       sbo.cfg.arLoc = { torso = 52, arms = 33 }
-      local function armor(name, ar, relics)
+      local function armor(name, ar, relics, affects)
         sbo.remember({ name = name, type = "armor", worn = "on the body", level = 110,
-          ar = ar, relicAffects = relics })
+          ar = ar, relicAffects = relics, affects = affects })
       end
       armor("worn breastplate", 22)
       armor("a New Kolvir breastplate", 16)
-      armor("Divusmors' Clawguards", 25)
+      armor("Divusmors' Clawguards", 20, nil, {{"ar-torso", "5"}})
       armor("the claws of a dracolich", 23, { { "hp", "3" } })
       sbo.eqNames = { "worn breastplate" }
+      sbo.combatModel = function() error("raw Bazaar comparisons must not call the combat model") end
       sent = {}
       send = function(cmd) sent[#sent+1] = cmd; sbo.onSend(nil, cmd) end
       sbo.viewOut = function(lines)
@@ -4972,6 +4973,7 @@ def vendor_upgrades_uses_every_candidate():
     report = o.ev("report")
     assert "2 of 2 database candidates checked" in report
     assert "Divusmors' Clawguards" in report and "240,000 gp" in report and "2,000,000 gp" not in report
+    assert "Torso AR 22 → 25 (+3)" in report
     assert "Needs inspection" in report and "Check this copy's relics" in report
     assert "\nTorso\n" in report and "Wearing" in report and "For sale" in report
     assert all(f"#{vendor} ·" in report for vendor in (60, 61, 52))
@@ -5039,8 +5041,8 @@ def vendor_upgrades_uses_every_candidate():
 
     o.lua("""
       sbo.noteCombat({ "100 Damage: (+90 from weapon)", "49 Accuracy: (+24 from weapon)" })
-      local function weapon(name, kind, damage)
-        sbo.remember({name = name, worn = "wielded as a weapon", type = "weapon", level = 100,
+      local function weapon(name, kind, damage, level, extra)
+        sbo.remember({name = name, worn = "wielded as a weapon", type = "weapon", level = level or 100, extra = extra,
           weapon = {name = kind, stats = {
             { "Damage", tostring(damage + 10), {{ tostring(damage), "weapon" }, { "+10", "skill & strength" }} },
             { "Accuracy", "49", {{ "24", "weapon" }, { "+25", "weapon skill" }} },
@@ -5048,6 +5050,10 @@ def vendor_upgrades_uses_every_candidate():
       end
       weapon("worn hook", "hook", 90)
       weapon("superior hook", "hook", 99)
+      weapon("equal hook", "hook", 90)
+      weapon("weaker hook", "hook", 89)
+      weapon("future hook", "hook", 120, 300)
+      weapon("overleveled hook", "hook", 125, 100, {{"Max level", {{"white", "150"}}}})
       weapon("hook-shaped blade", "dagger", 115)
       local function armor(name, slot, ar, attr)
         sbo.remember({name = name, worn = "on the " .. slot, type = "armor", level = 100,
@@ -5061,7 +5067,8 @@ def vendor_upgrades_uses_every_candidate():
       sbo.command("vendor upgrades 10000 250000 weapon hook")
     """)
     candidates = list(o.ev("sbo.vendorSearch.candidates").values())
-    assert [pair.name for pair in candidates] == ["superior hook"], [(pair.name, pair.tradeoff, pair.review) for pair in candidates]
+    assert [pair.name for pair in candidates] == ["superior hook", "equal hook"]
+    assert [pair.change for pair in candidates] == ["Damage 90 → 99 (+9)", "Damage 90 → 90 (equal)"]
     o.lua('sbo.command("stop"); sbo.command("vendor upgrades 10000 250000 slot hands attr *-fists")')
     candidates = list(o.ev("sbo.vendorSearch.candidates").values())
     assert [pair.name for pair in candidates] == ["battering gauntlets"], [pair.name for pair in candidates]
