@@ -2476,14 +2476,19 @@ def training_cost_breakdowns():
         return (table.concat(words, " "):gsub("%s+", " "))
       end
       local prof = TEXT({"[ # ] [ Proficiency Name ]", "1 hide  TEC 30% 75%"})
-      assert(prof:find("To 100% (base rate) ~63 pr", 1, true), prof)
-      local spell = TEXT({"[ # ] [ Spell Name ]", "1 ward  ABJ 10 20% 70%"})
-      assert(spell:find("to 75% ~13 pr", 1, true), spell)
-      assert(spell:find("75–95% ? pr + 500,000 gp + 5", 1, true), spell)
-      assert(spell:find("95–100% ? pr + 250,000 gp + 5 velocity + 5 Glacius", 1, true), spell)
-      local mastery = sbo.skillTrainingText(98, sbo.cfg.abilities.ward)
-      assert(mastery == "98–100% ? pr + 100,000 gp + 2 velocity + 2 Glacius", mastery)
-      assert(sbo.skillTrainingText(70, {practice = 2, trainCap = 75}) == "To 75% (base rate) ~10 pr")
+      assert(prof:find("hide TEC 30% 75% – – ~63", 1, true), prof)
+      local raw = {"[ # ] [ Spell Name ]", "1 ward  ABJ 10 20% 70%", "2 long spell name  ABJ 20 50% 98%"}
+      local spell = TEXT(raw)
+      assert(spell:find("ward ABJ 10 20% 70% ~13 ? ?", 1, true), spell)
+      assert(spell:find("long spell name ABJ 20 50% 98% – – ?", 1, true), spell)
+      local rows = sbo.formatters.skills(raw, 50)
+      assert(rows[2][2][2] == "ward" and rows[3][2][2] == "long spell name")
+      assert(#rows[4] == 0)
+      local text = ""
+      for _, seg in ipairs(rows[3]) do text = text .. seg[2] end
+      assert(utf8.len(text) <= 50 and not text:find("ABJ", 1, true), text)
+      local base, mastery, grandmastery = sbo.skillTrainingCosts(70, {practice = 2, trainCap = 75})
+      assert(base == "~10" and mastery == "–" and grandmastery == "–")
       local train = TEXT({"You have 100 practice sessions.", "Attribute Name Current Stat Practice Cost",
         "personality 8/10 80", "luck 9/10 80", "hp 1646/2000 30"})
       assert(train:find("to max ~160 pr", 1, true) and train:find("to max 80 pr", 1, true)

@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.148"
+M.version = "1.99.149"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -2611,34 +2611,16 @@ function M.noteTrain(raw)
   return true
 end
 
-function M.skillTrainingText(pct, ability)
+function M.skillTrainingCosts(pct, ability)
   local cap = ability and ability.trainCap or 100
-  if pct >= cap then return "Training maxed" end
+  if pct >= cap then return "–", "–", "–" end
   local rate = ability and ability.practice
   local function baseCost(target)
-    return rate and ("~" .. commaNum(math.ceil((target - pct) * rate - 1e-9)) .. " pr")
-      or "? pr"
+    return rate and ("~" .. commaNum(math.ceil((target - pct) * rate - 1e-9))) or "?"
   end
-  if cap <= 75 or (ability and ability.fullEfficacy) then
-    return "To " .. cap .. "% (base rate) " .. baseCost(cap)
-  end
-  local tiers = {}
-  if pct < 75 then tiers[#tiers + 1] = "to 75% " .. baseCost(75) end
-  local function mastery(from, to)
-    local first = math.max(pct, from)
-    if first >= to then return end
-    local cost = first .. "–" .. to .. "% ? pr"
-    local gold = to - math.max(first, 85)
-    local velocity = to - math.max(first, 90)
-    local glacius = to - math.max(first, 95)
-    if gold > 0 then cost = cost .. " + " .. commaNum(gold * 50000) .. " gp" end
-    if velocity > 0 then cost = cost .. " + " .. velocity .. " velocity" end
-    if glacius > 0 then cost = cost .. " + " .. glacius .. " Glacius" end
-    tiers[#tiers + 1] = cost
-  end
-  mastery(75, math.min(cap, 95))
-  mastery(95, cap)
-  return table.concat(tiers, "  ·  ")
+  if cap <= 75 then return baseCost(cap), "–", "–" end
+  if ability and ability.fullEfficacy then return "–", "–", baseCost(cap) end
+  return pct < 75 and baseCost(75) or "–", pct < math.min(cap, 95) and "?" or "–", cap > 95 and "?" or "–"
 end
 
 function M.formatters.skills(raw, width)
@@ -2679,14 +2661,13 @@ function M.formatters.skills(raw, width)
     M.saveSettings()
     M.dataChanged()
     local out = {}
-    local first = tbl.kind == "spells" and "Spell" or "Proficiency"
+    local spells = tbl.kind == "spells"
+    local first = spells and "Spell" or "Proficiency"
     local nameW = ulen(first)
     for _, r in ipairs(tbl.rows) do nameW = math.max(nameW, ulen(r.name)) end
-    local gw = width >= 80 and 10 or 6
-    out[#out + 1] = { { C.key, "  " .. pad(first, nameW + 2)
-      .. pad(tbl.kind == "spells" and "School" or "Type", 8)
-      .. (tbl.kind == "spells" and string.format("%7s", "SP cost") or "")
-      .. string.format("%12s", "Complexity") .. "  Learned" } }
+    local details = nameW + (spells and 47 or 42) <= width
+    local columns = details and (spells and "Sch     SP Cmplx" or "Type  Cmplx") or ""
+    out[#out + 1] = { { C.key, "  " .. pad(first, nameW + 2) .. columns .. "   Now   →75%   →95%  →100%" } }
     local usual = usualColour(tbl.rows)
     M.loadAbilityHelp()
     local abilityCosts = {}
@@ -2697,22 +2678,23 @@ function M.formatters.skills(raw, width)
       local row = { starSeg(r.rec) }
       addAll(row, nameSegs(r, r.rec, usual))
       row[#row + 1] = { C.text, string.rep(" ", nameW + 2 - ulen(r.name)) }
-      row[#row + 1] = { C.slot, pad(r.group, 8) }
-      if r.sp then row[#row + 1] = { C.num, string.format("%7s", r.sp) } end
-      row[#row + 1] = { C.dim, string.format("%11d%%  ", r.cmplx) }
-      addAll(row, learnedSegs(r.lrnd, gw))
-      out[#out + 1] = row
+      if details then
+        row[#row + 1] = { C.slot, pad(r.group, 5) }
+        if r.sp then row[#row + 1] = { C.num, string.format("%5s", r.sp) } end
+        row[#row + 1] = { C.dim, string.format("%5d%%", r.cmplx) }
+      end
+      row[#row + 1] = { C.num, string.format("%5d%%", r.lrnd) }
       local skill = skillKey(r.name)
       local ability = abilityCosts[skill] or (M.cfg.abilities or {})[skill]
-      local cost = M.skillTrainingText(r.lrnd, ability)
-      if segLen(row) + ulen(cost) + 3 <= width then
-        row[#row + 1] = { C.dim, "   " .. cost }
-      else
-        addAll(out, wrapWords(cost, width, 4, C.dim))
+      local base, mastery, grandmastery = M.skillTrainingCosts(r.lrnd, ability)
+      for _, cost in ipairs({ base, mastery, grandmastery }) do
+        row[#row + 1] = { C.dim, string.rep(" ", math.max(1, 7 - ulen(cost))) .. cost }
       end
+      out[#out + 1] = row
     end
     blank(out)
-    out[#out + 1] = { { C.dim, "pr = practices · ~ estimate · ? rate unknown (see HELP PRACTICE)" } }
+    addAll(out, wrapWords("Practices by tier · ~ estimate · ? unknown · – no cost in tier", width, 0, C.dim))
+    addAll(out, wrapWords("Mastery extras per point: 85%+ 50k gp · 90%+ velocity · 95%+ Glacius (HELP PRACTICE)", width, 0, C.dim))
     -- the game's own footer lines (colour key etc.), in its colours
     for _, o in ipairs(tbl.footer.other or {}) do
       out[#out + 1] = M.runsExact(o[2], o[1]) or { { C.dim, o[1] } }
