@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.132"
+M.version = "1.99.133"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -15066,8 +15066,9 @@ M.say = say
 -- still names the room it leads to by its real number (n_realnum…), so Oven knows which room you're in -
 -- the exit you came through, else the rooms east and west of you (±1) - and builds the area in the mapper
 -- as you walk: a temporary area ("Oven: Tower of Riga"), rooms placed a step from where you came from,
--- exits linked (stubs where they lead somewhere not seen yet). Gone when you leave (and any left over
--- from last time, at the start).
+-- exits linked (stubs where they lead somewhere not seen yet). Some areas expose the current room's
+-- ID but hide its exits. Keep those visible IDs separate from the exit references in the temporary map.
+-- The temporary map is cleared when you leave or when Oven starts again.
 ---------------------------------------------------------------------------
 do
 M.TEMP_BASE = 2000000000   -- temporary rooms' numbers: this + the room's real number
@@ -15152,27 +15153,89 @@ end
 
 function M.tempOnRoom(info)
   local T = M.tempMap
-  if not hidden(info) then
-    if T then M.tempClear() end
+  if T and T.zone ~= info.zone then
+    if not M.tempClear() then return nil end
+    T = nil
+  end
+  local n = tonumber(info.num)
+  local visible = n and n > 0 and n or nil
+  local ex = type(info.exits) == "table" and info.exits or {}
+  local mixed = visible and T ~= nil
+  if visible and not T and type(info.zone) == "string" and info.zone ~= "" and info.zone ~= "_empty" then
+    for d in pairs(STEP) do
+      local ref = tonumber(ex[d .. "_realnum"])
+      if tonumber(ex[d]) == -99 and ref and ref > 0 then mixed = true; break end
+    end
+  end
+  if not hidden(info) and not mixed then return nil end
+  if visible and roomExists(visible) then
+    if T then T.last, T.lastInfo, T.lastReal, T.pending = nil, nil, nil, nil end
+    M.tempLastDir = nil
     return nil
   end
-  if T and T.zone ~= info.zone then M.tempClear(); T = nil end
   if not T then
     T = { zone = info.zone, area = areaOf(info.zone), rooms = {} }
     M.tempMap = T
-    M.say("this area hides its room numbers - Oven's mapping it as you go (\"" .. PREFIX .. tostring(info.zone) .. "\", gone when you leave)")
+    M.say("Oven is temporarily mapping " .. tostring(info.zone) .. " as you go")
   end
+  if mixed and not T.byVisible then T.byVisible, T.byReal = {}, {} end
   local typed = M.tempLastDirAt and os.time() - M.tempLastDirAt <= 5 and M.tempLastDir or nil
   M.tempLastDir = nil
-  local real, came = M.tempRealnum(info, T.lastInfo, T.lastReal, typed)
-  if not real then
-    -- kept a moment: "You follow …" may come just after, and say which way
+  local prev = T.lastInfo and type(T.lastInfo.exits) == "table" and T.lastInfo.exits or {}
+  local real, came
+  if visible and T.lastInfo and tonumber(T.lastInfo.num) == visible then
+    real = T.lastReal
+  else
+    real, came = M.tempRealnum(info, T.lastInfo, T.lastReal, typed)
+    if T.byVisible and not came then
+      if visible then
+        real = nil
+        for d in pairs(STEP) do
+          if tonumber(prev[d]) == visible then
+            if came then came = nil; break end
+            came = d
+          end
+        end
+      end
+      if not came and typed and tonumber(prev[typed]) == -99 then came = typed end
+    end
+  end
+  if T.byVisible and came and visible then
+    local target = tonumber(prev[came])
+    if target and target > 0 and target ~= visible then real, came = nil, nil end
+  end
+  if real and real <= 0 then real = nil end
+  if not real and not visible then
+    -- A follow message can arrive just after the room update and supply the direction.
     T.pending = { info = info, lastInfo = T.lastInfo, lastReal = T.lastReal, last = T.last, at = os.time() }
     T.lastInfo, T.last, T.lastReal = info, nil, nil
     return nil
   end
   T.pending = nil
-  local id = M.TEMP_BASE + real
+  local function byReal(ref)
+    if not ref then return nil end
+    return (T.byReal and T.byReal[ref]) or M.TEMP_BASE + ref
+  end
+  local id = T.byVisible and visible and T.byVisible[visible] or nil
+  local refId = byReal(real)
+  if not id then
+    if visible and not (refId and T.rooms[refId]) then
+      local nextId = T.nextVisible or (M.TEMP_BASE + 100000000)
+      repeat nextId = nextId + 1 until not roomExists(nextId)
+      T.nextVisible, id = nextId, nextId
+    else id = refId end
+  end
+  if T.byVisible then
+    if visible then T.byVisible[visible] = id end
+    if real and (not T.rooms[refId] or refId == id) then T.byReal[real] = id end
+  end
+  local function neighbor(dir)
+    local target = tonumber(ex[dir])
+    if T.byVisible and target and target > 0 then return T.byVisible[target], true end
+    local ref = tonumber(ex[dir .. "_realnum"])
+    if ref and ref > 0 then return byReal(ref), true end
+    return nil, target == -99
+  end
   if not roomExists(id) then
     addRoom(id)
     setRoomArea(id, T.area)
@@ -15185,9 +15248,9 @@ function M.tempOnRoom(info)
     -- else beside a neighbour already on the map (its exit says which side)
     if not x and type(info.exits) == "table" then
       for dir, step in pairs(STEP) do
-        local r = tonumber(info.exits[dir .. "_realnum"])
-        if r and roomExists(M.TEMP_BASE + r) then
-          local px, py, pz = getRoomCoordinates(M.TEMP_BASE + r)
+        local r = neighbor(dir)
+        if r and roomExists(r) then
+          local px, py, pz = getRoomCoordinates(r)
           x, y, z = (px or 0) - step[1], (py or 0) - step[2], (pz or 0) - step[3]
           break
         end
@@ -15204,25 +15267,29 @@ function M.tempOnRoom(info)
   -- a normal visit later gives it its real name
   local exitsShown = type(info.exits) == "table" and next(info.exits) ~= nil
   T.named = T.named or {}
-  if exitsShown or not T.named[id] then
-    setRoomName(id, info.name or "?")
+  local name = info.name
+  if name and name ~= "" and name ~= "_empty" then
+    if exitsShown or not T.named[id] then setRoomName(id, name) end
     if exitsShown then T.named[id] = true end
-  end
+  elseif not T.rooms[id] then setRoomName(id, "?") end
   T.rooms[id] = true
-  -- its exits: to rooms already on the map linked, the rest stubs
-  for dir, step in pairs(STEP) do
-    local r = type(info.exits) == "table" and tonumber(info.exits[dir .. "_realnum"])
-    if r then
-      local to = M.TEMP_BASE + r
-      if roomExists(to) then
-        pcall(setExit, id, to, dir)
-        -- and back, when that room has the opposite way out (it was a stub)
-        local back = ({ n = "s", s = "n", e = "w", w = "e", ne = "sw", sw = "ne", nw = "se", se = "nw", u = "d", d = "u" })[dir]
+  -- In mixed areas only link observed directions or destination IDs that are known.
+  if T.byVisible and came and T.last and T.last ~= id then
+    pcall(setExitStub, T.last, came, false)
+    pcall(setExit, T.last, id, came)
+  end
+  for dir in pairs(STEP) do
+    local to, exists = neighbor(dir)
+    if to and roomExists(to) and to ~= id then
+      pcall(setExitStub, id, dir, false)
+      pcall(setExit, id, to, dir)
+      if not T.byVisible then
+        local back = OPP[dir]
         pcall(setExitStub, to, back, false)
         pcall(setExit, to, id, back)
-      else
-        pcall(setExitStub, id, dir, true)
       end
+    elseif exists then
+      pcall(setExitStub, id, dir, true)
     end
   end
   pcall(updateMap)
@@ -15263,13 +15330,9 @@ end
 function M.mapRoomId()
   local info = type(gmcp) == "table" and gmcp.room and gmcp.room.info
   if not info then return nil end
-  -- a room whose number is hidden (-99): its place on the temporary map Oven builds for the area
   local n = tonumber(info.num)
-  if (n or 0) <= 0 or M.tempMap then
-    local ok, id = pcall(M.tempOnRoom, info)
-    if (n or 0) <= 0 then return ok and id or nil end
-  end
-  return n
+  local ok, id = pcall(M.tempOnRoom, info)
+  return (ok and id) or (n and n > 0 and n or nil)
 end
 
 function M.onRoom()
@@ -15827,7 +15890,7 @@ function M.worldNote(info)
   if type(info) ~= "table" or type(info.coord) ~= "table" then return end
   local num, x, y = tonumber(info.num), tonumber(info.coord.x), tonumber(info.coord.y)
   local name = info.coord.name
-  if not (num and x and y and name) or num <= 0 then return end
+  if not (num and x and y and name) or num <= 0 or x < 0 or y < 0 or name == "_empty" then return end
   local w = W()
   local wild = tostring(info.wilds) == "true"
   M.worldHere = { map = name, x = x, y = y, room = num, wild = wild }
@@ -17299,6 +17362,7 @@ function M.worldOnRoom()
   local info = type(gmcp) == "table" and gmcp.room and gmcp.room.info
   pcall(M.worldNote, info)
   local wild = M.worldHere and M.worldHere.wild
+  if M.tempMap and M.tempMap.rooms[M.mapRoom] then wild = false end
   -- onto another map (a portal, a worldgate - not just under it): the map follows you there
   local onMap = M.worldHere and M.worldHere.map
   if onMap and M.worldLastMap and onMap ~= M.worldLastMap and not M.worldStacked(onMap, M.worldLastMap) then

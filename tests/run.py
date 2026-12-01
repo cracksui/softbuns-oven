@@ -1386,6 +1386,40 @@ def hidden_rooms_mapped():
     o.lua("addAreaName('Oven: Tower of Riga'); sbo.tempCleanup()")
     eq(o.ev("next(AREAS)"), None, "cleared at the start")
 
+    o.lua("""
+      function ARB(dir, num, name, exits)
+        if dir then sbo.tempNoteSend(dir) end
+        gmcp.room.info = {num = num, name = name, zone = "Domain of Arbaces", wilds = "false", exits = exits,
+          coord = {id = -1, name = "_empty", x = -1, y = -1}}
+        sbo.onRoom()
+      end
+      sbo.worldWasWild, sbo.mapMode = true, "world"
+      ARB(nil, "86834", "An Icy Chamber", {door = {exit = "_empty"}, n = -99, n_realnum = 82077})
+      ICY = sbo.mapRoom
+      assert(ROOMS[ICY] and not ROOMS[86834] and NAMES[ICY] == "An Icy Chamber")
+      assert(STUBS[ICY .. "n"] and sbo.mapMode == "local" and sbo.mapCenter == ICY)
+      assert(not sbo.worldHere or sbo.worldHere.map ~= "_empty")
+      ARB("n", -99, "A Hidden Room", {s = -99, s_realnum = 81001, e = -99, e_realnum = 82300})
+      NORTH = sbo.mapRoom
+      assert(ICY ~= NORTH and EXITS[ICY .. "n"] == NORTH and not STUBS[ICY .. "n"])
+      assert(not EXITS[NORTH .. "s"] and ROOMS[NORTH].y == ROOMS[ICY].y + 1)
+      ARB("s", "86834", "An Icy Chamber", {n = -99, n_realnum = 82077})
+      assert(sbo.mapRoom == ICY and EXITS[NORTH .. "s"] == ICY)
+      ARB(nil, "86834", "_empty", {n = -99, n_realnum = 82077})
+      assert(sbo.mapRoom == ICY and NAMES[ICY] == "An Icy Chamber")
+      ARB("n", "82080", "A Hidden Room", {s = -99, s_realnum = 81001, e = -99, e_realnum = 82300})
+      assert(sbo.mapRoom == NORTH)
+      ARB("e", "82077", "A Different Room", {w = "82080"})
+      assert(sbo.mapRoom ~= NORTH and EXITS[NORTH .. "e"] == sbo.mapRoom and EXITS[sbo.mapRoom .. "w"] == NORTH)
+      local permanent = addAreaName("Imported")
+      addRoom(90001); setRoomArea(90001, permanent); setRoomName(90001, "Imported room")
+      ARB(nil, "90001", "An altered name", {n = -99, n_realnum = 90002})
+      assert(sbo.mapRoom == 90001 and NAMES[90001] == "Imported room" and sbo.tempMap)
+      gmcp.room.info = {num = 27937, zone = "Sigil", name = "Street", wilds = "false"}
+      sbo.onRoom()
+      assert(not sbo.tempMap and not ROOMS[ICY] and not ROOMS[NORTH] and ROOMS[90001])
+    """)
+
 
 @test
 def world_map_follows_through_a_portal():
