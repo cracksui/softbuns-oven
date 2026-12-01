@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.140"
+M.version = "1.99.141"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -19682,9 +19682,7 @@ local function removeExit(room, cmd, expected)
       return say("couldn't clear the learned exit: " .. tostring(err))
     end
   end
-  refreshExits(mapped ~= nil)
-  say("removed '" .. cmd .. "' from #" .. room)
-  M.mapExitCommand(tostring(room))
+  return true, mapped ~= nil
 end
 
 local function addExit(room, dest, cmd)
@@ -19701,45 +19699,159 @@ local function addExit(room, dest, cmd)
   M.mapExitCommand(tostring(room))
 end
 
+local function exitEntries(room, query)
+  local byRoom = {}
+  local function put(from, cmd, to)
+    if not from or not to or not roomExists(from) then return end
+    byRoom[from] = byRoom[from] or {}
+    byRoom[from][cmd] = to
+  end
+  local saved = room and M.dbRows("SELECT room, cmd, dest FROM room_enters WHERE room = %s", room)
+    or M.dbRows("SELECT room, cmd, dest FROM room_enters")
+  for _, e in ipairs(saved) do put(tonumber(e.room), e.cmd, tonumber(e.dest)) end
+  local rooms = room and { [room] = true } or (getRooms and getRooms()) or {}
+  for from in pairs(rooms) do
+    from = tonumber(from)
+    if from then
+      for cmd, to in pairs(mapExits(from)) do put(from, cmd, tonumber(to)) end
+    end
+  end
+  local function label(id)
+    return "#" .. id .. (roomExists(id) and (" " .. (getRoomName(id) or "?")) or "")
+  end
+  local rows = {}
+  for from, commands in pairs(byRoom) do
+    local origin = label(from)
+    for cmd, to in pairs(commands) do
+      local dest = label(to)
+      local text = (cmd .. " " .. origin .. " " .. dest):lower()
+      if text:find(query, 1, true) then rows[#rows + 1] = { from = from, to = to, cmd = cmd, origin = origin, dest = dest } end
+    end
+  end
+  table.sort(rows, function(a, b)
+    if a.from == b.from then return a.cmd < b.cmd end
+    return a.from < b.from
+  end)
+  return rows
+end
+
+local function showExitList(room, query)
+  local page, selected, confirming, entry = 1, {}, false, nil
+  local rows = exitEntries(room, query)
+  local function prefill(text, usage)
+    if printCmdLine then printCmdLine(text) else say(text .. usage) end
+  end
+  local function label(text, action)
+    return { C.slot, text, action = action }
+  end
+  local width = M.cfg.window and M.viewCols() or columns("main")
+  local draw
+  local function remove(list)
+    local n, save = 0, false
+    for _, e in ipairs(list) do
+      local ok, mapped = removeExit(e.from, e.cmd, e.to)
+      if ok then n, save = n + 1, save or mapped end
+    end
+    if n > 0 then
+      refreshExits(save)
+      say(("removed %d special exit%s"):format(n, n == 1 and "" or "s"))
+    end
+    rows, selected, confirming = exitEntries(room, query), {}, false
+    draw()
+  end
+  draw = function()
+    local out = { header("map", "", width, room and ("Special exits from #" .. room) or "Special exits") }
+    local addFrom = room or M.mapRoom or M.currentRoom()
+    local prefix = "sbo map exits add " .. (addFrom and (addFrom .. " ") or "")
+    local add = label(room and "[Add]" or "[Add exit]", function()
+      prefill(prefix, (addFrom and "" or "<from> ") .. "<to> <command>")
+    end)
+    if room then
+      out[#out + 1] = { { C.item, getRoomName(room) or "?" }, { C.dim, "  " }, add }
+    else
+      out[#out + 1] = { label("[Search]", function() prefill("sbo map exits find ", "<text>") end), { C.dim, "  " }, add }
+      if query ~= "" then
+        out[#out + 1] = { { C.dim, "Filter · " .. query .. "  " }, label("[Clear]", function() M.mapExitCommand("") end) }
+      end
+    end
+    local chosen = {}
+    for _, e in ipairs(rows) do if selected[e] then chosen[#chosen + 1] = e end end
+    if #rows > 0 then
+      out[#out + 1] = {
+        label("[Select all matches]", function() for _, e in ipairs(rows) do selected[e] = true end; confirming = false; draw() end),
+        { C.dim, "  " }, label("[Clear selection]", function() selected, confirming = {}, false; draw() end),
+      }
+    end
+    if #chosen > 0 then
+      local action = confirming and label("[Confirm removal]", function() remove(chosen) end)
+        or label("[Remove selected]", function() confirming = true; draw() end)
+      local controls = { { C.num, #chosen .. " selected  " }, action }
+      if confirming then
+        controls[#controls + 1] = { C.dim, "  " }
+        controls[#controls + 1] = label("[Cancel]", function() confirming = false; draw() end)
+      end
+      out[#out + 1] = controls
+    end
+    local size = 20
+    local pages = math.max(1, math.ceil(#rows / size))
+    page = math.min(page, pages)
+    local first, last = (page - 1) * size + 1, math.min(#rows, page * size)
+    if #rows == 0 then
+      out[#out + 1] = { { C.dim, room and "No special exits from this room." or "No matching special exits." } }
+    else
+      local nav = { { C.dim, ("%d–%d of %d  "):format(first, last, #rows) } }
+      if page > 1 then nav[#nav + 1] = label("[Previous] ", function() page = page - 1; draw() end) end
+      if page < pages then nav[#nav + 1] = label("[Next]", function() page = page + 1; draw() end) end
+      out[#out + 1] = nav
+    end
+    for i = first, last do
+      local e = rows[i]
+      out[#out + 1] = {
+        label(selected[e] and "[x] " or "[ ] ", function() selected[e], confirming = not selected[e], false; draw() end),
+        { C.key, e.cmd }, { C.dim, "  " },
+        { C.slot, "[Remove]", action = function() remove({e}) end, hint = "Remove '" .. e.cmd .. "' from #" .. e.from },
+      }
+      local route = { { C.dim, "    " } }
+      if not room then
+        route[#route + 1] = label(e.origin, function() M.mapShow(e.from) end)
+        route[#route + 1] = { C.dim, " → " }
+      end
+      route[#route + 1] = label(e.dest, roomExists(e.to) and function() M.mapShow(e.to) end or nil)
+      out[#out + 1] = route
+    end
+    if entry and M.viewHist[M.viewPos] == entry and M.cfg.window then
+      entry.lines = out
+      M.viewShow()
+    else
+      M.viewOut(out)
+      local current = M.viewHist[M.viewPos]
+      if current and current.lines == out then entry = current end
+    end
+  end
+  draw()
+end
+
 function M.mapExitCommand(args)
   args = trim(args or "")
-  local function usage() return say("sbo map exits [room] · sbo map exits add <from> <to> <command> · sbo map exits remove <from> <command>") end
+  local function usage() return say("sbo map exits [room|find <text>] · sbo map exits add <from> <to> <command> · sbo map exits remove <from> <command>") end
+  if args == "" then return showExitList(nil, "") end
   local verb, rest = args:match("^(%a+)%s+(.+)$")
+  if verb == "find" then return showExitList(nil, rest:lower()) end
   local room, dest, cmd
   if verb == "add" then room, dest, cmd = rest:match("^(%d+)%s+(%d+)%s+(.+)$")
   elseif verb == "remove" then room, cmd = rest:match("^(%d+)%s+(.+)$")
-  elseif args == "" then room = M.mapRoom or M.currentRoom()
   else room = args:match("^(%d+)$") end
   room = tonumber(room)
   if not room then return usage() end
   if not roomExists(room) then return say("room #" .. room .. " isn't on the map") end
   if verb == "add" then return addExit(room, tonumber(dest), cmd) end
-  if verb == "remove" then return removeExit(room, cmd) end
-
-  local exits = {}
-  for _, exit in ipairs(M.roomEntersOf(room)) do exits[exit.cmd] = exit.to end
-  for command, to in pairs(mapExits(room)) do exits[command] = tonumber(to) end
-  local commands = {}
-  for command in pairs(exits) do commands[#commands + 1] = command end
-  table.sort(commands)
-  local width = M.cfg.window and M.viewCols() or columns("main")
-  local out = { header("map", "", width, "Special exits from #" .. room),
-    { { C.item, getRoomName(room) or "?" }, { C.dim, "  " }, { C.slot, "[Add]", action = function()
-      local prefix = "sbo map exits add " .. room .. " "
-      if printCmdLine then printCmdLine(prefix) else say(prefix .. "<to> <command>") end
-    end } } }
-  if #commands == 0 then out[#out + 1] = { { C.dim, "No special exits from this room." } } end
-  for _, command in ipairs(commands) do
-    local to = exits[command]
-    local label = "#" .. to .. (roomExists(to) and (" " .. (getRoomName(to) or "?")) or "")
-    out[#out + 1] = {
-      { C.key, command }, { C.dim, " → " },
-      { C.slot, label, action = roomExists(to) and function() M.mapShow(to) end or nil },
-      { C.dim, "  " }, { C.slot, "[Remove]", action = function() removeExit(room, command, to) end,
-        hint = "Remove '" .. command .. "' from #" .. room },
-    }
+  if verb == "remove" then
+    local ok, mapped = removeExit(room, cmd)
+    if not ok then return end
+    refreshExits(mapped)
+    say("removed '" .. cmd .. "' from #" .. room)
   end
-  M.viewOut(out)
+  showExitList(room, "")
 end
 end
 
@@ -24509,7 +24621,7 @@ M.CMDS = {
       if old[w] then return M.oldCommand("map", "map " .. r, r) end
       return M.placesFind(r)
     end, subs = {
-    { name = "exits", args = "[{room}]|add {from} {to} {command}|remove {from} {command}",
+    { name = "exits", args = "[{room}|find {text}]|add {from} {to} {command}|remove {from} {command}",
       desc = "view, add or remove learned special exits", run = M.mapExitCommand },
     { name = "find", args = "{what|#}", desc = "NPCs, tags, rooms, nearest first (#: centre the map)",
       run = function(r) return M.placesFind(r) end },

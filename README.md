@@ -269,7 +269,9 @@ sbo go {what}                to a trainer, shop, quest, NPC, place, room #,
                              bookmark, or a "where is" feature (food, bank…):
                              the way that costs the least stamina (below)
 sbo wait <mob> <command>      check this room every five seconds and run the command once when the mob appears
-sbo map exits [room]         list special exits from this room or a specified room ID
+sbo map exits [room]         list special exits across the map or from one room
+sbo map exits find <text>    search commands and both ends of an exit
+                             select matches, then Remove selected and confirm once
 sbo map exits add <from> <to> <command>
 sbo map exits remove <from> <command>
 sbo go resume                replan a stopped route from your current room

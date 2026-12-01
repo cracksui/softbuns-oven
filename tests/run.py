@@ -3794,7 +3794,7 @@ def map_exit_manager_adds_and_removes_exact_edges():
       sbo.mapRoom = 28024
       sbo.dbx([[INSERT INTO room_enters (room, cmd, dest) VALUES
         (28024, 'softbuns', 5836), (28024, 'enter stairs', 200), (3324605, 'softbuns', 5836)]])
-      sbo.command("map exits")
+      sbo.command("map exits 28024")
       function action(label, hint)
         for _, row in ipairs(EXIT_ROWS) do
           for _, seg in ipairs(row) do
@@ -3825,6 +3825,48 @@ def map_exit_manager_adds_and_removes_exact_edges():
       sbo.command("map exits remove 3324605 softbuns")
       assert(SAVES == 3 and not MAP_EXITS[3324605].softbuns)
       assert(not sbo.dbRow("SELECT dest FROM room_enters WHERE room = 3324605 AND cmd = 'softbuns'"))
+    """)
+
+
+@test
+def map_exit_manager_removes_selected_matches_in_one_save():
+    o = Oven()
+    o.lua("""
+      local rooms = {[500] = {}, [501] = {}}
+      for id = 100, 120 do rooms[id] = {["chat enter"] = 500, ["enter portal"] = 501} end
+      MAPSTUB(rooms)
+      removeSpecialExit = function(room, cmd) MAP_EXITS[room][cmd] = nil end
+      getRoomName = function(id) return "Room " .. id end
+      printCmdLine = function(text) PREFILL = text end
+      SAVES = 0
+      saveMap = function() SAVES = SAVES + 1; return true end
+      sbo.viewOut = function(rows) EXIT_ROWS = rows end
+      sbo.dbx("INSERT INTO room_enters (room, cmd, dest) VALUES (110, 'chat enter', 500)")
+      local function click(label)
+        for _, row in ipairs(EXIT_ROWS) do
+          for _, seg in ipairs(row) do
+            if seg[2] == label and seg.action then return seg.action() end
+          end
+        end
+        error("missing " .. label)
+      end
+      sbo.command("map exits")
+      click("[Search]")
+      assert(PREFILL == "sbo map exits find ")
+      sbo.command("map exits find CHAT")
+      click("[Next]")
+      click("[ ] ")
+      click("[Remove selected]")
+      assert(SAVES == 0 and MAP_EXITS[120]["chat enter"] == 500)
+      click("[Cancel]")
+      click("[Select all matches]")
+      click("[Remove selected]")
+      assert(SAVES == 0)
+      click("[Confirm removal]")
+      assert(SAVES == 1 and not sbo.dbRow("SELECT dest FROM room_enters WHERE room = 110"))
+      for id = 100, 120 do
+        assert(not MAP_EXITS[id]["chat enter"] and MAP_EXITS[id]["enter portal"] == 501)
+      end
     """)
 
 
