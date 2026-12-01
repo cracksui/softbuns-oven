@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.147"
+M.version = "1.99.148"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -2611,6 +2611,36 @@ function M.noteTrain(raw)
   return true
 end
 
+function M.skillTrainingText(pct, ability)
+  local cap = ability and ability.trainCap or 100
+  if pct >= cap then return "Training maxed" end
+  local rate = ability and ability.practice
+  local function baseCost(target)
+    return rate and ("~" .. commaNum(math.ceil((target - pct) * rate - 1e-9)) .. " pr")
+      or "? pr"
+  end
+  if cap <= 75 or (ability and ability.fullEfficacy) then
+    return "To " .. cap .. "% (base rate) " .. baseCost(cap)
+  end
+  local tiers = {}
+  if pct < 75 then tiers[#tiers + 1] = "to 75% " .. baseCost(75) end
+  local function mastery(from, to)
+    local first = math.max(pct, from)
+    if first >= to then return end
+    local cost = first .. "–" .. to .. "% ? pr"
+    local gold = to - math.max(first, 85)
+    local velocity = to - math.max(first, 90)
+    local glacius = to - math.max(first, 95)
+    if gold > 0 then cost = cost .. " + " .. commaNum(gold * 50000) .. " gp" end
+    if velocity > 0 then cost = cost .. " + " .. velocity .. " velocity" end
+    if glacius > 0 then cost = cost .. " + " .. glacius .. " Glacius" end
+    tiers[#tiers + 1] = cost
+  end
+  mastery(75, math.min(cap, 95))
+  mastery(95, cap)
+  return table.concat(tiers, "  ·  ")
+end
+
 function M.formatters.skills(raw, width)
   local tr = M.parseTrain(raw)
   if tr then
@@ -2628,14 +2658,14 @@ function M.formatters.skills(raw, width)
       row[#row + 1] = { C.num, string.format("%12s ", r.cur .. "/" .. r.max) }
       addAll(row, M.gauge(r.cur, r.max, gw, vitals[r.name] and C.slot or nil))
       row[#row + 1] = { afford > 0 and C.plus or C.dim, string.format("%7d", r.cost) }
-      if full then row[#row + 1] = { C.dim, "   maxed" }
-      elseif afford > 0 then row[#row + 1] = { C.plus, "   ×" .. afford }
-      end
+      local remaining = r.max - r.cur
+      local total = full and "maxed" or (remaining == 1 and commaNum(r.cost) .. " pr"
+        or (vitals[r.name] and "? pr" or "~" .. commaNum(remaining * r.cost) .. " pr"))
+      row[#row + 1] = { C.dim, full and "   maxed" or "   to max " .. total }
       out[#out + 1] = row
     end
     blank(out)
-    out[#out + 1] = { { C.dim, "cost in practices  ·  ×N = how many times you can train it with " }, { C.num, tostring(prac) },
-                      { C.dim, " practices" } }
+    out[#out + 1] = { { C.dim, "Cost shown for next training · ~ estimate at current rate · ? total unknown" } }
     return out, "Train  (" .. prac .. " practices)"
   end
 
@@ -2658,6 +2688,11 @@ function M.formatters.skills(raw, width)
       .. (tbl.kind == "spells" and string.format("%7s", "SP cost") or "")
       .. string.format("%12s", "Complexity") .. "  Learned" } }
     local usual = usualColour(tbl.rows)
+    M.loadAbilityHelp()
+    local abilityCosts = {}
+    for name, ability in pairs(M.cfg.abilities or {}) do
+      abilityCosts[ability.practiceName or name] = ability
+    end
     for _, r in ipairs(tbl.rows) do
       local row = { starSeg(r.rec) }
       addAll(row, nameSegs(r, r.rec, usual))
@@ -2667,8 +2702,17 @@ function M.formatters.skills(raw, width)
       row[#row + 1] = { C.dim, string.format("%11d%%  ", r.cmplx) }
       addAll(row, learnedSegs(r.lrnd, gw))
       out[#out + 1] = row
+      local skill = skillKey(r.name)
+      local ability = abilityCosts[skill] or (M.cfg.abilities or {})[skill]
+      local cost = M.skillTrainingText(r.lrnd, ability)
+      if segLen(row) + ulen(cost) + 3 <= width then
+        row[#row + 1] = { C.dim, "   " .. cost }
+      else
+        addAll(out, wrapWords(cost, width, 4, C.dim))
+      end
     end
     blank(out)
+    out[#out + 1] = { { C.dim, "pr = practices · ~ estimate · ? rate unknown (see HELP PRACTICE)" } }
     -- the game's own footer lines (colour key etc.), in its colours
     for _, o in ipairs(tbl.footer.other or {}) do
       out[#out + 1] = M.runsExact(o[2], o[1]) or { { C.dim, o[1] } }
@@ -9531,7 +9575,7 @@ local SKILL_STAT = { kick = "damage-kick", bash = "damage-bash", feeding = "dama
   throw = "damage-throw", throwing = "damage-throw", backstab = "damage-backstab", sweep = "damage-sweep",
   charge = "damage-charge", grapple = "damage-grapple" }
 
--- one help page → its numbers, if it deals damage
+-- one help page → training and combat numbers
 function M.parseAbilityHelp(lines)
   local a = {}
   for _, l in ipairs(lines or {}) do
@@ -9544,6 +9588,9 @@ function M.parseAbilityHelp(lines)
     a.time = a.time or tonumber(t:match("(%d+) second cast time") or t:match("(%d+) second usage time"))
     a.cooldown = a.cooldown or tonumber(t:match("^%*Cooldown:%s*(%d+) seconds"))
     a.practice = a.practice or tonumber(t:match("^%*Costs ([%d%.]+) practices per percent learned"))
+    a.fullEfficacy = a.fullEfficacy or t:match("^%*This .- can be practiced to 100%% efficacy%.") ~= nil
+    a.trainCap = a.trainCap or tonumber(t:match("^%*This .- can only be practiced to (%d+)%%"))
+    a.practiceName = a.practiceName or t:match("^%*'(.-)' is available for practice from the shop:")
     local types, base = t:match("^%*Deals ([%a/]+) %(([%d%.]+) base%) damage")
     if types then a.types, a.base = types, tonumber(base) end
     if not a.types then a.types = t:match("^%*Deals ([%a/]+) damage") or a.types end
@@ -9552,7 +9599,7 @@ function M.parseAbilityHelp(lines)
     local tags = t:match("^%*Tags:%s*(.+)$")
     if tags then a.tags = tags end
   end
-  if not a.name or not a.types then return nil end
+  if not a.name or not (a.types or a.practice or a.fullEfficacy or a.trainCap) then return nil end
   -- "PRESSURE POINTS" / "SITTING, RESTING…": the skill's name as you'd type it
   a.name = a.name:lower():gsub("^dodging attacks$", "dodge")
   return a
@@ -9580,14 +9627,17 @@ function M.abilitiesFromHelpFile()
   f:close()
 end
 
--- your attack abilities: the ones Oven knows about that you've learned
-function M.myAbilities()
-  -- read again whenever Oven learns to read more from the pages (2: practice costs)
-  local READER = 2
+function M.loadAbilityHelp()
+  local READER = 3
   if M.cfg.abilitiesRead ~= READER then
     M.cfg.abilitiesRead = READER
     pcall(M.abilitiesFromHelpFile)
   end
+end
+
+-- your attack abilities: the ones Oven knows about that you've learned
+function M.myAbilities()
+  M.loadAbilityHelp()
   local out = {}
   local skills = M.cfg.skills or {}
   for name, a in pairs(M.cfg.abilities or {}) do

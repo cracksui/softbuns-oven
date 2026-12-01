@@ -2459,6 +2459,39 @@ def practice_dummy():
 
 
 @test
+def training_cost_breakdowns():
+    o = Oven()
+    o.lua("""sbo.cfg.abilitiesRead = 3
+      sbo.noteAbilityHelp({"[1335 ] HIDING", "*Technical proficiency (30% complexity)",
+        "*Costs 2.5 practices per percent learned.", "*This proficiency can be practiced to 100% efficacy.",
+        "*'hide' is available for practice from the shop: 'Basic Combat Training'."})
+      sbo.noteAbilityHelp({"[42 ] WARD", "*Abjuration spell (20% complexity)",
+        "*Costs 2.5 practices per percent learned."})
+      function TEXT(raw)
+        local lines = sbo.formatters.skills(raw, 78)
+        local words = {}
+        for _, line in ipairs(lines) do
+          for _, seg in ipairs(line) do words[#words + 1] = seg[2] end
+        end
+        return (table.concat(words, " "):gsub("%s+", " "))
+      end
+      local prof = TEXT({"[ # ] [ Proficiency Name ]", "1 hide  TEC 30% 75%"})
+      assert(prof:find("To 100% (base rate) ~63 pr", 1, true), prof)
+      local spell = TEXT({"[ # ] [ Spell Name ]", "1 ward  ABJ 10 20% 70%"})
+      assert(spell:find("to 75% ~13 pr", 1, true), spell)
+      assert(spell:find("75–95% ? pr + 500,000 gp + 5", 1, true), spell)
+      assert(spell:find("95–100% ? pr + 250,000 gp + 5 velocity + 5 Glacius", 1, true), spell)
+      local mastery = sbo.skillTrainingText(98, sbo.cfg.abilities.ward)
+      assert(mastery == "98–100% ? pr + 100,000 gp + 2 velocity + 2 Glacius", mastery)
+      assert(sbo.skillTrainingText(70, {practice = 2, trainCap = 75}) == "To 75% (base rate) ~10 pr")
+      local train = TEXT({"You have 100 practice sessions.", "Attribute Name Current Stat Practice Cost",
+        "personality 8/10 80", "luck 9/10 80", "hp 1646/2000 30"})
+      assert(train:find("to max ~160 pr", 1, true) and train:find("to max 80 pr", 1, true)
+        and train:find("to max ? pr", 1, true), train)
+    """)
+
+
+@test
 def training_advice():
     o = Oven()
     o.lua("""sbo.cfg.char = { class = 'monk', race = 'sahuagin', stats = {
