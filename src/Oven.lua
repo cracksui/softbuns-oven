@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.135"
+M.version = "1.99.136"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -17519,8 +17519,22 @@ function M.mapSearchLight(all)
       here = here + 1
     end
   end
+  local hadMatches = M.mapSearchCount and M.mapSearchCount.all > 0
   M.mapSearchCount = { here = here, all = #all }
   M.mapSearchDraw()
+  local result = M.mapSearchResult
+  if result then
+    result.entry.lines = M.mapSearchRows(q, all, result.width)
+    if M.cfg.window and M.viewHist[M.viewPos] == result.entry then
+      local detached = M.tabIsOut("view")
+      local panel = detached and M.tabWins.view or M.container
+      if panel and not panel.hidden and (not M.cfg.tabs or M.tabOn == "view" or detached) then M.viewShow()
+      else M.viewStale = true end
+    end
+    if not hadMatches and #all == 1 and M.mapMode == "local" and result.at == M.mapRoom then
+      M.mapSearchShow(all[1])
+    end
+  end
 end
 function M.mapSearchDraw()
   if not M.mapSearchStatus then return end
@@ -17536,30 +17550,7 @@ function M.mapSearchDraw()
   end
   M.mapSearchStatus:echo(text)
 end
--- the box: a search lights up and lists; empty (or ×) clears
-function M.mapSearch(q)
-  q = trim(q or "")
-  if q == "" then
-    M.mapSearchQuery, M.mapSearchCount = nil, nil
-    pcall(M.worldSearch, "")
-    return M.mapSearchLight()
-  end
-  M.mapSearchQuery = q
-  if tonumber(q) then
-    local id = tonumber(q)
-    if not roomExists(id) then M.mapSearchLight({}); return M.say("room #" .. id .. " isn't on the map") end
-    M.mapSearchShow(id)
-    return M.mapSearchLight({id})
-  end
-  local all = M.mapSearchRooms(q)
-  M.mapSearchLight(all)
-  if M.mapMode == "world" then
-    local okW, n = pcall(M.worldSearch, q)
-    if okW and M.mapSearchCount then M.mapSearchCount.here = n or 0; pcall(M.mapSearchDraw) end
-    return M.placesFind(q)
-  end
-  if #all == 1 then M.mapSearchShow(all[1]) end
-  local width = M.cfg.window and M.viewCols() or columns("main")
+function M.mapSearchRows(q, all, width)
   local out = { header("map", "", width, ("Find %s (%d)"):format(q, #all)) }
   if #all == 0 then out[#out + 1] = { { C.dim, "No matching rooms." } } end
   for _, id in ipairs(all) do
@@ -17573,7 +17564,35 @@ function M.mapSearch(q)
     }
     if floor ~= "" then out[#out + 1] = { { C.dim, "  " .. floor } } end
   end
-  M.viewOut(out)
+  return out
+end
+
+-- the box: a search lights up and lists; empty (or ×) clears
+function M.mapSearch(q)
+  q = trim(q or "")
+  M.mapSearchResult = nil
+  if q == "" then
+    M.mapSearchQuery, M.mapSearchCount = nil, nil
+    pcall(M.worldSearch, "")
+    return M.mapSearchLight()
+  end
+  M.mapSearchQuery = q
+  local all = M.mapSearchRooms(q)
+  M.mapSearchLight(all)
+  if tonumber(q) and #all == 0 then return M.say("room #" .. q .. " isn't on the map") end
+  if M.mapMode == "world" and not tonumber(q) then
+    local okW, n = pcall(M.worldSearch, q)
+    if okW and M.mapSearchCount then M.mapSearchCount.here = n or 0; pcall(M.mapSearchDraw) end
+    return M.placesFind(q)
+  end
+  if #all == 1 then M.mapSearchShow(all[1]) end
+  local width = M.cfg.window and M.viewCols() or columns("main")
+  local rows = M.mapSearchRows(q, all, width)
+  M.viewOut(rows)
+  local entry = M.viewHist[M.viewPos]
+  if M.cfg.window and entry and entry.lines == rows then
+    M.mapSearchResult = { entry = entry, width = width, at = M.mapRoom }
+  end
 end
 
 -- A floor change within one area changes which highlighted rooms are visible.
@@ -17647,7 +17666,10 @@ end
 function M.centerOn(id, search)
   if not id or not roomExists(id) then return end
   M.mapCenter, M.mapSearchFocus = id, search and id or nil
-  if search then centerview(id, false) else centerview(id) end
+  if search then
+    local ok, shown = pcall(centerview, id, false)
+    if not ok or not shown then centerview(id) end
+  else centerview(id) end
   if M.mapSearchFollow then M.mapSearchFollow() end
   pcall(M.drawMapHeader)
 end

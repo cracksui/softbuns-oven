@@ -1756,7 +1756,7 @@ def map_search_switches_floors_and_keeps_character_floor_separate():
       sbo.mapFloorLabel = {echo = function(_, s) FLOORS = s end, hide = function() end, show = function() end}
       sbo.mapSearchStatus = {echo = function(_, s) SEARCH = s end}
       sbo.viewOut = function(rows) RESULTS = rows end
-      centerview = function(id, move) SHOWN, MOVE = id, move end
+      centerview = function(id, move) SHOWN, MOVE = id, move; return true end
       local function here(id)
         gmcp.room = {info = {num = tostring(id), name = names[id], wilds = "false", zone = "Tower"}}
         sbo.onRoom()
@@ -1787,6 +1787,39 @@ def map_search_switches_floors_and_keeps_character_floor_separate():
       assert(SHOWN == 105 and FLOORS == "Viewing +1 · You +1")
       sbo.mapSearch("103")
       assert(SHOWN == 103 and sbo.mapSearchCount.all == 1)
+    """)
+
+
+@test
+def map_search_refreshes_stale_inspector_results():
+    o = Oven()
+    o.lua(r"""
+      roomExists = function(id) return id == 40369 or id == 40370 end
+      getRoomArea = function() return 83 end
+      getRoomAreaName = function() return "Mount Vesuvius" end
+      getRoomCoordinates = function(id) return 0, 0, id == 40369 and -7 or -6 end
+      getRoomName = function(id) return id == 40369 and "A Gang of Thieves" or "A Path" end
+      sbo.runTargets = function() return {} end
+      searchRoom = function() return KNOWN and {[40369] = "A Gang of Thieves"} or {} end
+      centerview = function(id, move)
+        if move == false then return nil, "pan unavailable" end
+        SHOWN = id
+      end
+      sbo.cfg.window = true
+      sbo.mapMode, sbo.mapRoom = "local", 40370
+      function result(entry) return table.concat(sbo.segsToDecho(entry.lines), "\n") end
+      sbo.mapSearch("gang of thieves")
+      SEARCH = sbo.viewHist[sbo.viewPos]
+      assert(result(SEARCH):find("No matching rooms.", 1, true))
+      KNOWN = true
+      sbo.mapSearchLight()
+      assert(sbo.viewHist[sbo.viewPos] == SEARCH and SHOWN == 40369)
+      assert(result(SEARCH):find("A Gang of Thieves", 1, true))
+      assert(result(SEARCH):find("Floor -7", 1, true))
+      assert(not result(SEARCH):find("No matching rooms.", 1, true))
+      assert(sbo.mapSearchCount.here == 1 and sbo.mapSearchCount.all == 1)
+      sbo.mapSearch("40369")
+      assert(result(sbo.viewHist[sbo.viewPos]):find("A Gang of Thieves", 1, true))
     """)
 
 
