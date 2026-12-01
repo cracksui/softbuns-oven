@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.137"
+M.version = "1.99.138"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -17482,6 +17482,11 @@ function M.mapShownArea()
   local id = M.mapCenter or M.mapRoom
   return id and roomExists(id) and getRoomArea(id) or nil
 end
+function M.mapPlayerArea()
+  local id = M.mapRoom
+  local area = id and roomExists(id) and tonumber(getRoomArea(id))
+  if area and area > 0 then return area end
+end
 -- every room matching, anywhere on the map
 function M.mapSearchRooms(q)
   local ids, seen = {}, {}
@@ -17508,7 +17513,7 @@ function M.mapSearchLight(all)
   if not q then M.mapSearchArea, M.mapSearchFloor = nil, nil; return M.mapSearchDraw() end
   local area = M.mapShownArea()
   local floor = M.mapFloor(M.mapCenter or M.mapRoom)
-  M.mapSearchArea, M.mapSearchFloor = area, floor
+  M.mapSearchArea, M.mapSearchFloor, M.mapSearchPlayerArea = area, floor, M.mapPlayerArea()
   all = all or M.mapSearchRooms(q)
   local here = 0
   for _, id in ipairs(all) do
@@ -17553,17 +17558,21 @@ end
 function M.mapSearchRows(q, all, width)
   local out = { header("map", "", width, ("Find %s (%d)"):format(q, #all)) }
   if #all == 0 then out[#out + 1] = { { C.dim, "No matching rooms." } } end
+  local here, elsewhere = M.mapPlayerArea(), {}
   for _, id in ipairs(all) do
     local name = getRoomName(id) or ("#" .. id)
-    local area = M.areaNameOf(getRoomArea(id))
+    local areaID = getRoomArea(id)
+    local area = M.areaNameOf(areaID)
     local floor = M.mapFloorLabelText(id)
-    out[#out + 1] = {
+    local rows = here and areaID == here and out or elsewhere
+    rows[#rows + 1] = {
       { C.slot, name, action = function() M.mapSearchShow(id) end, hint = "Show " .. name .. " on its floor" },
       { C.dim, " · #" .. id .. (area and (" · " .. area) or "") },
       { C.slot, "  go ▸", action = function() M.mapWalkTo(id) end, hint = "Go to " .. name },
     }
-    if floor ~= "" then out[#out + 1] = { { C.dim, "  " .. floor } } end
+    if floor ~= "" then rows[#rows + 1] = { { C.dim, "  " .. floor } } end
   end
+  addAll(out, elsewhere)
   return out
 end
 
@@ -17598,7 +17607,8 @@ end
 -- A floor change within one area changes which highlighted rooms are visible.
 function M.mapSearchFollow()
   if M.mapSearchQuery and (M.mapShownArea() ~= M.mapSearchArea
-      or M.mapFloor(M.mapCenter or M.mapRoom) ~= M.mapSearchFloor) then pcall(M.mapSearchLight) end
+      or M.mapFloor(M.mapCenter or M.mapRoom) ~= M.mapSearchFloor
+      or M.mapPlayerArea() ~= M.mapSearchPlayerArea) then pcall(M.mapSearchLight) end
 end
 
 function M.mapZoom(factor)

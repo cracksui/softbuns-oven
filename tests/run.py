@@ -1746,7 +1746,10 @@ def map_search_switches_floors_and_keeps_character_floor_separate():
       getRoomArea = function(id) return id == 104 and 2 or 1 end
       getRoomAreaName = function(id) return id == 1 and "Tower" or "Other Tower" end
       getRoomName = function(id) return names[id] end
-      sbo.runTargets = function() return {} end
+      sbo.runTargets = function(q)
+        if q == "study" then return {{id = 104}, {id = 103}, {id = 102}} end
+        return {}
+      end
       searchRoom = function(q)
         if q == "upper" then return {[102] = names[102]} end
         if q == "study" then return {[102] = names[102], [103] = names[103], [104] = names[104]} end
@@ -1767,7 +1770,10 @@ def map_search_switches_floors_and_keeps_character_floor_separate():
       assert(SEARCH:find("1 on floor", 1, true))
       here(101)
       assert(SHOWN == 102)
+      sbo.mapSearchShow(104)
       sbo.mapSearch("study")
+      assert(RESULTS[2][1][2] == "Lower Study" and RESULTS[4][1][2] == "Upper Study"
+        and RESULTS[6][1][2] == "Distant Study")
       local actions, labels = {}, {}
       for _, row in ipairs(RESULTS) do
         for _, seg in ipairs(row) do
