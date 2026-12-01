@@ -6594,6 +6594,34 @@ def new_rigel_exit_keeps_the_route_to_tellerium():
 
 
 @test
+def sigil_south_gate_exit_reply_reaches_route_handler():
+    o = Oven()
+    o.lua("""
+      MAPSTUB({[27964] = {n = 27945}, [27945] = {s = 27964}, [47000] = {}})
+      getRoomArea = function() return 2 end
+      getRoomAreaName = function() return "Sigil" end
+      sbo.dbx([[INSERT INTO entrances (wild, room, cmd, out) VALUES (3908670, 27964, 'n', 's')]])
+      SENT = {}
+      send = function(cmd)
+        SENT[#SENT + 1] = cmd
+        sbo.onSend("sysDataSendRequest", cmd)
+      end
+      sbo.cfg.promptPattern = "<%d+hp"
+      sbo.mapRoom = 27964
+      gmcp.room = {info = {num = "27964", zone = "Sigil", wilds = "false", exits = {s = "3908670", n = "27945"}}}
+      sbo.recallToAsk = function() return false end
+      sbo.planTrip = function()
+        return {cost = 3, gold = 0, legs = {{kind = "whereout", from = 27964, to = 3908670}}}
+      end
+      sbo.tripStart({47000})
+      assert(SENT[1] == "where is exit" and sbo.cap.kind == "where")
+    """)
+    o.feed("It is right in front of you.", "<1722hp 1917sp 1546st>")
+    o.lua("runTimers()")
+    assert list(o.ev("SENT").values())[:2] == ["where is exit", "s"]
+
+
+@test
 def walk_rest_by_terrain():
     # a walk in a place: roads and floors (learned there, or the terrain table's), not the wilds' average - swimming
     # and mountains made that 10.5 a room; a walk through the wilds: the planner's stamina for its path

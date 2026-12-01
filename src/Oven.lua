@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.133"
+M.version = "1.99.134"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -12095,6 +12095,7 @@ M.shapes = {
   end,
   where = function(t, l)
     return t:match("^Where is what%?") or t:match("^You sense that ") or t:match("^When you do find")
+      or t == "It is right in front of you."
       or (l:match("^[%w%-]+%s%s") and not t:match("[%.!?']$")) or t:match("^[%w%-]+$") ~= nil
   end,
   shop = function(t)
