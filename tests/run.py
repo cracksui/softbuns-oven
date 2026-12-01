@@ -3741,6 +3741,56 @@ def map_search_box():
 
 
 @test
+def map_exit_manager_adds_and_removes_exact_edges():
+    o = Oven()
+    o.lua("""
+      MAPSTUB({[28024] = {softbuns = 5836, ["enter panel"] = 200},
+        [3324605] = {softbuns = 5836}, [5836] = {}, [200] = {}, [201] = {}})
+      addSpecialExit = function(room, dest, cmd) MAP_EXITS[room][cmd] = dest end
+      removeSpecialExit = function(room, cmd) MAP_EXITS[room][cmd] = nil end
+      getRoomName = function(id) return "Room " .. id end
+      printCmdLine = function(text) PREFILL = text end
+      SAVES = 0
+      saveMap = function() SAVES = SAVES + 1; return true end
+      sbo.viewOut = function(rows) EXIT_ROWS = rows end
+      sbo.mapRoom = 28024
+      sbo.dbx([[INSERT INTO room_enters (room, cmd, dest) VALUES
+        (28024, 'softbuns', 5836), (28024, 'enter stairs', 200), (3324605, 'softbuns', 5836)]])
+      sbo.command("map exits")
+      function action(label, hint)
+        for _, row in ipairs(EXIT_ROWS) do
+          for _, seg in ipairs(row) do
+            if seg[2] == label and (not hint or seg.hint == hint) then return seg.action end
+          end
+        end
+      end
+      action("[Add]")()
+      assert(PREFILL == "sbo map exits add 28024 ")
+      local remove = action("[Remove]", "Remove 'softbuns' from #28024")
+      assert(remove and action("[Remove]", "Remove 'enter stairs' from #28024"))
+      MAP_EXITS[28024].softbuns = 201
+      remove()
+      assert(SAVES == 0 and MAP_EXITS[28024].softbuns == 201)
+      MAP_EXITS[28024].softbuns = 5836
+      sbo.roomGraph()
+      remove()
+      assert(SAVES == 1 and not sbo.roomGraphCache)
+      assert(not MAP_EXITS[28024].softbuns and MAP_EXITS[28024]["enter panel"] == 200)
+      assert(MAP_EXITS[3324605].softbuns == 5836)
+      assert(not sbo.dbRow("SELECT dest FROM room_enters WHERE room = 28024 AND cmd = 'softbuns'"))
+      action("[Remove]", "Remove 'enter stairs' from #28024")()
+      assert(SAVES == 1 and not sbo.dbRow("SELECT dest FROM room_enters WHERE cmd = 'enter stairs'"))
+      sbo.command("map exits add 28024 201 enter trapdoor")
+      assert(SAVES == 2 and MAP_EXITS[28024]["enter trapdoor"] == 201)
+      sbo.command("map exits add 28024 200 enter trapdoor")
+      assert(SAVES == 2 and MAP_EXITS[28024]["enter trapdoor"] == 201)
+      sbo.command("map exits remove 3324605 softbuns")
+      assert(SAVES == 3 and not MAP_EXITS[3324605].softbuns)
+      assert(not sbo.dbRow("SELECT dest FROM room_enters WHERE room = 3324605 AND cmd = 'softbuns'"))
+    """)
+
+
+@test
 def map_reset_current_automap():
     o = Oven()
     o.lua("""roomExists = function() return false end

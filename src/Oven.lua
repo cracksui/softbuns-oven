@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.136"
+M.version = "1.99.137"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -19640,6 +19640,99 @@ function M.wayLearn(prev, here, id, cmd)
   end
 end
 
+-- Merge the mapper's special exits with commands learned in the 'enter' log.
+do
+local function mapExits(room)
+  return getSpecialExitsSwap(room) or {}
+end
+
+local function refreshExits(save)
+  M.mapLearned()
+  pcall(updateMap)
+  if save then
+    local ok, saved, err = pcall(saveMap)
+    if not ok or saved == false or err then say("exit changed, but the map couldn't be saved: " .. tostring(err or saved)) end
+  end
+end
+
+local function removeExit(room, cmd, expected)
+  local mapped = tonumber(mapExits(room)[cmd])
+  local saved = M.dbRow("SELECT dest FROM room_enters WHERE room = %s AND cmd = %s", room, cmd)
+  local dest = mapped or saved and tonumber(saved.dest)
+  if not dest then return say("no special exit '" .. cmd .. "' from #" .. room) end
+  if expected and dest ~= expected then return say("that exit changed; open the list again before removing it") end
+  if mapped then
+    pcall(removeSpecialExit, room, cmd)
+    if mapExits(room)[cmd] ~= nil then return say("couldn't remove '" .. cmd .. "' from the map") end
+  end
+  if saved then
+    local ok, err = M.dbx("DELETE FROM room_enters WHERE room = %s AND cmd = %s", room, cmd)
+    if not ok then
+      if mapped then addSpecialExit(room, mapped, cmd) end
+      return say("couldn't clear the learned exit: " .. tostring(err))
+    end
+  end
+  refreshExits(mapped ~= nil)
+  say("removed '" .. cmd .. "' from #" .. room)
+  M.mapExitCommand(tostring(room))
+end
+
+local function addExit(room, dest, cmd)
+  if not roomExists(dest) then return say("room #" .. dest .. " isn't on the map") end
+  local way = M.wayCommand(cmd)
+  if not way then return say("enter a single special movement command, such as enter portal") end
+  if mapExits(room)[way] or M.dbRow("SELECT dest FROM room_enters WHERE room = %s AND cmd = %s", room, way) then
+    return say("that command already has an exit from #" .. room .. " - remove it before adding a replacement")
+  end
+  pcall(addSpecialExit, room, dest, way)
+  if tonumber(mapExits(room)[way]) ~= dest then return say("couldn't add '" .. way .. "' to the map") end
+  refreshExits(true)
+  say("added '" .. way .. "' from #" .. room .. " to #" .. dest)
+  M.mapExitCommand(tostring(room))
+end
+
+function M.mapExitCommand(args)
+  args = trim(args or "")
+  local function usage() return say("sbo map exits [room] · sbo map exits add <from> <to> <command> · sbo map exits remove <from> <command>") end
+  local verb, rest = args:match("^(%a+)%s+(.+)$")
+  local room, dest, cmd
+  if verb == "add" then room, dest, cmd = rest:match("^(%d+)%s+(%d+)%s+(.+)$")
+  elseif verb == "remove" then room, cmd = rest:match("^(%d+)%s+(.+)$")
+  elseif args == "" then room = M.mapRoom or M.currentRoom()
+  else room = args:match("^(%d+)$") end
+  room = tonumber(room)
+  if not room then return usage() end
+  if not roomExists(room) then return say("room #" .. room .. " isn't on the map") end
+  if verb == "add" then return addExit(room, tonumber(dest), cmd) end
+  if verb == "remove" then return removeExit(room, cmd) end
+
+  local exits = {}
+  for _, exit in ipairs(M.roomEntersOf(room)) do exits[exit.cmd] = exit.to end
+  for command, to in pairs(mapExits(room)) do exits[command] = tonumber(to) end
+  local commands = {}
+  for command in pairs(exits) do commands[#commands + 1] = command end
+  table.sort(commands)
+  local width = M.cfg.window and M.viewCols() or columns("main")
+  local out = { header("map", "", width, "Special exits from #" .. room),
+    { { C.item, getRoomName(room) or "?" }, { C.dim, "  " }, { C.slot, "[Add]", action = function()
+      local prefix = "sbo map exits add " .. room .. " "
+      if printCmdLine then printCmdLine(prefix) else say(prefix .. "<to> <command>") end
+    end } } }
+  if #commands == 0 then out[#out + 1] = { { C.dim, "No special exits from this room." } } end
+  for _, command in ipairs(commands) do
+    local to = exits[command]
+    local label = "#" .. to .. (roomExists(to) and (" " .. (getRoomName(to) or "?")) or "")
+    out[#out + 1] = {
+      { C.key, command }, { C.dim, " → " },
+      { C.slot, label, action = roomExists(to) and function() M.mapShow(to) end or nil },
+      { C.dim, "  " }, { C.slot, "[Remove]", action = function() removeExit(room, command, to) end,
+        hint = "Remove '" .. command .. "' from #" .. room },
+    }
+  end
+  M.viewOut(out)
+end
+end
+
 -- once (1.99.1): special exits learned from commands that aren't ways (Oven's own eqdb lookups, help…) taken off the map
 -- fighting commands: never a way (a backstab sent as a walk moved you, before 1.99.19)
 M.WAY_FIGHT = { backstab = true, bs = true, murder = true, hit = true, bash = true, steal = true, kill = true }
@@ -24405,6 +24498,8 @@ M.CMDS = {
       if old[w] then return M.oldCommand("map", "map " .. r, r) end
       return M.placesFind(r)
     end, subs = {
+    { name = "exits", args = "[{room}]|add {from} {to} {command}|remove {from} {command}",
+      desc = "view, add or remove learned special exits", run = M.mapExitCommand },
     { name = "find", args = "{what|#}", desc = "NPCs, tags, rooms, nearest first (#: centre the map)",
       run = function(r) return M.placesFind(r) end },
     { name = "shops", args = "[{item}]", desc = "shops listed (by you, or when you stop in one), or who sells an item",

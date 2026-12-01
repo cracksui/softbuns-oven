@@ -269,6 +269,9 @@ sbo go {what}                to a trainer, shop, quest, NPC, place, room #,
                              bookmark, or a "where is" feature (food, bank…):
                              the way that costs the least stamina (below)
 sbo wait <mob> <command>      check this room every five seconds and run the command once when the mob appears
+sbo map exits [room]         list special exits from this room or a specified room ID
+sbo map exits add <from> <to> <command>
+sbo map exits remove <from> <command>
 sbo go resume                replan a stopped route from your current room
 sbo loot corpse              inspect a corpse and take one item at a time; sbo stop cancels
 sbo limbo                    find down and say yes to the hermit; keeps searching until you leave Limbo
