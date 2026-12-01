@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.146"
+M.version = "1.99.147"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -15340,6 +15340,8 @@ function M.onRoom()
   if not id then return end
   local previous = M.mapRoom
   M.mapRoom = id
+  local last = M.lastRoute
+  if last and not last.status and last.trace then last.trace.reported = id end
   pcall(M.worldOnRoom)
   if previous ~= id then M.mapSearchFocus = nil end
   if roomExists(id) and not (M.mapSearchFocus and roomExists(M.mapSearchFocus)) then M.centerOn(id) end
@@ -15588,6 +15590,8 @@ function M.dirWalkStep()
   end
   W.i = W.i + 1
   local mine, i = W, W.i
+  local exits = type(info) == "table" and tonumber(info.num) == M.mapRoom and info.exits
+  M.traceRouteStep(d, type(exits) == "table" and tonumber(exits[d]) or nil)
   M.sendOwn(d, false)
   tempTimer(6, function()
     if M.dirWalk == mine and mine.i == i then M.dirWalk, M.trip = nil, nil; M.notifyWalk("stopped: no progress (blocked or a closed door?)") end
@@ -15599,10 +15603,21 @@ function M.whereDirs(lines, q)
   for _, a in ipairs(answers) do if not q or a.feature == q then return a.dirs end end
 end
 
+function M.traceRouteStep(cmd, expected)
+  local last = M.lastRoute
+  if not last or last.status then return end
+  last.trace = { command = cmd, expected = expected, reported = M.mapRoom }
+  if not M.tripPg or M.routeTraceTimer then return end
+  M.routeTraceTimer = tempTimer(0.3, function()
+    M.routeTraceTimer = nil
+    pcall(M.drawTripPanel)
+  end)
+end
+
 -- walk notes: a line in the game text (the prompt bar has no room to spare)
 function M.notifyWalk(msg)
   if not M.trip and M.lastRoute and not M.lastRoute.status then
-    M.finishRoute(msg == "arrived" and "Arrived" or "Stopped")
+    M.finishRoute(msg == "arrived" and "Arrived" or "Stopped", msg ~= "arrived" and msg:gsub("^stopped: ", "") or nil)
   end
   say("walk " .. msg)
 end
@@ -15613,6 +15628,7 @@ function M.walkStep()
   if M.mapMode == "world" and M.worldDraw then M.worldDraw() end
   w.from = M.mapRoom
   local mine, step = w, w.step
+  M.traceRouteStep(w.dirs[w.step], w.path[w.step])
   M.sendOwn(w.dirs[w.step], false)
   -- no arrival within a few seconds (door, blocked, exhausted…): stop
   tempTimer(6, function()
@@ -18463,6 +18479,7 @@ function M.runStart(name, target, more)
   M.running = { name = name, target = target, at = now(), from = M.mapRoom, ours = true,
                 restarts = more and more.restarts or 0, lastStop = more and more.lastStop }
   local mine = M.running
+  M.traceRouteStep("run " .. name, target)
   M.sendOwn("run " .. name, false)
   mine.timer = tempTimer(6, function()
     if M.running == mine and not mine.started then M.runFailed("the game didn't start the run") end
@@ -21415,11 +21432,11 @@ function M.goResume()
   return M.mapRun(last.query, true)
 end
 
-function M.finishRoute(status)
+function M.finishRoute(status, reason)
   local last = M.lastRoute
   if not last or last.status == status then return end
   if last.status and last.status ~= "Awaiting confirmation" then return end
-  last.status = status
+  last.status, last.reason = status, reason
   if M.tabNew then M.tabNew.route = nil end
   pcall(M.drawTripPanel)
 end
@@ -21427,7 +21444,7 @@ end
 function M.drawTripPanel(T, open)
   if T and T.route then
     M.lastRoute = { target = T.target, route = T.route, done = T.routeDone, to = T.routeTo,
-      goalName = T.goalName, targets = T.goalName and T.targets or nil }
+      goalName = T.goalName, targets = T.goalName and T.targets or nil, trace = M.lastRoute and M.lastRoute.trace }
   end
   local last = M.lastRoute
   local route = last and last.route
@@ -21472,6 +21489,21 @@ function M.drawTripPanel(T, open)
     lines[#lines + 1] = ""
     lines[#lines + 1] = M.drgb("dim") .. "Completed"
     for _, text in ipairs(last.done) do lines[#lines + 1] = M.drgb("dim") .. "✓ " .. safe(text) end
+  end
+  if last.trace or last.reason then
+    lines[#lines + 1] = ""
+    if last.trace then
+      local trace = last.trace
+      local function room(id)
+        if not id or id <= 0 then return "unknown" end
+        local label = roomExists(id) and getRoomName(id)
+        return (label and (safe(label) .. " · ") or "") .. "#" .. id
+      end
+      lines[#lines + 1] = M.drgb("dim") .. "Last command  " .. M.drgb("text") .. safe(trace.command)
+      lines[#lines + 1] = M.drgb("dim") .. "Expected      " .. M.drgb("text") .. room(trace.expected)
+      lines[#lines + 1] = M.drgb("dim") .. "Reported      " .. M.drgb("text") .. room(trace.reported)
+    end
+    if last.reason then lines[#lines + 1] = M.drgb("dim") .. "Reason        " .. M.drgb("text") .. safe(last.reason) end
   end
   local links
   if last.status == "Stopped" and (last.target or last.query) then
@@ -21544,7 +21576,7 @@ function M.tripContinue()
   end
   if T.runInterrupted then
     M.trip = nil
-    M.finishRoute("Awaiting confirmation")
+    M.finishRoute("Awaiting confirmation", "The game cut the run short.")
     T.runInterrupted = nil
     T.legs, T.from[here] = T.legs - 1, T.from[here] - 1
     return M.askTrip(plan, T.targets, "The run was cut short - the way from here:", T)
@@ -21695,7 +21727,9 @@ function M.legStart(leg, T)
     if k == "recall" then T.used.recall = true else T.used.clan = true end
     local from, name = M.mapRoom, leg.name
     M.recallPending = { from = from, name = k == "recall" and name or nil, done = cont, at = os.time() }
-    M.sendOwn(k == "recall" and M.RECALL_CMD or "clan gohall", false)
+    local cmd = k == "recall" and M.RECALL_CMD or "clan gohall"
+    M.traceRouteStep(cmd, leg.to)
+    M.sendOwn(cmd, false)
     local P = M.recallPending
     tempTimer(30, function()
       if M.recallPending == P then M.recallPending = nil; if M.trip == T then M.notifyWalk((k == "recall" and "recall" or "clan gohall") .. " didn't take you anywhere - planning again"); M.tripContinue() end end
@@ -22068,7 +22102,7 @@ function M.travelLine(l)
       tempTimer(0.3, function() M.travelBoard() end)
     elseif t:match("^You can't afford") or t:match("^You don't have enough") or t:match("can't afford") then
       M.travel, M.trip = nil, nil
-      M.finishRoute("Stopped")
+      M.finishRoute("Stopped", "Not enough gold on hand for the " .. T.link.kind .. ".")
       say("travel: not enough gold on hand for the " .. T.link.kind .. " - stopped")
     end
   end
@@ -22080,6 +22114,7 @@ function M.travelBoard()
   local cmd = T.link.board[T.boardStep]
   if not cmd then T.stage = "riding"; return end
   T.boardStep = T.boardStep + 1
+  M.traceRouteStep(cmd)
   M.sendOwn(cmd, true)
   -- a move (down): the next step once you've arrived; anything else: a moment later
   if M.TEMP_DIRS and M.TEMP_DIRS[cmd] then T.waitRoom = M.mapRoom
@@ -25251,7 +25286,7 @@ function M.stopAll()
     M.goAsk, M.travel, M.trip, M.walk, M.dirWalk, M.stResting = nil, nil, nil, nil, nil, nil
     if run then run.target = nil end
     if ask then pcall(M.worldDraw) end
-    if trip or travel or (named and (dirWalk or walk or runningToName)) then M.finishRoute("Stopped") end
+    if trip or travel or (named and (dirWalk or walk or runningToName)) then M.finishRoute("Stopped", "Stopped by the player.") end
     report("GO", action.started or (action == run or action == rest) and action.at,
       progress, place and ("at " .. place),
       run and "the game will finish the signpost run",

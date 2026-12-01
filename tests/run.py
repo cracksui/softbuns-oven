@@ -7293,11 +7293,18 @@ def route_tab_highlights_the_active_leg():
       acceptTimer()
       assert(sbo.tabOn == "route" and sbo.tripPg.container == sbo.tabPages.route and not sbo.tripPanel)
       assert(panelText:find("▶ e into ", 1, true) and panelText:find("run original", 1, true))
+      sbo.traceRouteStep("e", 2)
+      sbo.mapRoomId = function() return 2 end
+      centerview = function() end
+      sbo.onRoom()
+      assert(sbo.lastRoute.trace.reported == 2)
       sbo.tabShow("view", true)
       sbo.mapRoom = 2
       sbo.tripContinue()
       assert(panelText:find("▶ run replanned", 1, true) and panelText:find("✓ e into ", 1, true))
       assert(not panelText:find("original", 1, true) and sbo.tabOn == "view")
+      assert(panelText:find("Last command", 1, true) and panelText:find("Expected", 1, true)
+        and panelText:find("Reported", 1, true) and panelText:find("#2", 1, true))
       sbo.mapRoom = 4
       sbo.tripContinue()
       assert(panelText:find("Arrived", 1, true) and panelText:find("✓ run replanned", 1, true))
@@ -7315,6 +7322,7 @@ def route_tab_highlights_the_active_leg():
       assert(panelText:find("room 3", 1, true) and not panelText:find("Arrived", 1, true))
       sbo.stopAll()
       assert(panelText:find("Stopped", 1, true) and panelText:find("room 3", 1, true) and not sbo.tabNew.route)
+      assert(panelText:find("Stopped by the player.", 1, true))
       assert(panelLinks[1][1] == "Resume")
       sbo.mapRoom = 2
       panelLinks[1][2]()
