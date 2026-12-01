@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.141"
+M.version = "1.99.142"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -19822,6 +19822,7 @@ local function showExitList(room, query)
     if entry and M.viewHist[M.viewPos] == entry and M.cfg.window then
       entry.lines = out
       M.viewShow()
+      if M.cfg.mirror.view ~= false then render("main", out) end
     else
       M.viewOut(out)
       local current = M.viewHist[M.viewPos]

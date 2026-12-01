@@ -3871,6 +3871,37 @@ def map_exit_manager_removes_selected_matches_in_one_save():
 
 
 @test
+def map_exit_paging_updates_the_mirrored_console():
+    o = Oven()
+    o.lua("""
+      local rooms = {[500] = {}}
+      for id = 100, 120 do rooms[id] = {["enter portal"] = 500} end
+      MAPSTUB(rooms)
+      getRoomName = function(id) return "Room " .. id end
+      sbo.cfg.window, sbo.cfg.mirror.view = true, true
+      local log = {}
+      echo = function(window, text) if window == "main" and text then log[#log+1] = text end end
+      echoLink = function(window, label, action)
+        if window == "main" then
+          log[#log+1] = label
+          if label == "[Next]" then NEXT = action end
+          if label == "[Previous] " then PREVIOUS = action end
+        end
+      end
+      sbo.command("map exits")
+      assert(table.concat(log):find("1–20 of 21", 1, true))
+      local history = #sbo.viewHist
+      log = {}
+      NEXT()
+      assert(table.concat(log):find("21–21 of 21", 1, true) and #sbo.viewHist == history)
+      sbo.cfg.mirror.view = false
+      log = {}
+      PREVIOUS()
+      assert(#log == 0 and #sbo.viewHist == history)
+    """)
+
+
+@test
 def map_reset_current_automap():
     o = Oven()
     o.lua("""roomExists = function() return false end
