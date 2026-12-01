@@ -2490,15 +2490,16 @@ def training_cost_breakdowns():
       local profRows = sbo.formatters.skills({"[ # ] [ Proficiency Name ]", "1 hide  TEC 30% 75%"}, 78)
       profRows[2][2].action()
       assert(sent[1] == "help 42" and sent[2] == "help long spell name" and sent[3] == "help 1335")
-      assert(rows[4][1][2]:find("Total practices", 1, true) and #rows[5] == 0)
+      assert(rows[4][1][2]:sub(1, #"─") == "─")
+      assert(rows[5][1][2]:find("Total practices", 1, true) and #rows[6] == 0)
       local function assertTotals(row, a, b, c)
         assert(row[2][2]:match("%S+") == a and row[3][2]:match("%S+") == b and row[4][2]:match("%S+") == c)
       end
-      assertTotals(rows[4], "~13", "?", "?")
-      assertTotals(profRows[3], "0", "0", "~63")
+      assertTotals(rows[5], "~13", "?", "?")
+      assertTotals(profRows[4], "0", "0", "~63")
       local both = sbo.formatters.skills({"[ # ] [ Spell Name ]", "1 ward  ABJ 10 20% 70%",
         "2 ward  ABJ 10 20% 71%"}, 78)
-      assertTotals(both[4], "~23", "?", "?")
+      assertTotals(both[5], "~23", "?", "?")
       local text = ""
       for _, seg in ipairs(rows[3]) do text = text .. seg[2] end
       assert(utf8.len(text) <= 50 and not text:find("ABJ", 1, true), text)

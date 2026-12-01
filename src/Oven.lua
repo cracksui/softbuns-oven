@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.152"
+M.version = "1.99.153"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -2719,6 +2719,7 @@ function M.formatters.skills(raw, width)
       if ulen(label) > 6 and not unknown[i] then label = "~" .. cost end
       total[#total + 1] = { unknown[i] and C.dim or C.num, string.format("%7s", label) }
     end
+    out[#out + 1] = { { C.rule, string.rep("─", segLen(total)) } }
     out[#out + 1] = total
     blank(out)
     addAll(out, wrapWords("Practices by tier · ✓ complete · ~ estimate · ? unknown · – skipped", width, 0, C.dim))
