@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.142"
+M.version = "1.99.143"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -18483,7 +18483,7 @@ function M.runFailed(why)
     M.runRefused = M.runRefused or {}
     M.runRefused[R.name .. ":" .. tostring(M.mapRoom)] = os.time()
     M.notifyWalk("run " .. R.name .. ": " .. why .. " - planning again from here")
-    return tempTimer(0.5, function() M.goTo(T.targets) end)
+    return tempTimer(0.5, function() M.goTo(T.targets, nil, nil, T.goalName) end)
   end
   if R.target then
     M.notifyWalk("run " .. R.name .. ": " .. why .. " - walking instead")
@@ -18503,7 +18503,14 @@ function M.runStopped(atSign)
   -- stopped at a signpost on the way (a junction), the destination still far off: run on from here.
   -- Even at the run's saved end (an older Oven saved junctions as ends): running again either moves you on
   -- (it wasn't the end) or doesn't (it is - then it's kept as the end and the rest is walked).
-  if atSign and R.started and here and R.target and here ~= R.target then
+  local reachedGate = false
+  if R.started and R.target and here and here ~= R.target then
+    for _, gate in ipairs(M.allGates()) do
+      if gate.wild == here and M.runForArea(gate.room) == R.name then reachedGate = true; break end
+    end
+  end
+  atSign = atSign or reachedGate
+  if atSign and R.started and here and R.target and here ~= R.target and not reachedGate then
     local r = M.runData()
     local far = 0
     if roomExists(here) and roomExists(R.target) and getPath(here, R.target) then far = #speedWalkDir end
@@ -18550,7 +18557,7 @@ function M.runStopped(atSign)
   end
   -- part of a trip: plan on from here
   if R.trip and M.trip == R.trip then
-    if R.exhausted and here ~= R.target then
+    if R.exhausted and here ~= R.target and not reachedGate then
       -- out of stamina: rest until there's enough to go on, then plan on from here (go.rest off: just plan on)
       local T = M.trip
       if M.cfg.tripRest == false then return tempTimer(0.5, function() if M.trip == T then M.tripContinue() end end) end
@@ -18632,17 +18639,17 @@ M.addBlockReader("signpost_runs", "*", function(b)
 end)
 
 -- the run named after the area a room is in: "Towne of Rune" -> rune, "Tower of Art" -> towerofart
-function M.runForArea(id)
+function M.runForArea(id, names)
   local _, an = M.placeOf(id)   -- (the map's name for its area, else GMCP's: never the unnamed area's -1)
   if type(an) ~= "string" or an == "" then return nil end
   local words = {}
   for w in an:lower():gmatch("%a+") do words[#words + 1] = w end
   local full = table.concat(words)
   -- "Towne of Rune", "City of X", "The X": the name without the lead-in
-  local short = full
-  local lead = { "towneof", "townof", "cityof", "villageof", "the" }
+  local short = words[1] == "the" and table.concat(words, "", 2) or full
+  local lead = { "towneof", "townof", "cityof", "villageof" }
   for _, l in ipairs(lead) do if short:sub(1, #l) == l and #short > #l + 2 then short = short:sub(#l + 1); break end end
-  local names = M.runNames()
+  names = names or M.runNames()
   if names[full] then return full end
   if names[short] then return short end
 end
@@ -19093,6 +19100,21 @@ function M.mapRunNow(arg, planned)
       if #ids == 0 then return say(reason) end
       return M.goTo(ids, nil, function() say("Oven knows where " .. q .. " is, but found no route from here") end)
     end
+    if planned and M.cfg.map then
+      local gates, seen = {}, {}
+      for _, gate in ipairs(M.allGates()) do
+        if not seen[gate.wild] and M.runForArea(gate.room, runs) == sign then
+          seen[gate.wild] = true
+          gates[#gates + 1] = gate.wild
+        end
+      end
+      if #gates > 0 then
+        table.sort(gates)
+        return M.goTo(gates, nil, function()
+          mappedFallback("no route from here to a mapped gate for '" .. q .. "'")
+        end, q)
+      end
+    end
     local e = M.runData().ends[sign]
     if e and M.cfg.map and M.mapRoom and (roomExists(e) or M.isWildRoom(e)) then
       if not planned then return M.goTo(e) end
@@ -19221,7 +19243,7 @@ function M.mapRunNow(arg, planned)
   for i, t in ipairs(cands) do ids[i] = t.id end
   if #cands > 1 then say(string.format("%d places for '%s' - planning the cheapest way to one of them (sbo map find %s lists them)", #cands, q, q))
   else say("going to " .. cands[1].why) end
-  M.goTo(ids)
+  M.goTo(ids, nil, nil, planned and bestRank == 0.6 and q or nil)
 end
 M.GO_CANDIDATES = 8
 M.TRIP_SAME_ROOM = 3   -- a trip planned from one room more often than this has stopped getting anywhere
@@ -19263,8 +19285,8 @@ end
 
 -- sbo go, the go ▸ links, a double-click on the map: the plan to the cheapest of the targets (a room, or a list);
 -- a walk inside the place you're in just goes, anything more is shown and asked first ("y" goes, "n" stays)
-function M.goTo(id, arrived, onNoRoute) return M.withPathMemo(M.goToNow, id, arrived, onNoRoute) end
-function M.goToNow(targets, arrived, onNoRoute)
+function M.goTo(id, arrived, onNoRoute, goalName) return M.withPathMemo(M.goToNow, id, arrived, onNoRoute, goalName) end
+function M.goToNow(targets, arrived, onNoRoute, goalName)
   if type(targets) ~= "table" then targets = { targets } end
   local here = M.mapRoom or M.currentRoom()
   if not here then
@@ -19293,7 +19315,7 @@ function M.goToNow(targets, arrived, onNoRoute)
   -- (no way, or more than a walk here - below: where recall goes from here, first)
   if not plan and M.recallToAsk({}) and not M.goRecallAsked then
     M.goRecallAsked = true
-    return M.recallRefresh(function() M.goToNow(targets, arrived, onNoRoute); M.goRecallAsked = nil end)
+    return M.recallRefresh(function() M.goToNow(targets, arrived, onNoRoute, goalName); M.goRecallAsked = nil end)
   end
   M.goRecallAsked = nil
   if not plan then
@@ -19311,6 +19333,10 @@ function M.goToNow(targets, arrived, onNoRoute)
     return say("you're already there")
   end
   local target = plan.legs[#plan.legs].to
+  local accepted = { target }
+  if goalName then
+    for _, id in ipairs(targets) do if id ~= target then accepted[#accepted + 1] = id end end
+  end
   if roomExists(target) then pcall(M.mapShow, target) end
   local leg1 = plan.legs[1]
   -- (one walk on the map that stays in the place you're in - or a short one, out in the wilds already: no question)
@@ -19326,29 +19352,31 @@ function M.goToNow(targets, arrived, onNoRoute)
   end
   if stays then
     M.notifyWalk(string.format("%d step%s…", leg1.n, leg1.n == 1 and "" or "s"))
-    return M.tripStart({ target }, M.tripApproval(plan), nil, arrived)
+    return M.tripStart(accepted, M.tripApproval(plan), nil, arrived, goalName)
   end
   -- more than a walk here: where recall goes from here, first (recall list), then planned again
   if M.recallToAsk({}) and not M.goRecallAsked then
     M.goRecallAsked = true
-    return M.recallRefresh(function() M.goToNow(targets, arrived, onNoRoute); M.goRecallAsked = nil end)
+    return M.recallRefresh(function() M.goToNow(targets, arrived, onNoRoute, goalName); M.goRecallAsked = nil end)
   end
   for _, leg in ipairs(plan.legs) do
     if leg.kind == "gate" and (leg.age or 0) > M.WORLDGATE_FRESH and not M.goGateChecked then
       M.goGateChecked = true
       say("the plan goes through a worldgate - checking where they are now (time)")
-      return M.worldgateRefresh(function() M.goToNow(targets, arrived, onNoRoute); M.goGateChecked = nil end)
+      return M.worldgateRefresh(function() M.goToNow(targets, arrived, onNoRoute, goalName); M.goGateChecked = nil end)
     end
   end
   M.goGateChecked = nil
   local place = M.placeLabel(target)
-  M.askTrip(plan, { target }, string.format("%s%s - the way:", nm(target), place and (" (" .. place .. ")") or ""), nil, arrived)
+  local label = goalName or (nm(target) .. (place and (" (" .. place .. ")") or ""))
+  M.askTrip(plan, accepted, label .. " - the way:", nil, arrived, goalName)
 end
 
-function M.askTrip(plan, targets, title, resume, arrived)
+function M.askTrip(plan, targets, title, resume, arrived, goalName)
   local lines, tail = M.planLines(plan)
   M.goAsk = { id = targets, at = os.time(), started = now(), trip = true, route = M.planRoute(plan),
-              approval = M.tripApproval(plan), resume = resume, lines = lines, arrived = arrived or (resume and resume.arrived) }
+              approval = M.tripApproval(plan), resume = resume, lines = lines, arrived = arrived or (resume and resume.arrived),
+              goalName = goalName or (resume and resume.goalName) }
   if M.worldDraw then pcall(M.worldDraw) end
   M.sayPlan(title, lines, tail, "y to go, n to stay")
 end
@@ -21373,12 +21401,15 @@ function M.goResume()
     return say("finish or stop the current action before resuming a route")
   end
   if last.target then
-    if last.target == (M.mapRoom or M.currentRoom()) then
-      last.status = nil
+    local here = M.mapRoom or M.currentRoom()
+    local there = last.target == here
+    for _, id in ipairs(last.targets or {}) do if id == here then there = true; break end end
+    if there then
+      last.target, last.status = here, nil
       M.finishRoute("Arrived")
       return say("you're already there")
     end
-    return M.goTo(last.target)
+    return M.goTo(last.targets or last.target, nil, nil, last.goalName)
   end
   return M.mapRun(last.query, true)
 end
@@ -21394,7 +21425,8 @@ end
 
 function M.drawTripPanel(T, open)
   if T and T.route then
-    M.lastRoute = { target = T.target, route = T.route, done = T.routeDone, to = T.routeTo }
+    M.lastRoute = { target = T.target, route = T.route, done = T.routeDone, to = T.routeTo,
+      goalName = T.goalName, targets = T.goalName and T.targets or nil }
   end
   local last = M.lastRoute
   local route = last and last.route
@@ -21425,7 +21457,7 @@ function M.drawTripPanel(T, open)
     return
   end
   local function safe(text) return text:gsub("<", "‹"):gsub(">", "›") end
-  local name = last.target and ((roomExists(last.target) and getRoomName(last.target)) or ("#" .. last.target)) or last.query
+  local name = last.goalName or (last.target and ((roomExists(last.target) and getRoomName(last.target)) or ("#" .. last.target)) or last.query)
   local lines = { M.drgb("title") .. safe(name) }
   if last.status then lines[#lines + 1] = M.drgb("dim") .. last.status end
   lines[#lines + 1] = ""
@@ -21461,10 +21493,12 @@ function M.drawTripPanel(T, open)
 end
 
 -- going: the first leg of the plan from where you are; when it's done, planned again from there
-function M.tripStart(targets, approval, preview, arrived)
+function M.tripStart(targets, approval, preview, arrived, goalName)
   if type(targets) ~= "table" then targets = { targets } end
-  M.trip = { targets = targets, target = targets[1], used = {}, legs = 0, approval = approval, route = preview, routeDone = {}, arrived = arrived, started = now() }
-  M.lastRoute = { target = targets[1], route = preview or {}, done = M.trip.routeDone }
+  M.trip = { targets = targets, target = targets[1], used = {}, legs = 0, approval = approval, route = preview, routeDone = {},
+    arrived = arrived, started = now(), goalName = goalName }
+  M.lastRoute = { target = targets[1], route = preview or {}, done = M.trip.routeDone,
+    goalName = goalName, targets = goalName and targets or nil }
   if preview then pcall(M.drawTripPanel, M.trip, true) end
   M.tripContinue()
 end
@@ -21475,6 +21509,7 @@ function M.tripContinue()
   for _, t in ipairs(T.targets) do
     if tonumber(t) == here then
       M.trip = nil
+      if T.goalName and M.lastRoute then M.lastRoute.target = here end
       M.notifyWalk("arrived")
       if T.arrived then T.arrived(here) end
       return
@@ -22087,7 +22122,7 @@ function M.goAnswer(cmd)
         A.resume.approval = A.approval
         M.trip = A.resume
         M.tripContinue()
-      elseif A.trip then M.tripStart(A.id, A.approval, A.lines, A.arrived)
+      elseif A.trip then M.tripStart(A.id, A.approval, A.lines, A.arrived, A.goalName)
       else M.mapWalkTo(A.id) end
     end)
     return true

@@ -7335,6 +7335,62 @@ def go_uses_mapped_area_if_signpost_route_fails():
 
 
 @test
+def named_town_accepts_an_alternate_gate_but_exact_room_continues():
+    o = Oven()
+    o.lua("""
+      local origin, north, south = 1010000, 1010001, 1010002
+      MAPSTUB({[101] = {}, [102] = {}, [103] = {}, [900] = {}})
+      getRoomName = function(id) return "Room " .. id end
+      getRoomArea = function(id) return id == 103 and 2 or 1 end
+      getRoomAreaName = function(id) return id == 1 and "The Towne of New Rigel" or "Sigil" end
+      sbo.cfg.map, sbo.cfg.signLook, sbo.mapRoom = true, false, origin
+      sbo.runNames = function() return {newrigel = true, sigil = true} end
+      sbo.runData().ends.newrigel = south
+      sbo.allGates = function()
+        return {{wild = north, room = 101}, {wild = south, room = 102}, {wild = 1010003, room = 103}}
+      end
+      sbo.recallToAsk = function() return false end
+      getPath = function() speedWalkDir = {}; for i = 1, 50 do speedWalkDir[i] = "n" end; return true end
+      PLANS, LEGS = {}, {}
+      sbo.planTrip = function(here, ids)
+        PLANS[#PLANS + 1] = ids
+        if here == north then
+          return {cost = 5, gold = 0, legs = {{kind = "step", from = north, to = 900, cmd = "s"}}}
+        end
+        local legs = {{kind = "run", from = origin, to = south, name = "newrigel"}}
+        if ids[1] == 900 then legs[2] = {kind = "step", from = south, to = 900, cmd = "n"} end
+        return {cost = 5, gold = 0, legs = legs}
+      end
+      sbo.legStart = function(leg, trip)
+        LEGS[#LEGS + 1] = leg
+        if leg.kind == "run" then
+          sbo.running = {name = leg.name, from = origin, target = leg.to, trip = trip, started = true}
+        end
+      end
+      sbo.runStart = function() error("a verified gate must not restart the run") end
+
+      sbo.command("go new rigel")
+      assert(sbo.goAsk.goalName == "new rigel" and #sbo.goAsk.id == 2)
+      assert(sbo.goAsk.id[1] == south and sbo.goAsk.id[2] == north)
+      assert(sbo.goAnswer("y")); runTimers()
+      assert(#LEGS == 1 and sbo.trip.goalName == "new rigel")
+      sbo.mapRoom = north
+      sbo.runStopped(true); runTimers()
+      assert(#LEGS == 1 and not sbo.trip)
+      assert(sbo.lastRoute.status == "Arrived" and sbo.lastRoute.target == north)
+
+      sbo.mapRoom = origin
+      sbo.command("go 900")
+      assert(#sbo.goAsk.id == 1 and sbo.goAsk.id[1] == 900 and not sbo.goAsk.goalName)
+      assert(sbo.goAnswer("y")); runTimers()
+      sbo.mapRoom = north
+      sbo.runStopped(true); runTimers()
+      assert(#LEGS == 3 and LEGS[3].from == north and LEGS[3].to == 900)
+      assert(sbo.trip.target == 900)
+    """)
+
+
+@test
 def go_resolves_verified_destinations():
     o = Oven()
     o.lua("""
