@@ -2035,9 +2035,7 @@ def travel_by_ganuk():
     o.lua("""sbo.cfg.recallReadyAt = nil
       gmcp.room = { info = { num = '384334', wilds = 'false', exits = { n = '1558194' }, coord = { name = 'Alyria', x = 560, y = 216 } } }
       sbo.mapRoomId = function() return 384334 end; sbo.onRoom(); runTimers()""")
-    eq(o.ev("SENT[#SENT]"), "recall list", "in the hall: where recall goes from there")
-    o.lua("""sbo.recallListLines({ '[1 ] Nearest recall point (Nowhere Known)', '* Your default recall point is: #1: "x".' }); runTimers()""")
-    eq(o.ev("SENT[#SENT]"), "n", "a point Oven can't place: out of the hall instead")
+    eq(o.ev("SENT[#SENT]"), "n", "in the hall, as planned: straight out (no recall list - the approved plan goes on)")
     o.lua("sbo.cfg.recallReadyAt = os.time() + 10^9; sbo.dirWalk = nil; sbo.trip = nil")
     # in the wilds, nowhere on the map joined to anything: first straight to the nearest signpost, the trip on
     # from there (its run)
@@ -7238,6 +7236,43 @@ def realty_where_is_exit_first():
 
 
 @test
+def go_keeps_the_approved_plan_while_on_it():
+    # rides and runs always end in the same place unless you're stopped on the way: a leg that ends where it was
+    # meant to goes on with the approved plan - planned again only somewhere else, or after an end not known yet
+    def run(case):
+        o = Oven()
+        o.lua("""
+          MAPSTUB({[1]={}, [2]={}, [3]={}, [4]={}, [5]={}})
+          getRoomArea = function() return 1 end; getRoomAreaName = function() return "Towne" end
+          getRoomName = function(id) return "room " .. id end
+          sbo.mapRoom = 1
+          RECALLS = 0; sbo.recallToAsk = function() RECALLS = RECALLS + 1; return false end
+          PLANS = 0
+          sbo.planTrip = function(from)
+            PLANS = PLANS + 1
+            if from == 1 then return {cost=3, gold=0, legs={
+              {kind="step", from=1, to=2, cmd="e"},
+              {kind="run", name="rune", from=2, to=3, unknownEnd=(CASE == "unlearned") or nil},
+              {kind="step", from=3, to=4, cmd="n"}}} end
+            return {cost=1, gold=0, legs={{kind="step", from=from, to=4, cmd="w"}}}
+          end
+          started = {}
+          sbo.legStart = function(leg) started[#started+1] = leg.cmd or leg.name end
+          sbo.goToNow(4)
+          assert(sbo.goAnswer("y"))
+          local last = 0
+          for id in pairs(timers) do last = math.max(id, last) end
+          timers[last][2]()
+        """.replace("CASE", repr(case)))
+        o.lua("PLANS = 0; sbo.mapRoom = 2; sbo.tripContinue()")   # the step ended as planned (plans counted from here)
+        o.lua("sbo.mapRoom = %d; sbo.tripContinue()" % (5 if case == "stopped" else 3))
+        return o.ev("PLANS"), list(o.ev("started").values())
+    eq(run("on plan"), (0, ["e", "rune", "n"]), "not planned again: the approved plan followed")
+    eq(run("stopped"), (1, ["e", "rune", "w"]), "stopped partway (5, not 3): planned again from there")
+    eq(run("unlearned"), (1, ["e", "rune", "w"]), "a run whose end wasn't known yet: planned again where it ended")
+
+
+@test
 def new_rigel_exit_keeps_the_route_to_tellerium():
     o = Oven()
     o.lua("""
@@ -7264,6 +7299,7 @@ def new_rigel_exit_keeps_the_route_to_tellerium():
       sbo.walk = nil
       sbo.mapRoom = 61834
       gmcp.room = {info = {num = "61834", wilds = "false", exits = {n = "2315135", s = "62036"}}}
+      sbo.trip.rest = nil   -- (a plan made from here, as after a leg whose end wasn't certain)
       sbo.planTrip = function()
         return {cost = 3, gold = 0, legs = {{kind = "whereout", from = 61834, to = 2315135}}}
       end
@@ -7771,13 +7807,14 @@ def route_tab_highlights_the_active_leg():
       sbo.tabShow("view", true)
       sbo.mapRoom = 2
       sbo.tripContinue()
-      assert(panelText:find("▶ run replanned", 1, true) and panelText:find("✓ e into ", 1, true))
-      assert(not panelText:find("original", 1, true) and sbo.tabOn == "view")
+      -- (the step ended where planned: the approved run goes on, not planned again)
+      assert(panelText:find("▶ run original", 1, true) and panelText:find("✓ e into ", 1, true))
+      assert(not panelText:find("replanned", 1, true) and sbo.tabOn == "view")
       assert(panelText:find("Last command", 1, true) and panelText:find("Expected", 1, true)
         and panelText:find("Reported", 1, true) and panelText:find("#2", 1, true))
       sbo.mapRoom = 4
       sbo.tripContinue()
-      assert(panelText:find("Arrived", 1, true) and panelText:find("✓ run replanned", 1, true))
+      assert(panelText:find("Arrived", 1, true) and panelText:find("✓ run original", 1, true))
       assert(not panelText:find("▶", 1, true))
       local lastRoute = panelText
       sbo.cfg.tabAuto = false
@@ -8595,10 +8632,10 @@ def go_asks_again_when_the_approved_route_changes():
           local ride = {kind="ride", from=2, to=3, link={key="ticket", cost=5}}
           initial = {cost=2, gold=5, legs={step, ride}}
           replans = {
-            ride = {kind="ride", from=2, to=3, link={key="other", cost=5}},
-            fare = {kind="ride", from=2, to=3, link={key="ticket", cost=7}},
-            recall = {kind="recall", from=2, to=3, name="home"},
-            clan = {kind="clan", from=2, to=3},
+            ride = {kind="ride", from=4, to=3, link={key="other", cost=5}},
+            fare = {kind="ride", from=4, to=3, link={key="ticket", cost=7}},
+            recall = {kind="recall", from=4, to=3, name="home"},
+            clan = {kind="clan", from=4, to=3},
           }
           sbo.planTrip = function() return initial end
           started = {}
@@ -8611,7 +8648,7 @@ def go_asks_again_when_the_approved_route_changes():
             timers[last][2]()
           end
           ANSWER("y")
-          sbo.mapRoom = 2
+          sbo.mapRoom = 4   -- not where the step was meant to end (2): planned again
         """)
         o.lua(f"""
           local leg = replans.{changed}

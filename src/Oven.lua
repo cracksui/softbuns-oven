@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.175"
+M.version = "1.99.176"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -22084,16 +22084,28 @@ function M.tripContinue()
     return M.notifyWalk(string.format("stopped: the trip keeps coming back to %s - the map's way on from there isn't working (sbo go again)",
       (roomExists(here) and getRoomName(here)) or ("#" .. here)))
   end
-  local okP, plan = pcall(M.planTrip, here, T.targets, T.used)
-  if not okP then M.trip = nil; return M.notifyWalk("stopped: " .. tostring(plan)) end
-  -- (more than a walk in the place you're in: where recall goes from here, first - recall list - then planned again)
-  local only = plan and #plan.legs == 1 and plan.legs[1].kind == "walk" and M.placeKey(here) == M.placeKey(plan.legs[1].to)
-  local pk = M.placeKey(here) or here
-  T.recallAsked = T.recallAsked or {}
-  if not only and M.recallToAsk(T.used) and not T.recallAsked[pk] then
-    T.recallAsked[pk] = true
-    T.legs = T.legs - 1
-    return M.recallRefresh(function() if M.trip == T then M.tripContinue() end end)
+  -- the last leg ended where it was meant to (rides and runs always do, unless you're stopped on the way): the rest
+  -- of the plan you approved goes on as it was. Anywhere else - stopped partway, refused, a landing Oven had wrong -
+  -- or after a leg whose end Oven didn't know yet: planned again from here
+  local plan
+  local kept = T.rest
+  T.rest = nil
+  local reused = kept ~= nil and kept.at == here and not T.runInterrupted and kept.legs[1] ~= nil and kept.legs[1].from == here
+  if reused then
+    plan = kept
+  else
+    local okP, planned = pcall(M.planTrip, here, T.targets, T.used)
+    if not okP then M.trip = nil; return M.notifyWalk("stopped: " .. tostring(planned)) end
+    plan = planned
+    -- (more than a walk in the place you're in: where recall goes from here, first - recall list - then planned again)
+    local only = plan and #plan.legs == 1 and plan.legs[1].kind == "walk" and M.placeKey(here) == M.placeKey(plan.legs[1].to)
+    local pk = M.placeKey(here) or here
+    T.recallAsked = T.recallAsked or {}
+    if not only and M.recallToAsk(T.used) and not T.recallAsked[pk] then
+      T.recallAsked[pk] = true
+      T.legs = T.legs - 1
+      return M.recallRefresh(function() if M.trip == T then M.tripContinue() end end)
+    end
   end
   if not plan or not plan.legs[1] then
     M.trip = nil
@@ -22107,7 +22119,7 @@ function M.tripContinue()
     T.legs, T.from[here] = T.legs - 1, T.from[here] - 1
     return M.askTrip(plan, T.targets, "The run was cut short - the way from here:", T)
   end
-  if T.approval then
+  if T.approval and not reused then
     local changed = (plan.gold or 0) > T.approval.gold
     for _, leg in ipairs(plan.legs) do
       local key = approvalKey(leg)
@@ -22199,6 +22211,17 @@ function M.tripContinue()
     T.routeTo, T.route = leg.to, route
     M.drawTripPanel(T, open)
   end)
+  -- the rest, kept for when this leg's done - when where it ends is certain (not a run whose end isn't learned, not
+  -- the game's own way out of a place, not a step into a place with no way in known)
+  local certain = leg.to ~= nil and leg.kind ~= "whereout" and leg.kind ~= "unknownin"
+    and not (leg.kind == "run" and (leg.guess or leg.unknownEnd))
+  if certain and plan.legs[j] then
+    local rest = {}
+    for i = j, #plan.legs do rest[#rest + 1] = plan.legs[i] end
+    local gold = 0
+    for _, L in ipairs(rest) do gold = gold + M.legFare(L) end
+    T.rest = { legs = rest, at = leg.to, cost = plan.cost, gold = gold }
+  end
   M.legStart(leg, T)
 end
 function M.exitUseKey(from, cmd)
