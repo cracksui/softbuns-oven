@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.164"
+M.version = "1.99.165"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -2723,6 +2723,7 @@ function M.formatters.skills(raw, width, redraw)
       end
       row[#row + 1] = { C.text, string.rep(" ", nameW + 2 - ulen(r.name)) }
       local checked = (((M.cfg.trainingPicks or {})[character]) or {})[skill]
+      if checked then row.bg, row.bgWidth = { 24, 42, 61 }, width end
       row[#row + 1] = { checked and C.plus or C.dim, checked and "☑" or "☐", hint = "Toggle training plan for " .. r.name,
         action = function()
           if not character or M.characterName ~= character then
@@ -4729,6 +4730,7 @@ end
 local function render(win, lines)
   for _, segs in ipairs(lines) do
     local lk = type(segs.link) == "table" and segs.link or nil
+    if segs.bg then setBgColor(win, unpack(segs.bg)) end
     for _, s in ipairs(segs) do
       local col = s[1]
       if type(col) == "table" then
@@ -4749,6 +4751,7 @@ local function render(win, lines)
         pcall(setUnderline, win, false)
       else echo(win, txt) end
     end
+    if segs.bg then echo(win, string.rep(" ", math.max(0, segs.bgWidth - segLen(segs)))) end
     resetFormat(win)
     echo(win, "\n")
   end
@@ -4912,7 +4915,7 @@ end
 
 -- lines: decho ("decho") or cecho ("cecho") strings; links: { {text, function}, ... }
 -- rowLinks: { { line = index into lines, fn, hint } } - those lines are clickable where they stand
-function M.pageShow(pg, lines, fmt, links, rowLinks)
+function M.pageShow(pg, lines, fmt, links, rowLinks, backgrounds)
   local font, size, cw, ch = pageFont()
   local cols = M.pageCols(pg)
   -- wrap here (keeping colours) so the page has an exact number of lines and
@@ -4928,6 +4931,14 @@ function M.pageShow(pg, lines, fmt, links, rowLinks)
     rowN[i] = #parts
     for _, w in ipairs(parts) do
       local h = (w == "") and "" or decho2html(w)
+      local bg = backgrounds and backgrounds[i]
+      if bg then
+        local length = 0
+        for _, run in ipairs(M.dechoRuns(w)) do length = length + ulen(run[2]) end
+        h = string.format('<span style="background-color: #%02x%02x%02x;">', bg[1], bg[2], bg[3])
+          .. h:gsub("background%-color:%s*rgba?%b();?", ""):gsub("background:%s*rgba?%b();?", "")
+          .. string.rep("&nbsp;", math.max(0, cols - length)) .. "</span>"
+      end
       -- a clickable line: its "go ▸" is the link, underlined like everywhere else
       if linked[i] then h = h:gsub("go ▸", "<u>go ▸</u>") end
       html[#html + 1] = h
@@ -5519,8 +5530,9 @@ function M.viewShow()
 end
 
 function M.showSegmentPage(pg, lines, links)
-  local rowLinks = {}
+  local rowLinks, backgrounds = {}, {}
   for i, segs in ipairs(lines or {}) do
+    backgrounds[i] = segs.bg
     if type(segs.link) == "table" then rowLinks[#rowLinks + 1] = { line = i, fn = segs.link[1], hint = segs.link[2] } end
     local col = 0
     for _, seg in ipairs(segs) do
@@ -5529,7 +5541,7 @@ function M.showSegmentPage(pg, lines, links)
       col = col + width
     end
   end
-  M.pageShow(pg, segsToDecho(lines or {}), "decho", links, rowLinks)
+  M.pageShow(pg, segsToDecho(lines or {}), "decho", links, rowLinks, backgrounds)
 end
 
 ---------------------------------------------------------------------------
