@@ -963,6 +963,8 @@ def go_plans_the_world():
         if 10 <= x <= 29 and 8 <= y <= 15: wet += 1
     eq((x, y), (33, 12), "it gets there")
     assert wet < 3, (wet, dirs)
+    quick = list(o.ev("sbo.gridLegDirs('Alyria', 5, 12, 33, 12, nil, true)").values())
+    eq(len(quick), 28, "the quickest walk takes the reachable direct route")
     # a colour the game refused twice, never stood on: left out - the walk goes round the wall's south end
     o.lua("""sbo.mapRoom = CELL(33, 5); sbo.wrongDir('e'); sbo.mapRoom = CELL(33, 6); sbo.wrongDir('east')""")
     eq(o.ev("sbo.cfg.world.refused['c800c8']"), 2, "the wall's colour, refused twice")
@@ -7687,7 +7689,6 @@ def recall_from_recall_list():
     o.set_gmcp("char.cast_finished", '{ casting_completed = "\'word of recall\' cast successful" }')
     o.lua("sbo.onGmcpCastFinished()")
     eq(o.ev("sbo.cfg.recallReadyAt - T0"), 600, "a recall that worked: 10 minutes")
-    assert o.ev("sbo.TRIP_W_RECALL < sbo.TRIP_W_RIDE and sbo.TRIP_W_RIDE < sbo.TRIP_W_CLAN")
 
 
 @test
@@ -8087,6 +8088,43 @@ def background_capture_cancel_keeps_next_reply():
 
 
 @test
+def go_ranks_elapsed_time_and_adds_rest():
+    o = Oven()
+    o.lua("""
+      MAPSTUB({[1] = {e = 2, n = 20}, [2] = {e = 3}, [3] = {e = 4}, [4] = {e = 5},
+        [5] = {e = 6}, [6] = {e = 7}, [7] = {e = 8}, [8] = {e = 9}, [9] = {}, [20] = {}})
+      getRoomArea = function() return 1 end
+      getRoomName = function(id) return tostring(id) end
+      getRoomAreaName = function() return "A test area" end
+      sbo.allGates = function() return {} end
+      sbo.isWildRoom = function() return false end
+      sbo.worldPos = function() end
+      sbo.terrainCosts = function() return {["@run"] = {avg = 0.2, n = 2}}, {} end
+      sbo.terrainTypical = function() return 10 end
+      sbo.stRunRooms = function() return 60 end
+      sbo.tripEdges = function() return {{from = 20, to = 9, run = "rune"}} end
+      sbo.stNow = function() return ST end
+      ST = 100
+      FAST = sbo.planTrip(1, {9})
+      ST = 1
+      REST = sbo.planTrip(1, {9})
+    """)
+    eq(o.ev("FAST.legs[1].kind"), "walk")
+    eq((o.ev("FAST.cost"), o.ev("FAST.seconds")), (80, 3.2))
+    eq(o.ev("REST.legs[2].kind"), "run")
+    eq(o.ev("REST.cost"), 22)
+    eq(round(o.ev("REST.seconds"), 1), 11.6, "rest time is included")
+    assert "about 12s · about 22 stamina" in o.ev("select(2, sbo.planLines(REST))")
+    o.lua("sbo.cfg.tripRest = false; N = sbo.planTrip(1, {9})")
+    eq(o.ev("N.legs[1].kind"), "walk")
+    o.lua("""sbo.TRIP_WALK_SECONDS = 1; sbo.TRIP_RUN_SECONDS = 1
+      sbo.stRunRooms = function() return 5 end
+      TIE = sbo.planTrip(1, {9})""")
+    eq(o.ev("TIE.legs[2].kind"), "run", "equal times favor lower stamina")
+    eq(o.ev("TIE.seconds"), 8)
+
+
+@test
 def go_prefers_routes_within_total_fare():
     o = Oven()
     o.lua("""
@@ -8097,10 +8135,10 @@ def go_prefers_routes_within_total_fare():
       sbo.goldOnHand = function() return PURSE end
       sbo.tripEdges = function()
         return {
-          {from=1, to=2, weight=1, link={cost=7}},
-          {from=1, to=2, weight=2, link={cost=3}},
-          {from=2, to=3, weight=1, link={cost=6}},
-          {from=1, to=3, weight=5, link={cost=0}},
+          {from=1, to=2, seconds=1, link={cost=7}},
+          {from=1, to=2, seconds=2, link={cost=3}},
+          {from=2, to=3, seconds=1, link={cost=6}},
+          {from=1, to=3, seconds=5, link={cost=0}},
         }
       end
       function PLAN(gold)
@@ -8109,7 +8147,7 @@ def go_prefers_routes_within_total_fare():
         return p.gold, #p.legs
       end
     """)
-    eq(o.ev("PLAN(nil)"), (13, 2), "unknown purse: cheapest stamina")
+    eq(o.ev("PLAN(nil)"), (13, 2), "unknown purse: quickest route")
     eq(o.ev("PLAN(10)"), (9, 2), "a slower leg leaves enough for the next ticket")
     eq(o.ev("PLAN(8)"), (0, 1), "the whole route has to fit")
     eq(o.ev("PLAN(0)"), (0, 1), "zero cash")

@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.158"
+M.version = "1.99.159"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -20215,13 +20215,6 @@ local TRIP = "oven-trip:"
 -- gold - none by default; sbo config go.goldmargin 60 to pay only when it saves at least 60 steps
 function M.tripGoldMargin() return tonumber(M.cfg.tripGoldMargin) or 0 end
 M.TRIP_FREE_EXTRA = 20   -- a free one (the clan hall, recall)
--- the order you'd choose them in, all else equal (the user's): word of recall when it's off cooldown, then a ride
--- (worm, balloon, a portal), then clan gohall (it ends in a recall too, after the walk out), then a signpost run,
--- then walking. Each one's own cost in steps, on top of the walking and the run's length:
-M.TRIP_W_RECALL = 15
-M.TRIP_W_RIDE = 20     -- (+ sbo config go.goldmargin when it costs gold)
-M.TRIP_W_CLAN = 45
-M.TRIP_W_RUN_MIN = 35
 -- word of recall's cooldown: 10 minutes from a cast that worked (the game: "cannot be used again for another 9min
 -- 47s" a few seconds after one); while it's cooling down, trips leave recall (and the clan hall's way) out
 M.RECALL_COOLDOWN = 600
@@ -20250,7 +20243,6 @@ function M.onGmcpCastFinished()
   local t = type(c) == "table" and tostring(c.casting_completed or ""):lower() or ""
   if t:find("word of recall", 1, true) and t:find("success", 1, true) then M.recallCooling(M.RECALL_COOLDOWN) end
 end
-M.TRIP_RUN_EXTRA = 10
 -- the wilds' rooms: numbered from a million up (Alyria's start at 1,060,834; the Faerie Plane's at 6,000,000)
 function M.isWildRoom(id) return (tonumber(id) or 0) >= 1000000 end
 
@@ -20350,7 +20342,8 @@ function M.tripEdges(here, target, used)
       if land and land ~= L.shop then
         L.land = land
         add({ from = L.shop, to = land, cmd = TRIP .. L.key, link = L,
-          weight = M.TRIP_W_RIDE + ((L.cost or 0) > 0 and M.tripGoldMargin() or 0) })
+          seconds = M.TRIP_SECONDS[L.kind] or M.TRAVEL_COST,
+          fareDelay = (L.cost or 0) > 0 and M.tripGoldMargin() * M.TRIP_WALK_SECONDS or 0 })
       end
     end
   end
@@ -20362,8 +20355,7 @@ function M.tripEdges(here, target, used)
         local e, guess = ((r.endsFrom or {})[name] or {})[tostring(sp.room)] or r.ends[name], false
         if not e then e, guess = M.runEndGuess(name), true end
         if e and e ~= sp.room and (roomExists(e) or M.isWildRoom(e)) then
-          add({ from = sp.room, to = e, cmd = TRIP .. "run:" .. name, run = name, guess = guess or nil,
-            weight = math.max(M.TRIP_W_RUN_MIN, M.runCost(sp.room, e) + M.TRIP_RUN_EXTRA) })
+          add({ from = sp.room, to = e, cmd = TRIP .. "run:" .. name, run = name, guess = guess or nil })
         end
       end
     end
@@ -20374,7 +20366,7 @@ end
 
 ---------------------------------------------------------------------------
 -- Travel: one planner for every trip. The world is one graph, searched for the way that costs the least
--- stamina (yours, or your mount's while you ride):
+-- elapsed time, including an allowance for resting when stamina is short:
 --  · rooms in places (towns, buildings, the iceberg): their exits on the map - special exits too (enter
 --    portal, sayto kalied e); a step costs what a typical step of the wilds does
 --  · the wilds: every cell of the world map, joined to its 8 neighbours; a cell costs what its terrain costs
@@ -20395,6 +20387,10 @@ M.GRID_LEG_MAX = 250         -- a walk through the wilds goes this many cells, t
 M.PLAN_OUT_GUESS = 15        -- the way out of a place the map doesn't have (where is exit): about this many steps
 M.PLAN_RUN_EXTRA = 2         -- a run's start and stop, in steps
 M.RUN_REFUSED_FOR = 600
+M.TRIP_WALK_SECONDS = 0.4
+M.TRIP_RUN_SECONDS = 1 / 12
+M.TRIP_REST_RATE = 5
+M.TRIP_SECONDS = { recall = 3, clan = 5, gate = 3, ["Iron Worm"] = 12, balloon = 20, passage = 30 }
 M.PLAN_RUN_GUESS = 5         -- and a run whose end is worked out, not yet run: this many more (it may stop a little off)
 
 -- what terrain costs to walk, learned: { mount = { [terrain] = { avg, n } }, foot = … } (runs: "@run", a room)
@@ -20795,7 +20791,12 @@ function M.gridCoarse(mapName, G)
   M.gridCoarseCache[mapName] = C
   return C
 end
--- a walk through the wilds from (x0, y0) to (x1, y1): its cost in stamina (the coarse search), or nil
+-- Use low stamina cost to break ties between equally short accessible paths.
+function M.gridTravelWeight(cost)
+  if cost then return 1 + cost * 0.000001 end
+end
+
+-- Estimated stamina and rooms for a wilds leg, along its coarse path.
 function M.gridLegCost(mapName, x0, y0, x1, y1, G)
   G = G or M.gridCosts(mapName)
   if not G then return nil end
@@ -20803,14 +20804,21 @@ function M.gridLegCost(mapName, x0, y0, x1, y1, G)
   local B = M.GRID_BLOCK
   local a = math.floor(y0 / B) * C.w + math.floor(x0 / B)
   local b = math.floor(y1 / B) * C.w + math.floor(x1 / B)
-  if a == b then return math.max(math.abs(x1 - x0), math.abs(y1 - y0)) * G.typical end
+  local direct = math.max(math.abs(x1 - x0), math.abs(y1 - y0))
+  if a == b then return direct * G.typical, direct end
   local cells = C.cells
-  local cost = M.astar(C.w, C.h, function(i) return cells[i] or nil end, a, b, G.minCost * B, 200000)
-  return cost
+  local _, way = M.astar(C.w, C.h, function(i) return M.gridTravelWeight(cells[i]) end, a, b, 1, 200000)
+  if not way then return nil end
+  local stamina = 0
+  for i = 2, #way do stamina = stamina + cells[way[i]] end
+  local ax, bx = a % C.w, b % C.w
+  local blocksDirect = math.max(math.abs(ax - bx), math.abs((a - ax) / C.w - (b - bx) / C.w))
+  local rooms = direct + (#way - 1 - blocksDirect) * B
+  return stamina * rooms / ((#way - 1) * B), rooms
 end
--- the cells of that walk, as directions: searched cell by cell inside the coarse way (its blocks, and the blocks
--- beside them) - the cheapest cells there, a road beside a mountain taken
-function M.gridLegDirs(mapName, x0, y0, x1, y1, maxDirs)
+-- Search cell by cell within a corridor around the coarse path, widening it if needed.
+-- Trip walks use step count first. The default minimizes stamina.
+function M.gridLegDirs(mapName, x0, y0, x1, y1, maxDirs, quick)
   local G = M.gridCosts(mapName)
   if not G then return nil end
   local C = M.gridCoarse(mapName, G)
@@ -20818,7 +20826,11 @@ function M.gridLegDirs(mapName, x0, y0, x1, y1, maxDirs)
   local a = math.floor(y0 / B) * C.w + math.floor(x0 / B)
   local b = math.floor(y1 / B) * C.w + math.floor(x1 / B)
   local cells = C.cells
-  local _, way = M.astar(C.w, C.h, function(i) return cells[i] or nil end, a, b, G.minCost * B, 200000)
+  local function blockCost(i)
+    if quick then return M.gridTravelWeight(cells[i]) end
+    return cells[i] or nil
+  end
+  local _, way = M.astar(C.w, C.h, blockCost, a, b, quick and 1 or G.minCost * B, 200000)
   -- (no way inside it - a wall the blocks don't show: wider, then the whole map)
   local seg
   for _, r in ipairs({ 1, 4, false }) do
@@ -20835,7 +20847,11 @@ function M.gridLegDirs(mapName, x0, y0, x1, y1, maxDirs)
         return G.cost(i)
       end
     end
-    _, seg = M.astar(w, G.h, cost, y0 * w + x0, y1 * w + x1, G.minCost, 400000, G.moves)
+    if quick then
+      local terrainCost = cost
+      cost = function(i) return M.gridTravelWeight(terrainCost(i)) end
+    end
+    _, seg = M.astar(w, G.h, cost, y0 * w + x0, y1 * w + x1, quick and 1 or G.minCost, 400000, G.moves)
     if seg then break end
   end
   if not seg then return nil end
@@ -21205,16 +21221,16 @@ function M.planTripOnce(here, targets, used)
   end
   local function edge(from, to, cost, leg)
     if not (node(from) and node(to)) or from == to or not cost then return end
-    cost = math.max(cost, 0.01)   -- (nothing is free, let alone a gain: the search needs every way to cost something)
     adj[from] = adj[from] or {}
-    leg.from, leg.to, leg.cost = from, to, cost
+    leg.from, leg.to, leg.cost = from, to, math.max(cost, 0)
+    leg.seconds = leg.seconds or M.TRIP_SECONDS[leg.kind] or (leg.n or 1) * M.TRIP_WALK_SECONDS
     table.insert(adj[from], leg)
   end
   node(here)
   local isTarget = {}
   for _, t in ipairs(targets) do if node(t) then isTarget[tonumber(t)] = true end end
   if not next(isTarget) then return nil end
-  if isTarget[here] then return { legs = {}, cost = 0, gold = 0 } end
+  if isTarget[here] then return { legs = {}, cost = 0, gold = 0, seconds = 0 } end
   -- gates (both ways), and the exits into the wilds from the room you're in (GMCP)
   for _, g in ipairs(M.allGates()) do
     edge(g.wild, g.room, typical, { kind = "step", cmd = g.cmd })
@@ -21235,11 +21251,13 @@ function M.planTripOnce(here, targets, used)
     if refused and os.time() - refused > M.RUN_REFUSED_FOR then refused = nil end
     if refused or (e.run and used["interrupted run:" .. e.run]) then
     elseif e.run and not used["run:" .. e.from .. ":" .. e.run] and not used["run:" .. e.run .. ":" .. e.from] then
-      local rooms = M.stRunRooms(e.from, e.to) or 0
-      edge(e.from, e.to, rooms * runSt + (M.PLAN_RUN_EXTRA + (e.guess and M.PLAN_RUN_GUESS or 0)) * typical,
-        { kind = "run", name = e.run, rooms = rooms, guess = e.guess })
+      local rooms = M.stRunRooms(e.from, e.to, e.run) or M.PLAN_OUT_GUESS
+      local setup = M.PLAN_RUN_EXTRA + (e.guess and M.PLAN_RUN_GUESS or 0)
+      edge(e.from, e.to, rooms * runSt,
+        { kind = "run", name = e.run, rooms = rooms, guess = e.guess, seconds = setup + rooms * M.TRIP_RUN_SECONDS })
     elseif not e.run then
-      edge(e.from, e.to, (e.weight or M.TRAVEL_COST) * typical, { kind = "ride", link = e.link })
+      edge(e.from, e.to, 0, { kind = "ride", link = e.link,
+        seconds = e.seconds, fareDelay = e.fareDelay })
     end
   end
   -- recall, from where you are: to where recall list said it goes from here; clan gohall: to your hall (planned on
@@ -21249,12 +21267,12 @@ function M.planTripOnce(here, targets, used)
     local land = M.recallPointRoom(R)
     -- (not to a point in the place you're in: a walk there is all it would save, and recall's gone for 10 minutes)
     local samePlace = land and M.placeKey(land) ~= nil and M.placeKey(land) == M.placeKey(here)
-    if land and land ~= here and not samePlace then edge(here, land, M.TRIP_W_RECALL * typical, { kind = "recall", name = R.name }) end
+    if land and land ~= here and not samePlace then edge(here, land, 0, { kind = "recall", name = R.name }) end
   end
   local hall = tonumber(M.cfg.clanHall)
   local hz = type(info) == "table" and tonumber(info.num) == here and info.zone
   if hall and not used.clan and hall ~= here and not (hz and (M.cfg.clanCrossZone or {})[hz]) then
-    edge(here, hall, M.TRIP_W_CLAN * typical, { kind = "clan" })
+    edge(here, hall, 0, { kind = "clan" })
   end
   -- the commands that have taken you from one room to another (enter portal, enter mirror - a portal to the
   -- Faerie Plane among them): not the worldgates (they move: time says where they are now)
@@ -21276,11 +21294,12 @@ function M.planTripOnce(here, targets, used)
   local rd = M.runData()
   for t in pairs(isTarget) do
     local name = M.runForArea(t)
-    if name and not rd.ends[name] and not used["run:" .. name] then
+    if name and not rd.ends[name] and not used["run:" .. name] and not used["interrupted run:" .. name] then
       for _, sp in ipairs(M.signposts()) do
         if sp.dests[name] and (roomExists(sp.room) or M.isWildRoom(sp.room)) and not used["run:" .. name .. ":" .. sp.room] then
-          local rooms = M.stRunRooms(sp.room, t) or 0
-          edge(sp.room, t, rooms * runSt + (M.PLAN_RUN_EXTRA + M.PLAN_OUT_GUESS) * typical, { kind = "run", name = name, rooms = rooms, unknownEnd = true })
+          local rooms = M.stRunRooms(sp.room, t) or M.PLAN_OUT_GUESS
+          edge(sp.room, t, rooms * runSt, { kind = "run", name = name, rooms = rooms, unknownEnd = true,
+            seconds = M.PLAN_RUN_EXTRA + M.PLAN_RUN_GUESS + rooms * M.TRIP_RUN_SECONDS })
         end
       end
     end
@@ -21294,14 +21313,14 @@ function M.planTripOnce(here, targets, used)
     local k2 = M.placeKey(here)
     local p = nodes[here]
     if p.map and (not nodes[here].onMap or not (k2 and gatePlaces[k2])) then
-      edge(here, M.cellRoom(p.map, p.x, p.y), M.PLAN_OUT_GUESS * typical, { kind = "whereout" })
+      edge(here, M.cellRoom(p.map, p.x, p.y), M.PLAN_OUT_GUESS * typical, { kind = "whereout", n = M.PLAN_OUT_GUESS + 2 })
     end
   end
   for t in pairs(isTarget) do
     local n2 = nodes[t]
     local k2 = M.placeKey(t)
     if not n2.wild and n2.map and not (k2 and gatePlaces[k2]) then
-      edge(M.cellRoom(n2.map, n2.x, n2.y), t, M.PLAN_OUT_GUESS * typical, { kind = "unknownin" })
+      edge(M.cellRoom(n2.map, n2.x, n2.y), t, M.PLAN_OUT_GUESS * typical, { kind = "unknownin", n = M.PLAN_OUT_GUESS })
     end
   end
   -- walks on the map: from here to every key room, from every key room to the targets, between key rooms of a place
@@ -21342,21 +21361,24 @@ function M.planTripOnce(here, targets, used)
   for _, p in ipairs(wilds) do
     for _, q in ipairs(wilds) do
       if p ~= q and p.map == q.map then
-        edge(p.id, q.id, math.max(math.abs(p.x - q.x), math.abs(p.y - q.y)) * typical, { kind = "wild", map = p.map, guess = true })
+        local n = math.max(math.abs(p.x - q.x), math.abs(p.y - q.y))
+        edge(p.id, q.id, n * typical, { kind = "wild", map = p.map, n = n, guess = true })
       end
     end
   end
   -- Dijkstra; the wilds legs on the way found costed by the coarse search, and searched again until none is a guess
   local G = {}
+  local stamina = M.cfg.tripRest ~= false and not M.mounted() and M.stNow() or nil
   local function search(budget)
     local function better(a, b)
-      return a.cost < b.cost or (a.cost == b.cost and a.gold < b.gold)
+      if a.rank ~= b.rank then return a.rank < b.rank end
+      if a.cost ~= b.cost then return a.cost < b.cost end
+      return a.gold < b.gold
     end
     local function dominates(a, b)
-      if budget then return a.cost <= b.cost and a.gold <= b.gold end
-      return not better(b, a)
+      return not better(b, a) and (not budget or a.gold <= b.gold) and (not stamina or a.cost <= b.cost)
     end
-    local first = { room = here, cost = 0, gold = 0 }
+    local first = { room = here, cost = 0, gold = 0, seconds = 0, rank = 0, fareDelay = 0 }
     local labels, pending = { [here] = { first } }, { [first] = true }
     while next(pending) do
       local at
@@ -21365,13 +21387,17 @@ function M.planTripOnce(here, targets, used)
       if isTarget[at.room] then
         local legs, step = {}, at
         while step.leg do table.insert(legs, 1, step.leg); step = step.prev end
-        return legs, at.cost, at.gold
+        return legs, at.cost, at.gold, at.seconds
       end
       for _, leg in ipairs(adj[at.room] or {}) do
         local gold = at.gold + M.legFare(leg)
-        if not budget or gold <= budget then
-          local room = leg.to
-          local candidate = { room = room, cost = at.cost + leg.cost, gold = gold, leg = leg, prev = at }
+        if leg.cost < math.huge and (not budget or gold <= budget) then
+          local room, cost = leg.to, at.cost + leg.cost
+          local rest = stamina and (math.max(0, cost - stamina) - math.max(0, at.cost - stamina)) / M.TRIP_REST_RATE or 0
+          local seconds = at.seconds + leg.seconds + rest
+          local fareDelay = at.fareDelay + (leg.fareDelay or 0)
+          local candidate = { room = room, cost = cost, gold = gold, seconds = seconds, fareDelay = fareDelay,
+            rank = seconds + fareDelay, leg = leg, prev = at }
           local seen = labels[room] or {}
           local dominated = false
           for _, other in ipairs(seen) do
@@ -21393,10 +21419,10 @@ function M.planTripOnce(here, targets, used)
     end
   end
   local budget = M.goldOnHand()
-  local legs, cost, gold
+  local legs, cost, gold, seconds
   for _ = 1, 12 do
-    legs, cost, gold = search(budget)
-    if not legs and budget then legs, cost, gold = search() end
+    legs, cost, gold, seconds = search(budget)
+    if not legs and budget then legs, cost, gold, seconds = search() end
     if not legs then return nil end
     local guessed = false
     for _, leg in ipairs(legs) do
@@ -21404,15 +21430,17 @@ function M.planTripOnce(here, targets, used)
         guessed = true
         local p, q = nodes[leg.from], nodes[leg.to]
         G[p.map] = G[p.map] or M.gridCosts(p.map) or false
-        local c = G[p.map] and M.gridLegCost(p.map, p.x, p.y, q.x, q.y, G[p.map])
+        local c, n
+        if G[p.map] then c, n = M.gridLegCost(p.map, p.x, p.y, q.x, q.y, G[p.map]) end
         leg.guess = nil
         leg.cost = c or math.huge
+        if n then leg.n, leg.seconds = n, n * M.TRIP_WALK_SECONDS end
       end
     end
     if not guessed then break end
   end
   if not legs or cost == math.huge then return nil end
-  return { legs = legs, cost = cost, gold = gold }
+  return { legs = legs, cost = cost, gold = gold, seconds = seconds }
 end
 
 function M.legFare(leg)
@@ -21521,7 +21549,13 @@ function M.planLines(plan, separateWalks)
   if gold and gold < (plan.gold or 0) then
     tail = tail .. string.format(" - you carry %s%s", commas(gold), bank and string.format(" (%s in the bank)", commas(bank)) or "")
   end
-  return lines, string.format("about %d stamina · %s", math.floor(plan.cost + 0.5), tail)
+  local eta = ""
+  if plan.seconds then
+    local seconds = math.ceil(plan.seconds)
+    eta = (seconds >= 60 and string.format("about %dm %02ds", math.floor(seconds / 60), seconds % 60)
+      or string.format("about %ds", seconds)) .. " · "
+  end
+  return lines, eta .. string.format("about %d stamina · %s", math.floor(plan.cost + 0.5), tail)
 end
 
 function M.goDirections(query, dirs, arrived)
@@ -21833,7 +21867,7 @@ function M.legStart(leg, T)
     end
     T.stOk = nil
     local p, q = M.worldPos(M.mapRoom), M.worldPos(leg.to)
-    local dirs = p and q and p.map == q.map and M.gridLegDirs(p.map, p.x, p.y, q.x, q.y, M.GRID_LEG_MAX)
+    local dirs = p and q and p.map == q.map and M.gridLegDirs(p.map, p.x, p.y, q.x, q.y, M.GRID_LEG_MAX, true)
     if not dirs or #dirs == 0 then M.trip = nil; return M.notifyWalk("stopped: no way through the wilds from here") end
     M.walkDirs(dirs, cont)
     if M.dirWalk then M.dirWalk.wildOnly = true end   -- (stepped into a place on the way: planned on from there)
@@ -22109,7 +22143,16 @@ function M.runNeed(name, from)
   for t, rooms in pairs(route) do sum = sum + rooms * M.runRoomCost(t) end
   return math.max(0, math.ceil(sum * 1.1)) + 20
 end
-function M.stRunRooms(from, to)
+function M.stRunRooms(from, to, name)
+  local data = name and M.runData()
+  local ends = data and (data.endsFrom or {})[name]
+  local routes = data and (data.routes or {})[name]
+  local route = routes and ends and ends[tostring(from)] == to and routes[tostring(from)]
+  if route then
+    local rooms = 0
+    for _, n in pairs(route) do rooms = rooms + n end
+    if rooms > 0 then return rooms end
+  end
   local a, b = M.worldPos and M.worldPos(from), M.worldPos and M.worldPos(to)
   if not (a and b and a.map == b.map) then return nil end
   return math.ceil(math.max(math.abs(a.x - b.x), math.abs(a.y - b.y)) * M.RUN_WINDING)
@@ -24705,7 +24748,7 @@ local function legacy(cmd) return M.legacyCommand(cmd) end
 
 -- each entry: name, args (shown), desc, run(rest); a group has subs (and may have run for no sub)
 M.CMDS = {
-  { name = "go", args = "{what}|resume", desc = "to a trainer, shop, quest, NPC, place, room #, bookmark or where-is feature - the way that costs the least stamina",
+  { name = "go", args = "{what}|resume", desc = "to a trainer, shop, quest, NPC, place, room #, bookmark or where-is feature - the quickest estimated route",
     run = function(r)
       if r == "" then return say("sbo go {what}: a trainer, shop, quest, NPC name, room #, bookmark or signpost run") end
       if r:lower() == "stop" then return M.stopAll() end

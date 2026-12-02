@@ -146,7 +146,7 @@ If the game pages a kill or todo list, press `c` to continue to the total.
 ## Getting around (`sbo go`)
 
 One planner works out every trip (`sbo go`, the go ▸ links, `sbo quest go`, a double-click on the map): the
-way that costs the least stamina - your mount's while you ride. It joins up everything Oven knows:
+way with the shortest estimated travel time, including expected rest. It joins up everything Oven knows:
 
 - **places** (towns, buildings): their rooms and exits on the map, special exits too (`enter portal`,
   `sayto kalied e`), and the game's `where is` for a feature in the place you're in (its path, walked);
@@ -157,7 +157,7 @@ way that costs the least stamina - your mount's while you ride. It joins up ever
   **worldgates** (where `time` says they are now) and **recall** - to where `recall list` says it goes from where
   you stand (Oven asks it there first, and learns each recall point's room the first time it lands you in it).
 
-A walk inside the place you're in just goes; longer trips show the route, estimated stamina and fare.
+A walk inside the place you're in just goes; longer trips show the route, estimated time, stamina and fare.
 Oven prefers a route you can afford when it knows how much gold you're carrying. Type `y` to go or `n`
 to stay. Oven's **Route** tab highlights the current leg, shows what comes next, and keeps the last route until
 you accept another. With tabs off, the route opens in its own panel. If a replan raises the fare or adds a paid ride, recall or clan-hall hop, Oven shows the new
@@ -267,7 +267,7 @@ well as `sbo`.
 sbo                          the menu
 sbo go {what}                to a trainer, shop, quest, NPC, place, room #,
                              bookmark, or a "where is" feature (food, bank…):
-                             the way that costs the least stamina (below)
+                             the quickest estimated route (below)
 sbo wait <mob> <command>      check this room every five seconds and run the command once when the mob appears
 sbo map exits [room]         list special exits across the map or from one room
 sbo map exits find <text>    search commands and both ends of an exit
