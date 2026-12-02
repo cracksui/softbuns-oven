@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.165"
+M.version = "1.99.166"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -2723,7 +2723,7 @@ function M.formatters.skills(raw, width, redraw)
       end
       row[#row + 1] = { C.text, string.rep(" ", nameW + 2 - ulen(r.name)) }
       local checked = (((M.cfg.trainingPicks or {})[character]) or {})[skill]
-      if checked then row.bg, row.bgWidth = { 24, 42, 61 }, width end
+      if checked then row.bg, row.bgWidth = M.trainingHighlight(), width end
       row[#row + 1] = { checked and C.plus or C.dim, checked and "☑" or "☐", hint = "Toggle training plan for " .. r.name,
         action = function()
           if not character or M.characterName ~= character then
@@ -24951,6 +24951,10 @@ M.CMDS = {
     { name = "show", args = "{channel}|all", desc = "show it in the main window again", run = function(r) return M.chatCommand("show " .. r) end },
     { name = "clear", desc = "empty the Chat tab (the saved history stays in oven.db)", run = function() return M.chatCommand("clear") end },
   } },
+  { name = "training", desc = "preview training highlight colors",
+    run = function() return M.trainingColors() end, subs = {
+      { name = "colors", desc = "preview and choose a selected-row color", run = function() return M.trainingColors() end },
+    } },
   { name = "herbalism", desc = "list herbalism mixtures and their spell effects",
     run = function() return M.herbalismShow() end },
   { name = "item", min = 2, args = "{text}", desc = "find an item: what you have, know, where it's sold, picked up, quests",
@@ -25744,6 +25748,70 @@ function M.logClear(r)
     tostring(n and n.n or 0), what == "kills" and "kill rows" or "loot rows", what))
 end
 
+M.TRAINING_HIGHLIGHTS = {
+  { "plum", 48, 30, 54 }, { "blue", 24, 42, 61 }, { "teal", 17, 51, 51 },
+  { "olive", 43, 49, 24 }, { "bronze", 57, 37, 22 }, { "slate", 43, 46, 55 },
+}
+
+function M.trainingHighlight()
+  if M.cfg.trainingHighlight then return M.cfg.trainingHighlight end
+  local default = M.TRAINING_HIGHLIGHTS[1]
+  return { default[2], default[3], default[4] }
+end
+
+function M.trainingHighlightSet(value)
+  value = trim(value):lower()
+  local color
+  if value ~= "" then
+    for _, preset in ipairs(M.TRAINING_HIGHLIGHTS) do
+      if value == preset[1] then color = { preset[2], preset[3], preset[4] }; break end
+    end
+    if not color then
+      local r, g, b = value:match("^(%d+)%s+(%d+)%s+(%d+)$")
+      if r then r, g, b = tonumber(r), tonumber(g), tonumber(b)
+      else
+        r, g, b = value:match("^#?(%x%x)(%x%x)(%x%x)$")
+        if r then r, g, b = tonumber(r, 16), tonumber(g, 16), tonumber(b, 16) end
+      end
+      if not r or r > 255 or g > 255 or b > 255 then
+        return say("Use a preset from sbo training colors, #RRGGBB, or three RGB numbers from 0 to 255.")
+      end
+      color = {r, g, b}
+    end
+  end
+  M.cfg.trainingHighlight = color
+  M.dataChanged()
+  say("Training highlight " .. string.format("#%02x%02x%02x", unpack(M.trainingHighlight())))
+end
+
+function M.trainingColors()
+  M.viewLive(function(width)
+    local out = { header("skills", "", width, "Training highlight colors") }
+    local current = string.format("#%02x%02x%02x", unpack(M.trainingHighlight()))
+    local function sample(name, bg, action)
+      local hex = string.format("#%02x%02x%02x", unpack(bg))
+      local row = {
+        { C.item, "  " .. pad(name, 9), action = action, hint = "Use " .. name .. " for selected training rows" },
+        { C.dim, hex .. (hex == current and "  current" or "         ") },
+        { C.flag, "   50%" }, { C.num, "    ~75" }, { C.plus, "    ✓" },
+      }
+      row.bg, row.bgWidth = bg, width
+      out[#out + 1] = row
+      return hex == current
+    end
+    local shown
+    for _, preset in ipairs(M.TRAINING_HIGHLIGHTS) do
+      local name = preset[1]
+      if sample(name, {preset[2], preset[3], preset[4]}, function() M.config("training.highlight " .. name) end) then
+        shown = true
+      end
+    end
+    if not shown then sample("custom", M.trainingHighlight()) end
+    addAll(out, wrapWords("Click a preset or use sbo config training.highlight #RRGGBB", width, 0, C.dim))
+    return out
+  end)
+end
+
 -- sbo version
 function M.versionInfo()
   local st = M.updState or {}
@@ -25770,6 +25838,8 @@ M.SETTINGS = {
   { "log.mirror", "Log tab", BOOL, function() return onoff((M.cfg.mirror or {}).log) end, function(v) legacy("mirror log " .. v) end },
   { "chat.mirror", "Chat tab", BOOL, function() return onoff((M.cfg.mirror or {}).chat) end, function(v) legacy("mirror chat " .. v) end },
   { "font", "Display", "number", function() return tostring(M.cfg.fontSize or "") end, function(v) legacy("font " .. v) end },
+  { "training.highlight", "Display", "text", function() return string.format("#%02x%02x%02x", unpack(M.trainingHighlight())) end,
+    function(v) M.trainingHighlightSet(v) end, "selected skill and spell rows (see sbo training colors)" },
   { "eq.autocompare", "Equipment", BOOL, function() return onoff(M.cfg.autocompare) end, function(v) legacy("autocompare " .. v) end },
   { "eq.pickuplook", "Equipment", BOOL, function() return onoff(M.cfg.pickupLook) end, function(v) legacy("pickup look " .. v) end },
   { "eq.stats", "Equipment", BOOL, function() return onoff(M.cfg.eqStats) end, function(v) legacy("eqstats " .. v) end },

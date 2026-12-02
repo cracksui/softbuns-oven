@@ -2485,6 +2485,28 @@ def herbalism_lists_documented_mixes_and_observed_names():
 
 
 @test
+def training_highlight_colors_preview_and_config():
+    o = Oven()
+    o.lua("""
+      sbo.viewLive = function(make) ROWS = make(80) end
+      sbo.command("training colors")
+      assert(ROWS[2].bg[1] == 48 and ROWS[2][2][2]:find("current", 1, true))
+      ROWS[4][1].action()
+      assert(table.concat(sbo.trainingHighlight(), ",") == "17,51,51")
+      sbo.command("config training.highlight #224466")
+      assert(table.concat(sbo.trainingHighlight(), ",") == "34,68,102")
+      sbo.command("training colors")
+      assert(ROWS[8].bg[3] == 102 and ROWS[8][2][2]:find("current", 1, true))
+      sbo.command("config training.highlight 256 0 0")
+      assert(table.concat(sbo.trainingHighlight(), ",") == "34,68,102")
+      sbo.command("config training.highlight 1 2 3")
+      assert(table.concat(sbo.trainingHighlight(), ",") == "1,2,3")
+      sbo.command("config training.highlight default")
+      assert(table.concat(sbo.trainingHighlight(), ",") == "48,30,54")
+    """)
+
+
+@test
 def training_cost_breakdowns():
     o = Oven()
     o.lua("""sbo.cfg.abilitiesRead = 4
