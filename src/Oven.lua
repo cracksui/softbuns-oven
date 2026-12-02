@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.174"
+M.version = "1.99.175"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -6566,6 +6566,44 @@ function M.noteCombat(raw)
   end
 end
 
+-- "You wield a man-sized fish hook in your right hand." / "You stop using a man-sized fish hook.": the weapon you
+-- fight with changes now, not at your next eq - its numbers from the last eq with it wielded, else from its item page
+-- (nothing is sent to the game). Taking it off leaves your fists.
+function M.wieldNote(itemName, on)
+  local c = M.cfg.char
+  if not c then return end
+  local it = M.items[itemName]
+  local w = type(it) == "table" and it.weapon
+  local wname = type(w) == "table" and w.name
+  if not wname then return end   -- not a weapon Oven knows
+  local cur = c.combat or {}
+  if not on then
+    if cur.weapon ~= wname then return end   -- not the one you fight with
+    wname = "fists"
+  end
+  if cur.weapon == wname then return end
+  local nc = {}
+  for k, v in pairs(cur) do nc[k] = v end
+  nc.weapon, nc.dmgParts, nc.accParts, nc.enhanced, nc.wpn = wname, nil, nil, nil, nil
+  local seen = (c.byWeapon or {})[wname]
+  if seen then
+    nc.damage, nc.accuracy, nc.crit, nc.dmgType, nc.enhanced = seen.damage, seen.accuracy, seen.crit, seen.type, seen.enhanced
+  elseif on then
+    nc.damage, nc.accuracy, nc.crit, nc.dmgType = nil, nil, nil, w.dmgType
+    for _, st in ipairs(w.stats or {}) do
+      local label, v = tostring(st[1] or ""):lower(), tonumber((tostring(st[2] or ""):gsub("%%", "")))
+      if label == "damage" then nc.damage = v
+      elseif label == "accuracy" then nc.accuracy = v
+      elseif label:match("^critical hit chance") then nc.crit = v end
+    end
+  else
+    nc.damage, nc.accuracy, nc.crit, nc.dmgType = nil, nil, nil, nil
+  end
+  nc.at = os.time()
+  c.combat = nc
+  M.saveSettings(); M.dataChanged()
+end
+
 -- a weapon page's measured parts: { damage = { weapon = 134, ["skill & strength"] = -13 }, accuracy = {…}, crit = 7 }
 function M.weaponParts(w)
   local r = {}
@@ -9458,6 +9496,46 @@ local function log(create)
       end
     end
   end
+  -- (before 1.99.175 wielding a weapon didn't change the one Oven thought you fought with until your next eq: backstabs
+  -- - which need a piercing weapon - were filed under fists. Once: those builds go to the piercing weapon you last
+  -- used (from eq); a backstab's round holds one backstab, not every cast since (a round once shared by 28); and
+  -- 2026-11-28's three missed-backstab rounds come out of the plain melee they were counted as)
+  if not d.fistsBackstabRefiled then
+    d.fistsBackstabRefiled = true
+    local pierce, pierceAt
+    for wname, w in pairs(((M.cfg.char or {}).byWeapon) or {}) do
+      if w.type == "pierce" and (w.at or 0) > (pierceAt or -1) then pierce, pierceAt = wname, w.at or 0 end
+    end
+    local moves = {}
+    for k, b in pairs(d.builds or {}) do
+      if type(b) == "table" and type(k) == "string" and k:match(" · fists$") and type(b.backstab) == "table" and pierce then
+        local to = k:gsub(" · fists$", " · " .. pierce)
+        if not d.builds[to] then moves[#moves + 1] = { k, to } end
+      end
+    end
+    for _, mv in ipairs(moves) do
+      local b = d.builds[mv[1]]
+      d.builds[mv[1]], d.builds[mv[2]] = nil, b
+      b.label = mv[2]
+      local m = b.melee
+      if m and m.hits == 52 and m.hitDmg == 13041 and m.n == 14 and m.sum == 13041 then
+        m.hits, m.hitDmg, m.n, m.sum = 42, 9004, 11, 9004
+      end
+      local r = b.backstab
+      if r.raw then
+        local perHit = m and m.hits and m.hits > 0 and m.hitDmg and m.hitDmg / m.hits or 0
+        r.n, r.sum, r.cleanN, r.cleanSum, r.adjN, r.adjSum, r.min, r.max = 0, 0, 0, 0, 0, 0, nil, nil
+        for _, x in ipairs(r.raw) do
+          if (x.k or 1) > 3 then x.k = 1 end
+          local each = math.max(0, x.dmg - (x.hits or 0) * perHit) / (x.k or 1)
+          local kind = (x.hits or 0) > 0 and "adj" or "clean"
+          r[kind .. "N"], r[kind .. "Sum"] = r[kind .. "N"] + 1, r[kind .. "Sum"] + each
+          r.n, r.sum = r.n + 1, r.sum + each
+          r.min, r.max = math.min(r.min or each, each), math.max(r.max or each, each)
+        end
+      end
+    end
+  end
   local key = M.dummyBuild()
   if not d.builds[key] and create ~= false then d.builds[key] = { label = key, first = os.time() } end
   local b = d.builds[key]
@@ -9544,22 +9622,24 @@ function M.dummyNoteLine(l)
     cost(cq)
     -- only spells that deal damage (a debuff like faerie fire lands, but takes nothing off)
     local ab = (M.cfg.abilities or {})[cq.name]
-    if ab and ab.base then table.insert(M.dummyRound, { name = cq.name }) end
+    if ab and ab.base then table.insert(M.dummyRound, { name = cq.name, at = now() }) end
     -- (the same line may be something else to read: fall through)
   end
   -- "You cast spark one additional time." - another landing
   local again = t:match("^You cast (.-) one additional time")
-  if again then table.insert(M.dummyRound, { name = again:lower() }); return end
+  if again then table.insert(M.dummyRound, { name = again:lower(), at = now() }); return end
   -- a skill: missed, or landed
   if t:match("^You attempt to .- but ") then
     local q = take("skill", t)
     if q and fightingDummy() then local r = rec(q.name); r.tries = r.tries + 1; r.misses = (r.misses or 0) + 1; cost(q) end
+    -- (the round it missed in isn't a plain melee round: a missed backstab's round once came to 1975 on two swings)
+    if q then M.dummyMissAt = now() end
     return
   end
   if t:match("^You ") and t:find("practice dummy", 1, true) and not t:find("enter into combat", 1, true)
      and not t:find("knowingly", 1, true) and not t:find("arcs from", 1, true) then
     local q = take("skill", t)
-    if q then cost(q); table.insert(M.dummyRound, { name = q.name }) end
+    if q then cost(q); table.insert(M.dummyRound, { name = q.name, at = now() }) end
     return
   end
   -- the dummy's health: this round's damage, shared between what landed
@@ -9569,8 +9649,13 @@ function M.dummyNoteLine(l)
   local mxp = M.lastMxp
   local meleeHit = mxp and os.time() - (mxp.at or 0) <= 2 and (tonumber(mxp.you_hit) or 0) > 0
   local hits = meleeHit and (tonumber(mxp.you_hit) or 0) or 0
-  local landed = M.dummyRound
+  -- what landed in this round: the last few seconds (a round is ~3 s) - not every cast since the dummy last spoke
+  -- (a session's spells elsewhere once made a backstab's round one 28th of a share)
+  local landed = {}
+  for _, x in ipairs(M.dummyRound) do if x.at and now() - x.at <= 4 then landed[#landed + 1] = x end end
   M.dummyRound = {}
+  local missedHere = M.dummyMissAt and now() - M.dummyMissAt <= 4
+  M.dummyMissAt = nil
   local d = log()
   -- (a skill's share of a round: the round's damage less your swings in it - by the hit (the round says how many
   -- landed), else by the round)
@@ -9593,7 +9678,7 @@ function M.dummyNoteLine(l)
     r.min = math.min(r.min or each, each); r.max = math.max(r.max or each, each)
   end
   if #landed == 0 then
-    if meleeHit and dmg > 0 then
+    if meleeHit and dmg > 0 and not missedHere then
       d.melee = d.melee or { n = 0, sum = 0 }
       d.melee.n, d.melee.sum = d.melee.n + 1, d.melee.sum + dmg
       if hits > 0 then
@@ -9971,8 +10056,10 @@ function M.backstabDamage(over)
   if not (weapon and pers) then return nil end
   local okT, tot = pcall(M.wornTotals)
   local gear = over.gear or (okT and type(tot) == "table" and tonumber(tot["damage-backstab"])) or 0
-  local hit = weapon * 14 * (pers + skill) / 100 + gear
-  return { hit = hit, healthy = hit * 1.5, weapon = weapon, personality = pers, skill = skill, gear = gear }
+  -- hidden first (hide's damage-backstab, as the game said it last time you hid)
+  local hide = over.hide or tonumber((c.hideBackstab or {}).mod) or 0
+  local hit = weapon * 14 * (pers + skill) / 100 + gear + hide
+  return { hit = hit, healthy = hit * 1.5, weapon = weapon, personality = pers, skill = skill, gear = gear, hide = hide }
 end
 -- what would raise it most: each change, what it adds (and to a healthy target), best first
 function M.backstabLevers()
@@ -10064,7 +10151,7 @@ function M.buildLines(width)
     row("a healthy target", string.format("%.0f", bs.healthy), "full health, nothing wrong with it: +50%", C.plus)
     row("any other target", string.format("%.0f", bs.hit),
       string.format("%d dmg × 14 × (%d personality + %d%% backstab) / 100%s", bs.weapon, bs.personality, bs.skill,
-        bs.gear ~= 0 and string.format(" + %d gear", bs.gear) or ""))
+        (bs.gear ~= 0 and string.format(" + %d gear", bs.gear) or "") .. (bs.hide ~= 0 and string.format(" + %d hide", bs.hide) or "")))
     -- what it really did on the practice dummy (full health: a healthy target), your melee in the same round taken out
     local okD, avg, lo, hi, n = pcall(M.dummyAverage, "backstab")
     if okD and avg then
@@ -11569,6 +11656,16 @@ end
 function M.onGmcpAffect()
   local a = G("char.affect_application_msg")
   if type(a) ~= "table" or a.target ~= "you" then return end
+  -- hiding: "damage-backstab +172" (level 222) - what your next backstab gets for being hidden
+  if a.skill == "hide" and a.modifies == "damage-backstab" and tonumber(a.modifier) then
+    M.cfg.char = M.cfg.char or {}
+    local h = M.cfg.char.hideBackstab
+    if not h or h.mod ~= tonumber(a.modifier) or h.level ~= tonumber(a.level) then
+      M.cfg.char.hideBackstab = { mod = tonumber(a.modifier), level = tonumber(a.level), at = os.time() }
+      M.saveSettings()
+    end
+    return
+  end
   if tonumber(a.duration) ~= -1 or not a.modifies or not tonumber(a.modifier) then return end
   M.cfg.char = M.cfg.char or {}
   local c = M.cfg.char
@@ -14826,6 +14923,12 @@ function M.onLineWork()
   end
   if line:find("takes your payment and hands you", 1, true) then pcall(M.noteBought, line) end
   if line:find("too low a level to wear it", 1, true) then pcall(M.noteWearLevel, line) end
+  do
+    local wielded = line:match("^You wield (.-) in your right hand%.")
+    if wielded then pcall(M.wieldNote, wielded, true) end
+    local stopped = line:match("^You stop using (.-)%.%s*$")
+    if stopped then pcall(M.wieldNote, stopped, false) end
+  end
   if line:match("^You dismount from ") or line:match("^You hitch ") or line:match("^You mount .-, and start riding") then pcall(M.mountLine, line) end
   if M.wayAttempt then pcall(M.wayResponse, line) end
   if line:match("^You attempt to open the %a+ %a+, but it is locked%.") then pcall(M.doorLocked, line) end

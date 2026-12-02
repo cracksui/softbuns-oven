@@ -7422,10 +7422,15 @@ def dummy_backstab():
         o.ev("sbo.dummyNoteLine")("You attempt to stab a practice dummy in the back with a hook, but miss." if missed
                                   else "You stab a practice dummy in the back with a hook.")
         o.ev("sbo.dummyNoteLine")("A practice dummy says 'I have [%d/10000hp 10000/10000sp 10000/10000st and -250 align]'" % (10000 - dmg))
+    def plain(dmg, hits):
+        o.ev("ROUND")(hits)
+        o.ev("sbo.dummyNoteLine")("A practice dummy says 'I have [%d/10000hp 10000/10000sp 10000/10000st and -250 align]'" % (10000 - dmg))
     stab(3698, 4)                 # (no plain swing seen yet: kept)
     eq(o.ev("sbo.dummyLog(false).backstab.n"), 0, "kept for now")
-    stab(527, 3, missed=True)     # a miss: the round was all melee - 3 hits
-    stab(204, 1, missed=True)
+    stab(1975, 2, missed=True)    # a missed backstab's round isn't plain melee (2026-11-28: 1975 on two swings)
+    eq(o.ev("sbo.dummyLog(false).melee"), None, "a missed round isn't melee")
+    plain(527, 3)
+    plain(204, 1)
     per = 731 / 4
     eq(round(o.ev("sbo.dummyLog(false).melee.sum / sbo.dummyLog(false).melee.hits")), round(per), "melee by the hit")
     eq(o.ev("sbo.dummyLog(false).backstab.n"), 1, "the kept one, sorted out")
@@ -7453,8 +7458,11 @@ def dummy_backstab_old_rounds():
         o.ev("sbo.dummyNoteLine")("You attempt to stab a practice dummy in the back with a hook, but miss." if missed
                                   else "You stab a practice dummy in the back with a hook.")
         o.ev("sbo.dummyNoteLine")("A practice dummy says 'I have [%d/10000hp 10000/10000sp 10000/10000st and -250 align]'" % (10000 - dmg))
+    def plain(dmg, hits):
+        o.ev("ROUND")(hits)
+        o.ev("sbo.dummyNoteLine")("A practice dummy says 'I have [%d/10000hp 10000/10000sp 10000/10000st and -250 align]'" % (10000 - dmg))
     stab(4412, 4)
-    stab(1259, 4, missed=True)
+    plain(1259, 4)
     stab(3640, 2)
     eq(o.ev("sbo.dummyLog(false).backstab.n"), 2, "both counted")
     eq(round(o.ev("sbo.dummyLog(false).backstab.sum")), round(4412 - 4 * 1259 / 4 + 3640 - 2 * 1259 / 4), "less their melee, by the hit")
@@ -7486,6 +7494,70 @@ def dummy_backstab_later_melee():
     avg = o.ev("function() local a = sbo.dummyAverage('backstab'); return a end")()
     per = (1292 + 750 + 10000) / (4 + 3 + 40)
     eq(round(avg), round(4339 - 4 * per), "measured again by all the plain rounds")
+
+
+@test
+def dummy_backstab_2026_11_28():
+    # recorded 2026-11-28 (level 222, hide 100%, a man-sized fish hook): the hook wielded after the last eq, 28 casts
+    # from earlier in the session still waiting when the first backstab landed, three missed rounds as melee
+    o = Oven()
+    o.lua("""sbo.cfg.dummy = nil
+      sbo.cfg.char = { class = 'knave', level = 42, combat = { weapon = 'fists', damage = 178, accuracy = 95 },
+        byWeapon = { fists = { damage = 178, accuracy = 95, type = 'water' }, hook = { damage = 168, accuracy = 76, crit = 31, type = 'pierce' } },
+        stats = { personality = { cur = 19, max = 16 } } }
+      sbo.cfg.skills = { backstab = { lrnd = 86 } }
+      sbo.items['a man-sized fish hook'] = { name = 'a man-sized fish hook', weapon = { name = 'hook', dmgType = 'pierce', stats = { { 'Damage', '168', {} } } } }
+      sbo.items['a feathered staff'] = { name = 'a feathered staff', weapon = { name = 'staff', dmgType = 'bash', stats = { { 'Damage', '65', {} }, { 'Accuracy', '68', {} } } } }
+      gmcp.char = { lasttargeted = { short_descr = 'a practice dummy' } }
+      ROUND = function(hits) sbo.lastMxp = { you_hit = hits, at = os.time() } end""")
+    # wielding it: the weapon you fight with now (from the last eq with it), and the build the tests go to
+    o.feed("You wield a man-sized fish hook in your right hand.")
+    eq((o.ev("sbo.cfg.char.combat.weapon"), o.ev("sbo.cfg.char.combat.damage")), ("hook", 168), "wielded")
+    assert o.ev("sbo.dummyBuild()").endswith("· hook"), o.ev("sbo.dummyBuild()")
+    # hiding: hide's damage-backstab, from GMCP, in the formula
+    o.set_gmcp("char.affect_application_msg", '{ duration = 56, modifies = "damage-backstab", target = "you", level = 222, skill = "hide", modifier = 172 }')
+    o.lua("sbo.onGmcpAffect()")
+    b = o.ev("sbo.backstabDamage()")
+    eq((b.hide, round(b.healthy)), (172, round((168 * 14 * 105 / 100 + 172) * 1.5)), "hide counted")
+    o.ev("ROUND")(4)   # a plain melee round seen first
+    o.ev("sbo.dummyNoteLine")("A practice dummy says 'I have [9144/10000hp 10000/10000sp 10000/10000st and -250 align]'")
+    # a cast long before (another fight) isn't part of the backstab's round
+    o.lua("sbo.dummyRound = {}; for i = 1, 28 do table.insert(sbo.dummyRound, { name = 'spark', at = getEpoch() - 600 }) end")
+    o.ev("sbo.dummyNoteSend")("backstab dummy")
+    o.ev("ROUND")(4)
+    o.ev("sbo.dummyNoteLine")("You stab a practice dummy in the back with a man-sized fish hook.")
+    o.ev("sbo.dummyNoteLine")("You enter into combat with a practice dummy.")
+    o.ev("sbo.dummyNoteLine")("A practice dummy says 'I have [5165/10000hp 10000/10000sp 10000/10000st and -250 align]'")
+    eq(o.ev("sbo.dummyLog(false).backstab.raw[1].k"), 1, "one landing in the round")
+    # taking another weapon off leaves the hook; taking the hook off leaves your fists; one not seen with eq: its page
+    o.feed("You stop using a feathered staff.")
+    eq(o.ev("sbo.cfg.char.combat.weapon"), "hook", "not the one you fight with")
+    o.feed("You stop using a man-sized fish hook.")
+    eq((o.ev("sbo.cfg.char.combat.weapon"), o.ev("sbo.cfg.char.combat.damage")), ("fists", 178), "unwielded")
+    o.feed("You wield a feathered staff in your right hand.")
+    eq((o.ev("sbo.cfg.char.combat.weapon"), o.ev("sbo.cfg.char.combat.damage"), o.ev("sbo.cfg.char.combat.accuracy")), ("staff", 65, 68), "from its page")
+
+
+@test
+def dummy_fists_backstabs_refiled():
+    # the session above as 1.99.97 kept it: under fists, the first round shared by 28, the missed rounds in melee
+    o = Oven()
+    o.lua("""sbo.cfg.char = { class = 'knave', level = 42, combat = { weapon = 'fists', damage = 178 },
+        byWeapon = { fists = { damage = 178, type = 'water', at = 3 }, hook = { damage = 168, type = 'pierce', at = 2 }, dagger = { damage = 90, type = 'pierce', at = 1 } } }
+      local raw = { { dmg = 4835, hits = 4, k = 28 }, { dmg = 4017, hits = 1, k = 1 }, { dmg = 4767, hits = 3, k = 1 }, { dmg = 5570, hits = 5, k = 1 },
+        { dmg = 4342, hits = 1, k = 1 }, { dmg = 5091, hits = 4, k = 1 }, { dmg = 5082, hits = 4, k = 1 } }
+      sbo.cfg.dummy = { v = 4, rawRounds = true, meleeByHit = true, builds = {
+        ['knave 41-50 · fists'] = { label = 'knave 41-50 · fists', first = 1, melee = { n = 14, sum = 13041, hits = 52, hitDmg = 13041 },
+          backstab = { n = 7, sum = 100, tries = 10, misses = 3, fails = 0, costN = 0, costSum = 0, raw = raw } },
+        ['knave 31-40 · fists'] = { label = 'knave 31-40 · fists', first = 1, melee = { n = 2, sum = 400, hits = 4, hitDmg = 400 } } } }""")
+    o.lua("sbo.dummyLog(false)")
+    builds = o.ev("sbo.cfg.dummy.builds")
+    keys = sorted(builds.keys())
+    eq(keys, ["knave 31-40 · fists", "knave 41-50 · hook"], "refiled under the hook (melee-only fists kept)")
+    o.lua("sbo.cfg.char.combat.weapon = 'hook'")
+    avg, lo, hi, n = o.ev("function() return sbo.dummyAverage('backstab') end")()
+    eq((round(avg), round(lo), round(hi), n), (4141, 3803, 4498, 7), "measured by the plain rounds alone")
+    eq(round(o.ev("sbo.dummyLog(false).backstab.sum / sbo.dummyLog(false).backstab.n")), 4141, "the stored average too")
 
 
 @test
