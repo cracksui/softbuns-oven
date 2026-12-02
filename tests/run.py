@@ -9,7 +9,7 @@ replay recorded game output through it.
 Fixtures in tests/fixtures are excerpts of `sbo record save` recordings, cleaned up: other players
 renamed, chat and private GMCP (quests, gold) left out. Never commit a raw recording.
 """
-import os, re, subprocess, sys, tempfile, traceback
+import atexit, os, re, shutil, subprocess, sys, tempfile, traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -22,6 +22,21 @@ SRC = open(os.path.join(ROOT, "src", "Oven.lua"), encoding="utf-8").read().repla
 STUBS = open(os.path.join(HERE, "stubs", "mudlet.lua"), encoding="utf-8").read()
 
 
+# every test's profile folder (and real.py's copy of your profile) is removed when the run ends - they used to stay
+# in /tmp, one per test, and filled it (117,445 of them, 20 GB, 2026-12-02)
+TEMP_PATHS = []
+
+
+def remove_temp_paths():
+    os.chdir(ROOT)
+    for path in TEMP_PATHS:
+        if os.path.isdir(path): shutil.rmtree(path, ignore_errors=True)
+        elif os.path.exists(path): os.remove(path)
+
+
+atexit.register(remove_temp_paths)
+
+
 def fixture(name):
     return os.path.join(HERE, "fixtures", name)
 
@@ -31,6 +46,7 @@ class Oven:
 
     def __init__(self, before="", src=SRC, prev=None):
         self.home = tempfile.mkdtemp(prefix="oven_test_")
+        TEMP_PATHS.append(self.home)
         os.chdir(self.home)
         self.L = lua51.LuaRuntime(unpack_returned_tuples=True)
         stub_sql.install(self.L)
@@ -827,6 +843,7 @@ def attack_abilities():
     # an install that read the pages before practice costs were read: read again (from oven_help.txt)
     import tempfile
     hf = tempfile.mktemp()
+    TEMP_PATHS.append(hf)
     open(hf, "w").write("===== help 1487 [1487] | x\n[1487 ] SPARK\n*Pyromancy spell (5% complexity)\n*Costs 1.6 practices per percent learned.\n*Spell Points Required: 49\n*Deals flames/lightning (2.2 base) damage.\n===== end\n")
     o.lua(f"sbo.helpFile = '{hf}'; sbo.cfg.abilitiesRead = true; sbo.cfg.abilities.spark.practice = nil")
     o.ev("sbo.myAbilities()")
