@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.154"
+M.version = "1.99.155"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -2700,10 +2700,10 @@ function M.formatters.skills(raw, width, redraw)
       end
       local labels = {}
       for i, cost in ipairs(totals) do
-        local label = cost > 0 and ("~" .. commaNum(cost)) or "0"
-        if selected and unknown[i] > 0 then label = label .. "*" end
-        if ulen(label) > 7 then label = "~" .. cost .. (selected and unknown[i] > 0 and "*" or "") end
-        labels[i] = not selected and unknown[i] > 0 and "?" or label
+        local partial = unknown[i] > 0
+        local suffix = partial and "*" or ""
+        local label = (cost > 0 and ("~" .. commaNum(cost)) or "0") .. suffix
+        labels[i] = ulen(label) > 7 and ("~" .. cost .. suffix) or label
       end
       return labels, unknown
     end
@@ -2731,8 +2731,9 @@ function M.formatters.skills(raw, width, redraw)
           M.dataChanged()
           local selected, missing = summary(true)
           for i, target in ipairs({ 75, 95, 100 }) do
-            selected[i] = target .. "% " .. selected[i]:gsub("%*$", "") ..
-              (missing[i] > 0 and (" + " .. missing[i] .. " unknown") or "")
+            local cost = selected[i]:gsub("%*$", "")
+            if missing[i] > 0 then cost = cost .. " + " .. missing[i] .. " unknown" end
+            selected[i] = target .. "% " .. cost
           end
           M.say((picks[skill] and "Selected " or "Removed ") .. r.name .. " · plan " .. table.concat(selected, " · "))
         end }
@@ -2756,17 +2757,21 @@ function M.formatters.skills(raw, width, redraw)
       for _, label in ipairs(labels) do row[#row + 1] = { C.num, string.format("%7s", label) } end
       return row
     end
-    local total = totalRow("  Total practices", summary(false))
+    local all, allMissing = summary(false)
+    local total = totalRow("  Total practices", all)
     out[#out + 1] = { { C.rule, string.rep("─", segLen(total)) } }
     out[#out + 1] = total
     local selected, missing = summary(true)
     out[#out + 1] = totalRow("  Selected practices", selected)
-    if missing[1] + missing[2] + missing[3] > 0 then
-      addAll(out, wrapWords(string.format("* Selected costs unknown · 75%%: %d · 95%%: %d · 100%%: %d",
-        missing[1], missing[2], missing[3]), width, 0, C.dim))
+    local function showMissing(label, counts)
+      if counts[1] + counts[2] + counts[3] == 0 then return end
+      addAll(out, wrapWords(string.format("%s costs missing · 75%%: %d · 95%%: %d · 100%%: %d",
+        label, counts[1], counts[2], counts[3]), width, 0, C.dim))
     end
+    showMissing("All", allMissing)
+    showMissing("Selected", missing)
     blank(out)
-    addAll(out, wrapWords("Practices by tier · ✓ complete · ~ estimate · ? unknown · – skipped", width, 0, C.dim))
+    addAll(out, wrapWords("Practices by tier · ✓ complete · ~ estimate · * partial · ? unknown · – skipped", width, 0, C.dim))
     addAll(out, wrapWords("Mastery extras per point: 85%+ 50k gp · 90%+ velocity · 95%+ Glacius (HELP PRACTICE)", width, 0, C.dim))
     -- the game's own footer lines (colour key etc.), in its colours
     for _, o in ipairs(tbl.footer.other or {}) do

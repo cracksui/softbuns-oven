@@ -2491,11 +2491,15 @@ def training_cost_breakdowns():
       profRows[2][2].action()
       assert(sent[1] == "help 42" and sent[2] == "help long spell name" and sent[3] == "help 1335")
       assert(rows[4][1][2]:sub(1, #"─") == "─")
-      assert(rows[5][1][2]:find("Total practices", 1, true) and #rows[7] == 0)
+      assert(rows[5][1][2]:find("Total practices", 1, true) and rows[7][1][2]:find("All", 1, true))
       local function assertTotals(row, a, b, c)
         assert(row[2][2]:match("%S+") == a and row[3][2]:match("%S+") == b and row[4][2]:match("%S+") == c)
       end
-      assertTotals(rows[5], "~13", "?", "?")
+      assertTotals(rows[5], "~13", "0*", "0*")
+      local incomplete = {"[ # ] [ Spell Name ]", "1 ward  ABJ 10 20% 70%", "2 hydroblast  AQA 130 42% 26%"}
+      local partial = sbo.formatters.skills(incomplete, 78)
+      assertTotals(partial[5], "~13*", "0*", "0*")
+      assert(TEXT(incomplete):find("All costs missing · 75%: 1 · 95%: 2 · 100%: 2", 1, true))
       assertTotals(profRows[4], "0", "0", "~63")
       assertTotals(rows[6], "0", "0", "0")
       sbo.characterName = "first"
@@ -2520,7 +2524,7 @@ def training_cost_breakdowns():
       assert(sbo.cfg.trainingPicks.first.hide and not sbo.cfg.trainingPicks.first.ward)
       local both = sbo.formatters.skills({"[ # ] [ Spell Name ]", "1 ward  ABJ 10 20% 70%",
         "2 ward  ABJ 10 20% 71%"}, 78)
-      assertTotals(both[5], "~23", "?", "?")
+      assertTotals(both[5], "~23", "0*", "0*")
       local text = ""
       for _, seg in ipairs(rows[3]) do text = text .. seg[2] end
       assert(utf8.len(text) <= 57 and not text:find("ABJ", 1, true), text)
