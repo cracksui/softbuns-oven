@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.180"
+M.version = "1.99.181"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -19190,13 +19190,27 @@ end
 M.routeFoot = footSummary
 
 -- a plan, printed as numbered lines under a heading
+-- a plan line coloured by its parts - how (a label), start and end (names of things), the arrow and notes dim; "through
+-- …" and anything else dim. fmt: "decho" (<r,g,b>) or "cecho" (<oven_role>)
+function M.planLineColour(text, fmt)
+  local function c(role) return fmt == "decho" and M.drgb(role) or ("<" .. M.palette[role] .. ">") end
+  local safe = (text:gsub("<", "‹"):gsub(">", "›"))
+  local how, from, to = safe:match("^(.-): (.-) → (.*)$")
+  if not how then return c("dim") .. safe end
+  local note
+  local body, n = to:match("^(.-) (%b())$")
+  if body then to, note = body, n end
+  return c("key") .. how .. c("dim") .. ": " .. c("item") .. from .. c("dim") .. " → " .. c("item") .. to
+    .. (note and (c("dim") .. " " .. note) or "")
+end
 function M.sayPlan(head, lines, sum, tail)
   say(head)
   local k = 0
   for _, l in ipairs(lines or {}) do
     local safe = l:gsub("<", "‹"):gsub(">", "›")
     if l:sub(1, #"⚠") == "⚠" then M.log("<oven_minus>   " .. safe .. "<reset>")   -- a warning: not a step
-    else k = k + 1; M.log(string.format("<oven_dim>   %d.<reset> %s", k, safe)) end
+    elseif l:match("^through ") then M.log("<oven_dim>       " .. safe .. "<reset>")   -- (the walk above's way: not a step)
+    else k = k + 1; M.log(string.format("<oven_dim>   %d.<reset> %s<reset>", k, M.planLineColour(l, "cecho"))) end
   end
   local last = {}
   if sum then last[#last + 1] = sum end
@@ -21923,31 +21937,45 @@ function M.tripApproval(plan)
 end
 
 -- the plan in lines: one a leg (walks one after another in a place said as one)
+-- each leg a line: "how: start → end (notes)" - M.planLineColour colours it by those parts (user, 2026-12-02)
 function M.planLines(plan, separateWalks)
   local lines = {}
-  -- (a signpost by what it says: "the signpost outside Sigil's north gate")
+  -- (a room by what it is: a signpost by what it says, a room by its name, a room of the wilds by its world-map spot)
   local function name(id)
-    if M.signAt and M.signAt(id) and M.signLabel then return "the " .. M.signLabel(id) end
-    return (roomExists(id) and getRoomName(id)) or ("#" .. id)
+    local lbl = M.signAt and M.signAt(id) and M.signLabel and M.signLabel(id)
+    if lbl and not lbl:match("^#") then return lbl end
+    local q = M.isWildRoom(id) and M.worldPos(id)
+    if q then return string.format("%s [%d, %d]", q.map, q.x, q.y) end
+    local rn = roomExists(id) and getRoomName(id)
+    if rn and rn ~= "" then return rn end
+    local pl = M.placeLabel(id)
+    if pl then return pl end
+    q = M.worldPos(id)
+    if q then return string.format("%s [%d, %d]", q.map, q.x, q.y) end
+    return "#" .. tostring(id)
   end
   -- (where a run ends: a signpost, named by what it says - or, worked out and not yet run, a room by a town)
   local function runEnd(id)
     local lbl = M.signLabel and M.signLabel(id)
-    if lbl and lbl:match("^signpost") then return "the " .. lbl end
-    return lbl or name(id)
+    if lbl and not lbl:match("^#") then return lbl end
+    return name(id)
   end
   local function pl(k) return k == 1 and "" or "s" end
+  local function line(how, from, to, note)
+    lines[#lines + 1] = string.format("%s: %s → %s%s", how, from, to, note and (" (" .. note .. ")") or "")
+  end
   local via, walked   -- (walks through the wilds, or on the map, one after another: one line)
   for i, leg in ipairs(plan.legs) do
     local k = leg.kind
     if k == "walk" and not separateWalks and plan.legs[i + 1] and plan.legs[i + 1].kind == "walk" then
       -- (walks one after another: one line)
-      walked = (walked or 0) + leg.n
+      walked = walked or { n = 0, from = leg.from }
+      walked.n = walked.n + leg.n
     elseif k == "walk" then
-      local n = leg.n + (walked or 0)
+      local n = leg.n + (walked and walked.n or 0)
+      local from = walked and walked.from or leg.from
       walked = nil
-      if i == #plan.legs then lines[#lines + 1] = string.format("about %d step%s on to %s", n, pl(n), name(leg.to))
-      else lines[#lines + 1] = string.format("%d step%s to %s", n, pl(n), name(leg.to)) end
+      line("walk", name(from), name(leg.to), string.format("%s%d step%s", i == #plan.legs and "about " or "", n, pl(n)))
       -- a walk through other places (or a command on the way: enter mirror): which
       if not separateWalks then
         local pd, pp = M.legPath(leg)
@@ -21961,46 +21989,46 @@ function M.planLines(plan, separateWalks)
       -- (on through the wilds: said with the next one)
       via = { cost = (via and via.cost or 0) + leg.cost, from = via and via.from or leg.from }
     elseif k == "wild" then
-      local p, q = M.worldPos(via and via.from or leg.from), M.worldPos(leg.to)
+      local from = via and via.from or leg.from
+      local p, q = M.worldPos(from), M.worldPos(leg.to)
       local d = p and q and math.max(math.abs(p.x - q.x), math.abs(p.y - q.y)) or 0
       local nxt = plan.legs[i + 1]
       local lbl = M.signLabel and M.signLabel(leg.to)
-      local where = (nxt and (nxt.kind == "step" or nxt.kind == "unknownin") and M.placeLabel(nxt.to))
-        or (lbl and lbl:match("^signpost") and ("the " .. lbl))
-        or (roomExists(leg.to) and getRoomName(leg.to) ~= "" and getRoomName(leg.to))
-        or (q and string.format("[%d, %d]", q.x, q.y)) or ("#" .. leg.to)
-      lines[#lines + 1] = string.format("about %d room%s %s through the wilds to %s (~%d stamina)", d, pl(d),
-        (p and q and M.COMPASS_WORD[M.compassTo(p.x, p.y, q.x, q.y)]) or "on", where, math.floor(leg.cost + (via and via.cost or 0) + 0.5))
+      local where = (nxt and (nxt.kind == "step" or nxt.kind == "unknownin") and M.placeLabel(nxt.to)
+          and ("outside " .. M.placeLabel(nxt.to)))
+        or (lbl and lbl:match("^signpost") and lbl) or name(leg.to)
+      line("walk the wilds", name(from), where, string.format("about %d room%s %s, ~%d stamina", d, pl(d),
+        (p and q and M.COMPASS_WORD[M.compassTo(p.x, p.y, q.x, q.y)]) or "on", math.floor(leg.cost + (via and via.cost or 0) + 0.5)))
       via = nil
     elseif k == "step" and not M.DIR_OPP[leg.cmd] then
       -- a command that takes you somewhere (enter portal): to that place, or that map
       local q = M.worldPos(leg.to)
       local where = M.placeLabel(leg.to) or (q and string.format("%s [%d, %d]", q.map, q.x, q.y)) or name(leg.to)
-      lines[#lines + 1] = string.format("%s to %s", leg.cmd, where)
+      line(leg.cmd, name(leg.from), where)
     elseif k == "step" then
-      if M.isWildRoom(leg.to) then lines[#lines + 1] = leg.cmd .. " out into the wilds"
-      else lines[#lines + 1] = string.format("%s into %s", leg.cmd, select(2, M.placeOf(leg.to)) or name(leg.to)) end
+      if M.isWildRoom(leg.to) then line(leg.cmd, name(leg.from), "the wilds outside")
+      else line(leg.cmd, name(leg.from), select(2, M.placeOf(leg.to)) or name(leg.to)) end
     elseif k == "run" then
       -- (a run ends at a signpost: named by it)
-      lines[#lines + 1] = "run " .. leg.name .. (leg.unknownEnd and " (where it ends isn't known yet: planned on from there)"
-        or (" to " .. runEnd(leg.to) .. (leg.guess and " (its first time: where it ends is learned)" or "")))
+      if leg.unknownEnd then line("run " .. leg.name, name(leg.from), runEnd(leg.to) .. "?", "where it ends isn't known yet: planned on from there")
+      else line("run " .. leg.name, name(leg.from), runEnd(leg.to), leg.guess and "its first time: where it ends is learned" or nil) end
     elseif k == "whereout" then
-      lines[#lines + 1] = "out the way the game gives (where is exit)"
+      line("out", name(leg.from), "the wilds outside", "the way the game gives: where is exit")
     elseif k == "recall" then
-      lines[#lines + 1] = string.format("recall to %s (recall list: from here)", tostring(leg.name))
+      line("recall", name(leg.from), tostring(leg.name), "recall list: from here")
     elseif k == "clan" then
-      lines[#lines + 1] = "clan gohall to your clan hall"
+      line("clan gohall", name(leg.from), "your clan hall")
     elseif k == "gate" then
       local q = M.worldPos(leg.to)
-      lines[#lines + 1] = string.format("enter gate - the worldgate to %s%s", M.worldgateZone(leg.to) or "?", q and string.format(" [%d, %d]", q.x, q.y) or "")
+      line("enter gate", name(leg.from), (M.worldgateZone(leg.to) or "?") .. (q and string.format(" [%d, %d]", q.x, q.y) or ""), "the worldgate")
     elseif k == "unknownin" then
       local q = M.worldPos(leg.from)
-      lines[#lines + 1] = string.format("%s's way in isn't known yet: Oven stops at its spot%s - step in and it's learned",
-        select(2, M.placeOf(leg.to)) or M.placeLabel(leg.to) or name(leg.to), q and string.format(" (%d,%d)", q.x, q.y) or "")
+      line("step in", q and string.format("%s [%d, %d]", q.map, q.x, q.y) or name(leg.from),
+        select(2, M.placeOf(leg.to)) or M.placeLabel(leg.to) or name(leg.to), "its way in isn't known yet: Oven stops here - step in and it's learned")
     elseif k == "ride" then
       local L = leg.link or {}
-      if L.anywhere then lines[#lines + 1] = L.board[1] .. " to " .. tostring(L.dest)
-      else lines[#lines + 1] = string.format("%s to %s - %s gold", tostring(L.kind), tostring(L.dest), commas(M.legFare(leg))) end
+      if L.anywhere then line(L.board[1], name(leg.from), tostring(L.dest))
+      else line(tostring(L.kind), name(leg.from), tostring(L.dest), commas(M.legFare(leg)) .. " gold") end
     end
   end
   local gold, bank = M.goldOnHand()
@@ -22098,7 +22126,7 @@ function M.drawTripPanel(T, open)
     local label = M.drgb("text") .. "  "
     if not last.status and i == 1 then label = M.drgb("key") .. "▶ "
     elseif last.status == "Arrived" and i == 1 and last.to == last.target then label = M.drgb("dim") .. "✓ " end
-    lines[#lines + 1] = label .. safe(text)
+    lines[#lines + 1] = label .. M.planLineColour(text, "decho")
   end
   if #last.done > 0 then
     lines[#lines + 1] = ""

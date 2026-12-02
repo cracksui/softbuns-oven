@@ -1025,7 +1025,7 @@ def go_plans_the_world():
     eq(o.ev("sbo.zoneMap('Great Alyrian Underground')"), "Alyrian Underworld", "a zone's world map")
     o.lua("P = sbo.planTrip(CELL(1, 22), { CELL(38, 1) }, {})")
     eq([l.kind for l in o.ev("P.legs").values()], ["wild", "gate", "wild"], "to the gate, through, on")
-    assert "enter gate - the worldgate to Alyria [37, 2]" in list(o.ev("(sbo.planLines(P))").values()), list(o.ev("(sbo.planLines(P))").values())
+    assert "enter gate: Alyria [2, 21] → Alyria [37, 2] (the worldgate)" in list(o.ev("(sbo.planLines(P))").values()), list(o.ev("(sbo.planLines(P))").values())
     # going: never on an old reading (user, 2026-12-02) - one a minute old: time first, then planned again; fresh - enter gate
     o.lua("""SENT = {}; sbo.sendOwn = function(c) SENT[#SENT+1] = c end
       sbo.cfg.worldgates.at = os.time() - 60
@@ -1101,7 +1101,7 @@ def go_always_has_a_plan_on_foot():
     eq(kinds()[:3], ["walk", "step", "wild"], "to Rune's gate, out, the wilds")
     eq((o.ev("P.legs[1].to"), o.ev("P.legs[2].cmd")), (10490, "n"), "out through Rune's gate")
     lines = list(o.ev("(sbo.planLines(P))").values())
-    eq(lines[:2], ["2 steps to room 10490", "n out into the wilds"], "said so")
+    eq(lines[:2], ["walk: room 10500 → room 10490 (2 steps)", "n: room 10490 → the wilds outside"], "said so")
     # no gate known either end: out the way the game gives; to the town's spot, where Oven stops for you
     o.lua("sbo.dbx('DELETE FROM entrances'); sbo.entranceRows = nil; P = sbo.planTrip(10500, { 61834 }, {})")
     eq(kinds(), ["whereout", "wild", "unknownin"], "always a plan")
@@ -1896,8 +1896,9 @@ def route_plan_text():
         if r == 20 then return { sign = "a weatherbeaten signpost outside Vospire's east gate" } end end
       sbo.cfg.runs = { names = { vospire = {} }, ends = { vospire = 20 }, endsFixed = 1 }""")
     lines = o.ev("(sbo.planLines(sbo.planTrip(1, { 30 }, {})))")
-    eq(list(lines.values()), ["3 steps to the signpost outside Sigil's north gate", "run vospire to the signpost outside Vospire's east gate",
-        "about 1 step on to Main Street"], "a run, with its signposts, a line each")
+    eq(list(lines.values()), ["walk: Library → signpost outside Sigil's north gate (3 steps)",
+        "run vospire: signpost outside Sigil's north gate → signpost outside Vospire's east gate",
+        "walk: signpost outside Vospire's east gate → Main Street (about 1 step)"], "a run, with its signposts, a line each")
     # printed as numbered lines
     o.lua("LOGS = {}; sbo.log = function(m) LOGS[#LOGS+1] = m end; sbo.sayPlan('walk:', (sbo.planLines(sbo.planTrip(1, { 30 }, {}))), 'about 29')")
     logs = list(o.ev("LOGS").values())
@@ -1905,7 +1906,7 @@ def route_plan_text():
     # no run: on foot, the places and the mirror on the way
     o.lua("sbo.cfg.runs.ends = {}; sbo.signposts = function() return {} end")
     lines = o.ev("(sbo.planLines(sbo.planTrip(1, { 30 }, {})))")
-    eq(list(lines.values()), ["about 60 steps on to Main Street", "through Sigil → Alyria → enter mirror → Vospire"], "on foot")
+    eq(list(lines.values()), ["walk: Library → Main Street (about 60 steps)", "through Sigil → Alyria → enter mirror → Vospire"], "on foot")
 
 
 @test
@@ -1968,8 +1969,8 @@ def travel_by_ganuk():
     o.lua("""function ARRIVE(r) sbo.mapRoom = r; gmcp.room = { info = { num = tostring(r), wilds = 'false' } }
         local w = sbo.walk; sbo.walk = nil; if w and w.thenDo then w.thenDo() end; runTimers() end""")
     o.lua("sbo.goTo(600)")
-    text = "\n".join(o.ev("LOGS").values())
-    assert "5 steps to room 10636" in text and "Iron Worm to Sigil - 3,625 gold" in text and "about 3 steps on to room 600" in text, text
+    text = plain("\n".join(o.ev("LOGS").values()))
+    assert "walk: room 1 → room 10636 (5 steps)" in text and "Iron Worm: room 10636 → Sigil (3,625 gold)" in text and "→ room 600 (about 3 steps)" in text, text
     assert "costs 3,625 gold in all" in text and "you carry 2,000" in text and "y to go" in text, text
     eq((o.ev("#SENT"), o.ev("next(SPECIAL[10636] or {})")), (0, None), "nothing sent; the map left as it was")
     eq(o.ev("sbo.goAnswer('n')"), True, "n")
@@ -2039,8 +2040,8 @@ def travel_by_ganuk():
       sbo.dbx("INSERT INTO where_rooms (area, feature, room, start, dirs, t) VALUES ('The Towne of New Rigel', 'exit', 62000, 0, '', 0)")
       sbo.mapRoom = 1; LOGS = {}; CALLS = 0""")
     o.lua("sbo.goTo(62100)")
-    text = "\n".join(o.ev("LOGS").values())
-    assert "Iron Worm to Lowangen - 3,625 gold" in text and "4 steps to room 16091" in text and "balloon to New Rigel - 2,500 gold" in text, text
+    text = plain("\n".join(o.ev("LOGS").values()))
+    assert "→ Lowangen (3,625 gold)" in text and "→ room 16091 (4 steps)" in text and "balloon: " in text and "→ New Rigel (2,500 gold)" in text, text
     assert "costs 6,125 gold in all" in text, text
     # clan gohall: to the hall, out of it into the wilds, the run to Rune - and in the hall, recall list first
     o.lua("""CHAIN(6, { 384334 }, 'x'); CHAIN(3, { 1900988 }, 'x'); CHAIN(3, { 1500000 }, 'x'); CHAIN(1, { 10490, 10491, 10495 }, 'e')
@@ -2054,8 +2055,8 @@ def travel_by_ganuk():
       sbo.signLabel = function(r) return r == 1900988 and 'signpost on the Shadow Road' or 'signpost near the hall' end
       sbo.mapGatesCache = nil; sbo.mapRoom = 600; LOGS = {}; SENT = {}""")
     o.lua("sbo.goTo(10495)")
-    text = "\n".join(o.ev("LOGS").values())
-    for want in ["clan gohall to your clan hall", "n out into the wilds", "run rune to the", "about 2 steps on to room 10495"]:
+    text = plain("\n".join(o.ev("LOGS").values()))
+    for want in ["→ your clan hall", "→ the wilds outside", "run rune: ", "→ room 10495 (about 2 steps)"]:
         assert want in text, (want, text)
     o.lua("sbo.goAnswer('y'); runTimers()")
     eq(o.ev("SENT[#SENT]"), "clan gohall", "first the hall")
@@ -2073,8 +2074,8 @@ def travel_by_ganuk():
       gmcp.room = { info = { num = '1250000', wilds = 'true', coord = { name = 'Alyria', x = 650, y = 360 } } }
       sbo.mapRoom = 1250000; LOGS = {}; SENT = {}""")
     o.lua("sbo.goTo(10495)")
-    text = "\n".join(o.ev("LOGS").values())
-    assert "about 5 rooms southeast through the wilds to the signpost on the Shadow Road" in text and "run rune" in text and "y to go" in text, text
+    text = plain("\n".join(o.ev("LOGS").values()))
+    assert "walk the wilds: Alyria [650, 360] → signpost on the Shadow Road (about 5 rooms southeast" in text and "run rune" in text and "y to go" in text, text
     o.lua("sbo.goAnswer('y'); runTimers()")
     assert o.ev("SENT[#SENT]") in ("se", "s"), o.ev("SENT[#SENT]")   # (5 rooms either way)
     o.lua("""gmcp.room = { info = { num = '1900988', wilds = 'true', coord = { name = 'Alyria', x = 654, y = 365 } } }
@@ -2091,7 +2092,8 @@ def travel_by_ganuk():
       sbo.mapRoom = 1200001; LOGS = {}; SENT = {}""")
     o.lua("sbo.goTo(1300001)")
     text = "\n".join(o.ev("LOGS").values())
-    assert "Iron Worm to Sigil" in text and "y to go" in text and "no route" not in text, text
+    text = plain(text)
+    assert "Iron Worm: room 10636 → Sigil" in text and "y to go" in text and "no route" not in text, text
     # an island in town (the Iceberg: no way off on the map, nor a ride): recall where you stand, to the nearest
     # signpost, the run from there
     o.lua("""sbo.mapWalkTo = REALWALK; sbo.trip = nil; sbo.travel = nil
@@ -2102,8 +2104,8 @@ def travel_by_ganuk():
       sbo.mapRoom = 917741; LOGS = {}; SENT = {}""")
     o.lua("""sbo.cfg.clanHall = nil; sbo.cfg.recallReadyAt = nil; sbo.cfg.recallPoints = { ['Sanctuary of the Road'] = 1900988 }
       sbo.recallReading = { room = 917741, at = os.time(), name = 'Sanctuary of the Road' }; sbo.goTo(10495)""")
-    text = "\n".join(o.ev("LOGS").values())
-    assert "recall to Sanctuary of the Road" in text and "run rune" in text and "y to go" in text, text
+    text = plain("\n".join(o.ev("LOGS").values()))
+    assert "→ Sanctuary of the Road (recall list" in text and "run rune" in text and "y to go" in text, text
     o.lua("sbo.goAnswer('y'); runTimers()")
     eq(o.ev("SENT[#SENT]"), "cast 'word of recall'", "recalled where you stand")
     o.lua("sbo.cfg.recallReadyAt = os.time() + 10^9; sbo.recallPending = nil")
@@ -7262,6 +7264,12 @@ def realty_where_is_exit_first():
     assert "e" in list(o.ev("SENT").values())[2:], list(o.ev("SENT").values())
 
 
+def plain(text):
+    # (Oven's colour tags taken out: what's read)
+    import re
+    return re.sub(r"<(oven_\w+|reset|\d+,\d+,\d+)>", "", text)
+
+
 @test
 def worldgate_circles_by_any_word():
     # 2026-12-02: the circle at Alyria [1279, 1053] went to #2121759 one day ("enter worldgate") and to the Underworld
@@ -7887,7 +7895,7 @@ def route_tab_highlights_the_active_leg():
       sbo.legStart = function() end
       sbo.busyWhy = function() end
       sbo.pageShow = function(pg, lines, fmt, links)
-        if pg == sbo.tripPg then panelText, panelLinks = table.concat(lines, "\n"), links end
+        if pg == sbo.tripPg then panelText, panelLinks = table.concat(lines, "\n"):gsub("<%d+,%d+,%d+>", ""), links end
       end
       sbo.goToNow(4)
       assert(sbo.goAsk and not sbo.tripPg)
@@ -7901,7 +7909,7 @@ def route_tab_highlights_the_active_leg():
       end
       acceptTimer()
       assert(sbo.tabOn == "route" and sbo.tripPg.container == sbo.tabPages.route and not sbo.tripPanel)
-      assert(panelText:find("▶ e into ", 1, true) and panelText:find("run original", 1, true))
+      assert(panelText:find("▶ e: ", 1, true) and panelText:find("run original", 1, true))
       sbo.traceRouteStep("e", 2)
       sbo.mapRoomId = function() return 2 end
       centerview = function() end
@@ -7911,7 +7919,7 @@ def route_tab_highlights_the_active_leg():
       sbo.mapRoom = 2
       sbo.tripContinue()
       -- (the step ended where planned: the approved run goes on, not planned again)
-      assert(panelText:find("▶ run original", 1, true) and panelText:find("✓ e into ", 1, true))
+      assert(panelText:find("▶ run original", 1, true) and panelText:find("✓ e: ", 1, true))
       assert(not panelText:find("replanned", 1, true) and sbo.tabOn == "view")
       assert(panelText:find("Last command", 1, true) and panelText:find("Expected", 1, true)
         and panelText:find("Reported", 1, true) and panelText:find("#2", 1, true))
@@ -8178,7 +8186,7 @@ def recall_from_recall_list():
       sbo.recallReading = nil; sbo.goTo(501)""")
     eq(o.ev("SENT[1]"), "recall list", "asked where recall goes from here")
     o.lua("sbo.recallListLines({ '[1 ] Nearest recall point (Sanctuary in Maldra Keep)', '* Your default recall point is: #1: \"x\".' })")
-    assert any("recall to Sanctuary in Maldra Keep" in l for l in o.ev("LOGS").values()), list(o.ev("LOGS").values())
+    assert any("→ Sanctuary in Maldra Keep (recall list" in plain(l) for l in o.ev("LOGS").values()), list(o.ev("LOGS").values())
     # going: cast, landed - the point's room learned, on from there
     o.lua("""CONT = 0; sbo.trip = { targets = { 501 }, used = {}, legs = 0 }; TC = sbo.tripContinue; sbo.tripContinue = function() CONT = CONT + 1 end
       P = sbo.planTrip(10, { 501 }, {}); sbo.legStart(P.legs[1], sbo.trip)""")
