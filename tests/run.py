@@ -2470,23 +2470,16 @@ def herbalism_lists_documented_mixes_and_observed_names():
         "a test green herbal mixture", "herbal-mixture", 1,
         sbo.ser({keywords = "herbal mixture herb mix test green foster vine"}))
       sbo.command("herbalism")
-      local effects, items = {}, {}
-      for _, row in ipairs(ROWS) do
-        local first = row[1]
-        if first.action then effects[first[2]] = row end
-        local parts = {}
-        for _, seg in ipairs(row) do parts[#parts + 1] = seg[2] end
-        items[table.concat(parts):gsub("^%s+", "")] = true
-      end
-      local count = 0
-      for _ in pairs(effects) do count = count + 1 end
-      assert(count == 18)
-      assert(items["a silvery herbal mixture"] and items["a test green herbal mixture"])
-      assert(items["awaken                  Wakes someone from magical sleep."])
-      assert(items["refresh                 Restores stamina."])
-      assert(items["foster vine             Grows a vine that restrains anyone passing through."])
+      local mixes = {}
+      assert(#ROWS == 19, "one header and one line per mix")
+      for i = 2, #ROWS do mixes[ROWS[i][1][2]] = ROWS[i] end
+      assert(mixes.awaken[1].hint:find("a silvery herbal mixture", 1, true))
+      assert(mixes["foster vine"][1].hint:find("a test green herbal mixture", 1, true))
+      assert(mixes.awaken[3][2] == "Ends magical sleep")
+      assert(mixes.refresh[3][2] == "Restores stamina")
+      assert(mixes["foster vine"][3][2] == "Vine restrains passersby")
       send = function(cmd) SENT = cmd end
-      effects["foster vine"][1].action()
+      mixes["foster vine"][1].action()
       assert(SENT == "help foster vine")
     """)
 

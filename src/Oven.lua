@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.161"
+M.version = "1.99.162"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -25254,24 +25254,24 @@ end
 -- The Common Mixes in HELP 2435, in order of power.
 function M.herbalismShow()
   local recipes = {
-    { "awaken", "Wakes someone from magical sleep.", "a silvery herbal mixture" },
-    { "cause light", "Deals magical damage to one target." },
-    { "detect invisibility", "Reveals invisible creatures and objects." },
-    { "essence of youth", "Makes the target appear younger.", "an effervescent white herbal mixture" },
-    { "cure light", "Restores a small amount of HP.", "a glimmering white herbal mixture" },
-    { "refresh", "Restores stamina." },
-    { "alchemical attunement", "Adds earth resistance. Dracon breath attacks restore vitals." },
-    { "foster vine", "Grows a vine that restrains anyone passing through." },
-    { "calm", "Interrupts combat.", "a faint yellow herbal mixture" },
-    { "halflings herb", "Helps bards with their music." },
-    { "detect truth", "Helps see through lies and obfuscation.", "a perfectly clear herbal mixture" },
-    { "golem empathy", "Lets you order golems outside your formation. Adds earth resistance." },
-    { "fatigue", "Doubles the target’s stamina cost for movement and actions." },
-    { "prophylactic draught", "Reduces the chance of contracting disease." },
-    { "battle prowess", "Increases damage with the type of weapon you wield." },
-    { "elemental overload", "Damages a summoned elemental and its leader." },
-    { "beast of burden", "Raises carry weight, maximum stamina regen, and charge damage." },
-    { "blindness", "Blinds the target.", "a shimmering copper herbal mixture" },
+    { "awaken", "Ends magical sleep", "a silvery herbal mixture" },
+    { "cause light", "Single-target magic damage" },
+    { "detect invisibility", "See invisible creatures and items" },
+    { "essence of youth", "Makes the target look younger", "an effervescent white herbal mixture" },
+    { "cure light", "Minor HP heal", "a glimmering white herbal mixture" },
+    { "refresh", "Restores stamina" },
+    { "alchemical attunement", "Earth resist. Dracon breath heals vitals" },
+    { "foster vine", "Vine restrains passersby" },
+    { "calm", "Interrupts combat", "a faint yellow herbal mixture" },
+    { "halflings herb", "Helps bardic music" },
+    { "detect truth", "See through lies and obfuscation", "a perfectly clear herbal mixture" },
+    { "golem empathy", "Order golems outside formation. Earth resist" },
+    { "fatigue", "Target spends double stamina" },
+    { "prophylactic draught", "Helps prevent disease" },
+    { "battle prowess", "Boosts wielded weapon type damage" },
+    { "elemental overload", "Damages summoned elemental and leader" },
+    { "beast of burden", "Carry more, higher ST regen cap and charge damage" },
+    { "blindness", "Blinds the target", "a shimmering copper herbal mixture" },
   }
   local observed = {}
   for _, row in ipairs(M.dbRows("SELECT name, data FROM items WHERE type = 'herbal-mixture' ORDER BY seen")) do
@@ -25287,18 +25287,16 @@ function M.herbalismShow()
   end
   local width = M.cfg.window and M.viewCols() or columns("main")
   local spellWidth = 24
-  local out = { header("help", "", width, "Herbalism"), { { C.key, pad("Spell / MIX name", spellWidth) .. "Effect" } } }
+  local out = { header("help", "", width, "Herbalism") }
   for _, recipe in ipairs(recipes) do
     local spell, effect = recipe[1], recipe[2]
     local item = observed[spell] or recipe[3]
-    local row = {
-      { C.slot, spell, action = function() send("help " .. spell) end, hint = "Help for " .. spell },
+    local hint = "Help for " .. spell .. (item and (" · " .. item) or "")
+    out[#out + 1] = {
+      { C.slot, spell, action = function() send("help " .. spell) end, hint = hint },
       { C.dim, string.rep(" ", spellWidth - ulen(spell)) },
+      { C.text, effect },
     }
-    addAll(out, wrapWords(effect, width, spellWidth, C.text, row, spellWidth))
-    if item then
-      addAll(out, wrapWords(item, width, spellWidth, C.dim, { { C.dim, string.rep(" ", spellWidth) } }, spellWidth))
-    end
   end
   M.viewOut(out, { { "HELP 2435 · Herbs and Mixtures", function() send("help 2435") end } })
 end
