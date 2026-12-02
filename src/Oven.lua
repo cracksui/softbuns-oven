@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.168"
+M.version = "1.99.169"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -20499,7 +20499,7 @@ end
 -- road rooms from one point of the wilds to another, along the road on the map (a run goes by road only): nil when
 -- the map can't say (no picture, no road between - a bridge's colour may not be known as road)
 function M.isRoadTerrain(t) return t ~= nil and (t:find("road", 1, true) or t:find("bridge", 1, true) or t:find("trail", 1, true)) ~= nil end
-function M.roadRooms(mapName, x0, y0, x1, y1, margin)
+function M.roadRooms(mapName, x0, y0, x1, y1, margin, knownOnly)
   if not (mapName and x0 and y0 and x1 and y1) then return nil end
   if x0 == x1 and y0 == y1 then return 0 end
   local img = M.worldImage(mapName, true)
@@ -20515,7 +20515,7 @@ function M.roadRooms(mapName, x0, y0, x1, y1, margin)
     local v = isRoad[k]
     if v == nil then
       local t = terr[string.format("%02x%02x%02x", r, g, b)]
-      v = t == nil or M.isRoadTerrain(t)   -- (a colour not known yet: maybe road)
+      v = M.isRoadTerrain(t) or (not knownOnly and t == nil)
       isRoad[k] = v
     end
     return v
@@ -21260,6 +21260,21 @@ function M.planTripOnce(here, targets, used)
     leg.seconds = leg.seconds or M.TRIP_SECONDS[leg.kind] or (leg.n or 1) * M.TRIP_WALK_SECONDS
     table.insert(adj[from], leg)
   end
+  local function runSeconds(leg, rooms)
+    local seconds = rooms * M.TRIP_RUN_SECONDS
+    -- Leave a margin for the game's signpost directions, which can take a longer road.
+    local uncertainty = leg.unmeasured and math.max(6, seconds * 0.3) or 0
+    local setup = M.PLAN_RUN_EXTRA + ((leg.guess or leg.unknownEnd) and M.PLAN_RUN_GUESS or 0)
+    return setup + seconds + uncertainty
+  end
+  local function runEdge(from, to, name, guess, unknownEnd)
+    local rooms, measured = M.stRunRooms(from, to, name)
+    rooms = rooms or M.PLAN_OUT_GUESS
+    local leg = { kind = "run", name = name, rooms = rooms, guess = guess, unknownEnd = unknownEnd,
+      unmeasured = not measured }
+    leg.seconds = runSeconds(leg, rooms)
+    edge(from, to, rooms * runSt, leg)
+  end
   node(here)
   local isTarget = {}
   for _, t in ipairs(targets) do if node(t) then isTarget[tonumber(t)] = true end end
@@ -21285,10 +21300,7 @@ function M.planTripOnce(here, targets, used)
     if refused and os.time() - refused > M.RUN_REFUSED_FOR then refused = nil end
     if refused or (e.run and used["interrupted run:" .. e.run]) then
     elseif e.run and not used["run:" .. e.from .. ":" .. e.run] and not used["run:" .. e.run .. ":" .. e.from] then
-      local rooms = M.stRunRooms(e.from, e.to, e.run) or M.PLAN_OUT_GUESS
-      local setup = M.PLAN_RUN_EXTRA + (e.guess and M.PLAN_RUN_GUESS or 0)
-      edge(e.from, e.to, rooms * runSt,
-        { kind = "run", name = e.run, rooms = rooms, guess = e.guess, seconds = setup + rooms * M.TRIP_RUN_SECONDS })
+      runEdge(e.from, e.to, e.run, e.guess)
     elseif not e.run then
       edge(e.from, e.to, 0, { kind = "ride", link = e.link,
         seconds = e.seconds, fareDelay = e.fareDelay })
@@ -21331,9 +21343,7 @@ function M.planTripOnce(here, targets, used)
     if name and not rd.ends[name] and not used["run:" .. name] and not used["interrupted run:" .. name] then
       for _, sp in ipairs(M.signposts()) do
         if sp.dests[name] and (roomExists(sp.room) or M.isWildRoom(sp.room)) and not used["run:" .. name .. ":" .. sp.room] then
-          local rooms = M.stRunRooms(sp.room, t) or M.PLAN_OUT_GUESS
-          edge(sp.room, t, rooms * runSt, { kind = "run", name = name, rooms = rooms, unknownEnd = true,
-            seconds = M.PLAN_RUN_EXTRA + M.PLAN_RUN_GUESS + rooms * M.TRIP_RUN_SECONDS })
+          runEdge(sp.room, t, name, nil, true)
         end
       end
     end
@@ -21454,10 +21464,11 @@ function M.planTripOnce(here, targets, used)
   end
   local budget = M.goldOnHand()
   local legs, cost, gold, seconds
-  for _ = 1, 12 do
+  for pass = 1, 13 do
     legs, cost, gold, seconds = search(budget)
     if not legs and budget then legs, cost, gold, seconds = search() end
     if not legs then return nil end
+    if pass == 13 then break end
     local guessed = false
     for _, leg in ipairs(legs) do
       if leg.kind == "wild" and leg.guess then
@@ -21469,6 +21480,15 @@ function M.planTripOnce(here, targets, used)
         leg.guess = nil
         leg.cost = c or math.huge
         if n then leg.n, leg.seconds = n, n * M.TRIP_WALK_SECONDS end
+      elseif leg.kind == "run" and leg.unmeasured and not leg.roadChecked then
+        leg.roadChecked = true
+        local p, q = nodes[leg.from], nodes[leg.to]
+        if p.map and p.map == q.map and p.x and p.y and q.x and q.y and leg.rooms > 0 then
+          guessed = true
+          local rooms = M.roadRooms(p.map, p.x, p.y, q.x, q.y, 64, true)
+          rooms = math.max(leg.rooms, rooms or math.ceil(leg.rooms * M.RUN_WINDING))
+          leg.rooms, leg.cost, leg.seconds = rooms, rooms * runSt, runSeconds(leg, rooms)
+        end
       end
     end
     if not guessed then break end
@@ -22185,11 +22205,11 @@ function M.stRunRooms(from, to, name)
   if route then
     local rooms = 0
     for _, n in pairs(route) do rooms = rooms + n end
-    if rooms > 0 then return rooms end
+    if rooms > 0 then return rooms, true end
   end
   local a, b = M.worldPos and M.worldPos(from), M.worldPos and M.worldPos(to)
   if not (a and b and a.map == b.map) then return nil end
-  return math.ceil(math.max(math.abs(a.x - b.x), math.abs(a.y - b.y)) * M.RUN_WINDING)
+  return math.max(math.abs(a.x - b.x), math.abs(a.y - b.y)), false
 end
 -- rest until you have `need` stamina (at most your maximum), then stand and do fn
 -- short of stamina for a leg, enough to be worth resting first: under what it needs and under half your

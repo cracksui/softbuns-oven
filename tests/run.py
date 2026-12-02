@@ -8193,7 +8193,7 @@ def go_ranks_elapsed_time_and_adds_rest():
       sbo.worldPos = function() end
       sbo.terrainCosts = function() return {["@run"] = {avg = 0.2, n = 2}}, {} end
       sbo.terrainTypical = function() return 10 end
-      sbo.stRunRooms = function() return 60 end
+      sbo.stRunRooms = function() return 60, true end
       sbo.tripEdges = function() return {{from = 20, to = 9, run = "rune"}} end
       sbo.stNow = function() return ST end
       ST = 100
@@ -8210,10 +8210,52 @@ def go_ranks_elapsed_time_and_adds_rest():
     o.lua("sbo.cfg.tripRest = false; N = sbo.planTrip(1, {9})")
     eq(o.ev("N.legs[1].kind"), "walk")
     o.lua("""sbo.TRIP_WALK_SECONDS = 1; sbo.TRIP_RUN_SECONDS = 1
-      sbo.stRunRooms = function() return 5 end
+      sbo.stRunRooms = function() return 5, true end
       TIE = sbo.planTrip(1, {9})""")
     eq(o.ev("TIE.legs[2].kind"), "run", "equal times favor lower stamina")
     eq(o.ev("TIE.seconds"), 8)
+
+
+@test
+def go_checks_unmeasured_runs_before_routing_through_avarice():
+    o = Oven()
+    o.lua("""
+      roomExists = function() return false end
+      sbo.isWildRoom = function() return false end
+      sbo.cellRoom = function() end
+      sbo.allGates = function() return {} end
+      sbo.worldgateCells = function() end
+      sbo.worldPos = function(id)
+        return ({[1900988] = {map = "Alyria", x = 654, y = 365},
+          [2377105] = {map = "Alyria", x = 671, y = 572},
+          [2809518] = {map = "Alyria", x = 684, y = 760}})[id]
+      end
+      sbo.runData = function()
+        return {ends = {rune = 2809518, avarice = 2377105},
+          endsFrom = {rune = {["1900988"] = 2809518, ["2377105"] = 2809518}},
+          routes = {rune = {["1900988"] = {["paved road"] = DIRECT}, ["2377105"] = {["paved road"] = 206}}}}
+      end
+      sbo.tripEdges = function()
+        return {{from = 1900988, to = 2809518, run = "rune"}, {from = 1900988, to = 2377105, run = "avarice"},
+          {from = 2377105, to = 2809518, run = "rune"}}
+      end
+      ROAD_CALLS = 0
+      sbo.roadRooms = function(map, x0, y0, x1, y1, margin, knownOnly)
+        assert(map == "Alyria" and y0 == 365 and y1 == 572 and knownOnly)
+        ROAD_CALLS = ROAD_CALLS + 1
+        return 640
+      end
+      DIRECT = 495
+      P = sbo.planTrip(1900988, {2809518})
+      assert(#P.legs == 1 and P.legs[1].name == "rune" and P.legs[1].rooms == 495)
+      assert(ROAD_CALLS == 0, "no road search needed for a detour that already loses")
+      DIRECT = 700
+      P = sbo.planTrip(1900988, {2809518})
+      assert(#P.legs == 1 and P.legs[1].name == "rune" and ROAD_CALLS == 1)
+      DIRECT = 1300
+      P = sbo.planTrip(1900988, {2809518})
+      assert(#P.legs == 2 and P.legs[1].name == "avarice" and P.legs[1].rooms == 640)
+    """)
 
 
 @test
