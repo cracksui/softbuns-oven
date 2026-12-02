@@ -2602,6 +2602,10 @@ def practice_highlights_selected_abilities_available_at_the_trainer():
       sbo.cfg.trainingPicks = {first = {["shield block"] = true, ["battle rage"] = true,
         ["cure light"] = true, dodge = true, meditation = true, ["not here"] = true}, second = {parry = true}}
       sbo.cfg.trainingHighlight = {17, 51, 51}
+      sbo.cfg.abilitiesRead = 4
+      sbo.noteAbilityHelp({"[1503 ] CURE LIGHT", "*Costs 2.5 practices per percent learned."})
+      sbo.noteAbilityHelp({"[1234 ] BATTLE RAGE", "*Costs 3.0 practices per percent learned.",
+        "*This proficiency can be practiced to 100% efficacy."})
       RAW = {"the guildmaster can train you in the following skills:",
         "Skill Name           Lrnd  Avail.    Skill Name           Lrnd  Avail.",
         "Second attack        [77%] No limit  Shield block         [78%] No limit",
@@ -2620,6 +2624,16 @@ def practice_highlights_selected_abilities_available_at_the_trainer():
         return table.concat(highlighted, ",")
       end
       assert(HIGHLIGHTED() == "Shield block,Battle rage,Cure light", HIGHLIGHTED())
+      local costs = {}
+      for _, row in ipairs(sbo.formatters.skills(RAW, 80)) do
+        if row.bg then
+          costs[row[2][2]] = table.concat({row[#row - 2][2]:match("%S+"), row[#row - 1][2]:match("%S+"),
+            row[#row][2]:match("%S+")}, " ")
+        end
+      end
+      assert(costs["Shield block"] == "✓ ? ?")
+      assert(costs["Battle rage"] == "– – ~150")
+      assert(costs["Cure light"] == "~63 ? ?")
       sbo.characterName = "second"
       assert(HIGHLIGHTED() == "Parry", HIGHLIGHTED())
     """)

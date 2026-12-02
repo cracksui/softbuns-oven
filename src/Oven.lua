@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.167"
+M.version = "1.99.168"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -2554,13 +2554,6 @@ local function nameSegs(r, rec, usual)
 end
 local function starSeg(rec) return rec and { REC, "★ " } or { C.text, "  " } end
 
-local function learnedSegs(pct, width)
-  local segs = {}
-  addAll(segs, M.gauge(pct, 100, width))
-  segs[#segs + 1] = { C.num, string.format(" %3d%%", pct) }
-  return segs
-end
-
 -- `train`: "strength   8/20   80"
 function M.parseTrain(raw)
   local rows, prac, started = {}, nil, false
@@ -2633,6 +2626,26 @@ function M.skillTrainingCosts(pct, ability)
     cap <= 95 and "–" or (pct >= cap and "✓" or "?")
 end
 
+function M.skillTrainingHelp()
+  M.loadAbilityHelp()
+  local lookup = {}
+  for name, ability in pairs(M.cfg.abilities or {}) do
+    lookup[name] = ability
+  end
+  for _, ability in pairs(M.cfg.abilities or {}) do
+    if ability.practiceName then lookup[ability.practiceName] = ability end
+  end
+  return lookup
+end
+
+function M.addSkillTrainingCells(row, costs)
+  for _, value in ipairs(costs) do
+    local cost = type(value) == "number" and ("~" .. commaNum(value)) or value
+    local color = type(value) == "number" and C.num or (cost == "?" and C.flag or (cost == "✓" and C.plus or C.dim))
+    row[#row + 1] = { color, string.rep(" ", math.max(1, 7 - ulen(cost))) .. cost }
+  end
+end
+
 function M.formatters.skills(raw, width, redraw)
   local tr = M.parseTrain(raw)
   if tr then
@@ -2685,11 +2698,7 @@ function M.formatters.skills(raw, width, redraw)
     local columns = details and (spells and "Sch     SP Cmplx" or "Type  Cmplx") or ""
     out[#out + 1] = { { C.key, "  " .. pad(first, nameW + 2) .. "Plan " .. columns .. "   Now   →75%   →95%  →100%" } }
     local usual = usualColour(tbl.rows)
-    M.loadAbilityHelp()
-    local abilityCosts = {}
-    for name, ability in pairs(M.cfg.abilities or {}) do
-      abilityCosts[ability.practiceName or name] = ability
-    end
+    local abilityCosts = M.skillTrainingHelp()
     local character = M.characterName
     local tiers = {}
     local function summary(selected)
@@ -2714,7 +2723,7 @@ function M.formatters.skills(raw, width, redraw)
     end
     for _, r in ipairs(tbl.rows) do
       local skill = skillKey(r.name)
-      local ability = abilityCosts[skill] or (M.cfg.abilities or {})[skill]
+      local ability = abilityCosts[skill]
       local cmd = "help " .. (ability and ability.helpId or skill)
       local function openHelp() send(cmd) end
       local row = { starSeg(r.rec) }
@@ -2753,11 +2762,7 @@ function M.formatters.skills(raw, width, redraw)
       row[#row + 1] = { r.lrnd < baseCap and C.flag or C.plus, string.format("%5d%%", r.lrnd) }
       local costs = { M.skillTrainingCosts(r.lrnd, ability) }
       tiers[#tiers + 1] = { skill = skill, costs = costs }
-      for _, value in ipairs(costs) do
-        local cost = type(value) == "number" and ("~" .. commaNum(value)) or value
-        local color = type(value) == "number" and C.num or (cost == "?" and C.flag or (cost == "✓" and C.plus or C.dim))
-        row[#row + 1] = { color, string.rep(" ", math.max(1, 7 - ulen(cost))) .. cost }
-      end
+      M.addSkillTrainingCells(row, costs)
       out[#out + 1] = row
     end
     local function totalRow(title, labels)
@@ -2808,14 +2813,7 @@ function M.formatters.skills(raw, width, redraw)
       if x.lrnd ~= y.lrnd then return x.lrnd > y.lrnd end
       return x.name:lower() < y.name:lower()
     end)
-    -- availability: the most common value is stated once; rows only show it where it differs
-    local countA, commonA, commonN = {}, nil, 0
-    for _, s2 in ipairs(list) do
-      local a = s2.avail or ""
-      countA[a] = (countA[a] or 0) + 1
-      if countA[a] > commonN then commonA, commonN = a, countA[a] end
-    end
-    local allSame = commonN == #list
+    local abilityCosts = M.skillTrainingHelp()
     local usual = usualColour(list)
     if #rec > 0 then
       local row = { { REC, "★ recommended, trainable here: " } }
@@ -2828,27 +2826,33 @@ function M.formatters.skills(raw, width, redraw)
     end
     local hdr = { { C.title, #list .. " skills" } }
     out[#out + 1] = hdr
-    local nameW = 0
-    for _, s2 in ipairs(list) do nameW = math.max(nameW, ulen("Skill"), ulen(s2.name)) end
-    local gw = width >= 80 and 10 or 6
-    out[#out + 1] = { { C.key, "  " .. pad("Skill", nameW + 1) .. pad("Learned", gw + 5) .. "   Availability" } }
+    local nameW, availW = ulen("Skill"), ulen("Avail.")
+    for _, s2 in ipairs(list) do
+      nameW = math.max(nameW, ulen(s2.name))
+      local av = s2.avail or ""
+      if av:lower() ~= "no limit" then availW = math.max(availW, ulen(av)) end
+    end
+    out[#out + 1] = { { C.key, "  " .. pad("Skill", nameW + 2) .. "   Now   " .. pad("Avail.", availW)
+      .. "   →75%   →95%  →100%" } }
     for _, s2 in ipairs(list) do
       local key = skillKey(s2.name)
       local info = mine[key]
       local isRec = info and info.rec
       local r = { starSeg(isRec) }
       addAll(r, nameSegs(s2, isRec, usual))
-      r[#r + 1] = { C.text, string.rep(" ", nameW + 1 - ulen(s2.name)) }
-      addAll(r, learnedSegs(s2.lrnd, gw))
-      -- availability on every row: ∞ for "No limit", the game's value otherwise
+      r[#r + 1] = { C.text, string.rep(" ", nameW + 2 - ulen(s2.name)) }
+      r[#r + 1] = { C.num, string.format("%5d%%", s2.lrnd) }
       local av = s2.avail or ""
       local unlimited = av:lower() == "no limit"
-      if unlimited then r[#r + 1] = { C.dim, "   ∞" }
-      elseif av ~= "" then r[#r + 1] = { C.flag, "   " .. av } end
+      r[#r + 1] = { unlimited and C.dim or C.flag, "   " .. pad(unlimited and "∞" or av, availW) }
+      M.addSkillTrainingCells(r, { M.skillTrainingCosts(s2.lrnd, abilityCosts[key]) })
       if picks[key] and s2.lrnd < 100 and (unlimited or (tonumber(av) or 0) > 0) then
         r.bg, r.bgWidth = M.trainingHighlight(), width
       end
       out[#out + 1] = r
+    end
+    if #list > 0 then
+      addAll(out, wrapWords("Practices by tier · ~ estimate · ? unknown · ✓ complete · – skipped", width, 0, C.dim))
     end
     if pr.prac then blank(out); out[#out + 1] = { { C.key, "Practices available: " }, { C.num, pr.prac } } end
     if #pr.other > 0 then
