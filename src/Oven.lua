@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.179"
+M.version = "1.99.180"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -19753,7 +19753,7 @@ function M.goToNow(targets, arrived, onNoRoute, goalName)
   for first = 1, #targets, M.GO_CANDIDATES do
     local batch = {}
     for i = first, math.min(first + M.GO_CANDIDATES - 1, #targets) do batch[#batch + 1] = targets[i] end
-    local ok, result = pcall(M.planTrip, here, batch, {}, trace)
+    local ok, result = pcall(M.planTrip, here, batch, M.goNoGates and { noGates = true } or {}, trace)
     if not ok then
       trace[#trace + 1] = "planner error: " .. tostring(result)
       M.recordRouteFailure(here, targets, trace)
@@ -19775,7 +19775,8 @@ function M.goToNow(targets, arrived, onNoRoute, goalName)
   M.goRecallAsked = nil
   -- (no way - and no other target left to try - and no worldgate reading to plan one through: where they are now -
   -- time - then planned again)
-  if not plan and not onNoRoute and not M.worldgateCells() and not M.goGateChecked then
+  local _, _, gateAge = M.worldgateCells()
+  if not plan and not onNoRoute and not M.goNoGates and (not gateAge or gateAge > M.WORLDGATE_FRESH) and not M.goGateChecked then
     M.goGateChecked = true
     say("no way known yet - checking where the worldgates are (time)")
     return M.worldgateRefresh(function() M.goToNow(targets, arrived, onNoRoute, goalName); M.goGateChecked = nil end)
@@ -19823,10 +19824,18 @@ function M.goToNow(targets, arrived, onNoRoute, goalName)
     return M.recallRefresh(function() M.goToNow(targets, arrived, onNoRoute, goalName); M.goRecallAsked = nil end)
   end
   for _, leg in ipairs(plan.legs) do
-    if leg.kind == "gate" and (leg.age or 0) > M.WORLDGATE_FRESH and not M.goGateChecked then
-      M.goGateChecked = true
-      say("the plan goes through a worldgate - checking where they are now (time)")
-      return M.worldgateRefresh(function() M.goToNow(targets, arrived, onNoRoute, goalName); M.goGateChecked = nil end)
+    if leg.kind == "gate" and (leg.age or 0) > M.WORLDGATE_FRESH then
+      if not M.goGateChecked then
+        M.goGateChecked = true
+        say("the plan goes through a worldgate - checking where they are now (time)")
+        return M.worldgateRefresh(function() M.goToNow(targets, arrived, onNoRoute, goalName); M.goGateChecked = nil end)
+      end
+      -- (time didn't answer: never on the old reading - planned without worldgates)
+      say("couldn't read where the worldgates are - planning without them")
+      M.goNoGates = true
+      pcall(M.goToNow, targets, arrived, onNoRoute, goalName)
+      M.goNoGates = nil
+      return
     end
   end
   M.goGateChecked = nil
@@ -21460,10 +21469,11 @@ function M.gohallRefused()
 end
 
 -- Worldgates: two circles of stones joined for a while ("enter gate"), as the game's time command says -
--- "Worldgates in Alyria [1279, 1053], and Great Alyrian Underground [834, 499]." They change every so often: a
--- reading's kept, and the trip planner looks again (time) before a plan that uses one when it's older than
--- M.WORLDGATE_FRESH seconds; one older than M.WORLDGATE_KEEP isn't used at all
-M.WORLDGATE_FRESH = 600
+-- "Worldgates in Alyria [1279, 1053], and Great Alyrian Underground [834, 499]." Where they link goes with the moons:
+-- a plan through one, and stepping into one, is never on an old reading (user, 2026-12-02) - time is read right then
+-- (a reading older than M.WORLDGATE_FRESH seconds only suggests a gate might help). No answer to time: no worldgates.
+-- One older than M.WORLDGATE_KEEP isn't even a suggestion
+M.WORLDGATE_FRESH = 15
 M.WORLDGATE_KEEP = 3 * 3600
 function M.worldgateLines(lines)
   for _, l in ipairs(lines or {}) do
@@ -21712,7 +21722,7 @@ function M.planTripOnce(here, targets, used, trace)
   end
   -- the worldgates, both ways
   local ga, gb, gAge = M.worldgateCells()
-  if ga then
+  if ga and not used.noGates then
     edge(ga, gb, 2 * typical, { kind = "gate", age = gAge })
     edge(gb, ga, 2 * typical, { kind = "gate", age = gAge })
   end
@@ -22379,10 +22389,21 @@ function M.legStart(leg, T)
     end)
     return
   elseif k == "gate" then
+    -- stepping in: time read right then - the trip's planned again on it (the same gate if it still links the same)
     local _, _, age = M.worldgateCells()
-    if not age or (age > M.WORLDGATE_FRESH and not T.gateChecked) then
-      T.gateChecked = true
-      return M.worldgateRefresh(function() if M.trip == T then T.legs = T.legs - 1; M.tripContinue() end end)
+    if not age or age > M.WORLDGATE_FRESH then
+      if not T.gateChecked then
+        T.gateChecked = true
+        -- (planned again on the new reading: the kept plan went through the old one)
+        return M.worldgateRefresh(function() if M.trip == T then T.legs = T.legs - 1; T.rest = nil; M.tripContinue() end end)
+      end
+      -- (time didn't answer: never on the old reading - on without worldgates)
+      T.gateChecked = nil
+      T.used.noGates = true
+      M.notifyWalk("couldn't read where the worldgates are - going on without them")
+      T.legs = T.legs - 1
+      T.rest = nil
+      return M.tripContinue()
     end
     T.gateChecked = nil
     return M.walkDirs({ "enter gate" }, cont)

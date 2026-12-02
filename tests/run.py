@@ -1026,9 +1026,9 @@ def go_plans_the_world():
     o.lua("P = sbo.planTrip(CELL(1, 22), { CELL(38, 1) }, {})")
     eq([l.kind for l in o.ev("P.legs").values()], ["wild", "gate", "wild"], "to the gate, through, on")
     assert "enter gate - the worldgate to Alyria [37, 2]" in list(o.ev("(sbo.planLines(P))").values()), list(o.ev("(sbo.planLines(P))").values())
-    # going: a reading older than 10 minutes - time first, then planned again; fresh - enter gate
+    # going: never on an old reading (user, 2026-12-02) - one a minute old: time first, then planned again; fresh - enter gate
     o.lua("""SENT = {}; sbo.sendOwn = function(c) SENT[#SENT+1] = c end
-      sbo.cfg.worldgates.at = os.time() - 700
+      sbo.cfg.worldgates.at = os.time() - 60
       sbo.trip = { targets = { CELL(38, 1) }, used = {}, legs = 0 }; sbo.legStart(P.legs[2], sbo.trip)""")
     eq(o.ev("SENT[#SENT]"), "time", "looks again first")
     o.lua("""CONT = 0; TC = sbo.tripContinue; sbo.tripContinue = function() CONT = CONT + 1 end
@@ -1036,6 +1036,16 @@ def go_plans_the_world():
     eq(o.ev("CONT"), 1, "then planned again")
     o.lua("sbo.tripContinue = TC; sbo.legStart(P.legs[2], sbo.trip)")
     eq(o.ev("SENT[#SENT]"), "enter gate", "through it")
+    # time doesn't answer: not through the gate on the old reading - on without worldgates
+    o.lua("""sbo.cfg.worldgates.at = os.time() - 60; SENT = {}; sbo.trip.gateChecked = nil; sbo.trip.rest = { at = 1 }
+      sbo.legStart(P.legs[2], sbo.trip)
+      CONT = 0; sbo.tripContinue = function() CONT = CONT + 1 end
+      sbo.wgWait.fn(); sbo.wgWait = nil
+      sbo.legStart(P.legs[2], sbo.trip)""")
+    eq((list(o.ev("SENT").values()), o.ev("CONT"), o.ev("sbo.trip.used.noGates"), o.ev("sbo.trip.rest")), (["time"], 2, True, None), "no enter gate; no gates from here")
+    o.lua("sbo.tripContinue = TC; sbo.cfg.worldgates.at = os.time(); P = sbo.planTrip(CELL(1, 22), { CELL(38, 1) }, { noGates = true })")
+    assert "gate" not in [l.kind for l in o.ev("P.legs").values()], "planned without worldgates"
+    o.lua("P = sbo.planTrip(CELL(1, 22), { CELL(38, 1) }, {})")
     # one read hours ago: not used
     o.lua("sbo.cfg.worldgates.at = os.time() - 4 * 3600; P = sbo.planTrip(CELL(1, 22), { CELL(38, 1) }, {})")
     assert "gate" not in [l.kind for l in o.ev("P.legs").values()], "an old reading isn't trusted"
@@ -7276,6 +7286,26 @@ def worldgate_circles_by_any_word():
     eq((list(o.ev("SENT").values()), o.ev("PLANS")), (["time"], 1), "time asked")
     o.lua("sbo.worldgateLines({ 'Worldgates in Alyria [1279, 1053], and Great Alyrian Underground [834, 499].' })")
     eq((list(o.ev("SENT").values()), o.ev("PLANS")), (["time"], 2), "planned again once, not asked again")
+
+
+@test
+def go_reads_time_right_before_a_plan_through_a_worldgate():
+    # never on an old reading (user, 2026-12-02): a reading a minute old - time read, planned again on it; no answer -
+    # planned without worldgates
+    o = Oven()
+    o.lua("""sbo.mapRoom = 1; SENT = {}; sbo.sendOwn = function(c) SENT[#SENT + 1] = c end
+      sbo.recallToAsk = function() return false end; sbo.recordRouteFailure = function() end
+      MAPSTUB({ [1] = {}, [2] = {} })
+      sbo.cfg.worldgates = { a = { zone = 'Alyria', x = 1, y = 1 }, b = { zone = 'Alyria', x = 9, y = 9 }, at = os.time() - 60 }
+      ASKED = {}; sbo.planTrip = function(_, _, used)
+        ASKED[#ASKED + 1] = used.noGates and 'without' or 'with'
+        if used.noGates then return nil end
+        return { legs = { { kind = 'gate', from = 1, to = 2, age = os.time() - sbo.cfg.worldgates.at } }, cost = 0, gold = 0, seconds = 1 }
+      end
+      sbo.goToNow(2)""")
+    eq((list(o.ev("SENT").values()), list(o.ev("ASKED").values())), (["time"], ["with"]), "time read first")
+    o.lua("sbo.wgWait.fn(); sbo.wgWait = nil")
+    eq((list(o.ev("SENT").values()), list(o.ev("ASKED").values())), (["time"], ["with", "with", "without"]), "no answer: planned without them")
 
 
 @test
