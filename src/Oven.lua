@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.177"
+M.version = "1.99.178"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -16212,20 +16212,26 @@ function M.worldNeighbours()
   return nb
 end
 
--- a map's size in rooms, from its image - loaded, or just its file's header (a few bytes: no need to load it).
--- nil when the file isn't here
+-- a map's size in rooms: read once a Mudlet session from its image's header (a few bytes - it never changes, and
+-- the image needn't be loaded). nil while its image isn't here (not looked for again this session, until it's loaded)
 M.worldSizes = M.worldSizes or {}
+M.worldSizeMissing = M.worldSizeMissing or {}
 function M.worldMapSize(e)
   if not e then return nil end
-  local img = M.worldImages[e.file]
-  if img then return img.w, img.h end
   local known = M.worldSizes[e.file]
   if known then return known.w, known.h end
-  local f = io.open(dir() .. "/" .. e.file, "rb")
-  if not f then return nil end
-  local head = f:read(30); f:close()
-  if not head or #head < 26 or head:sub(1, 2) ~= "BM" then return nil end
-  local w, h = le(head, 19, 4), le(head, 23, 4)
+  local img = M.worldImages[e.file]
+  local w, h
+  if img then
+    w, h = img.w, img.h
+  elseif not M.worldSizeMissing[e.file] then
+    local f = io.open(dir() .. "/" .. e.file, "rb")
+    local head = f and f:read(30)
+    if f then f:close() end
+    if head and #head >= 26 and head:sub(1, 2) == "BM" then w, h = le(head, 19, 4), le(head, 23, 4)
+    else M.worldSizeMissing[e.file] = true end
+  end
+  if not w then return nil end
   M.worldSizes[e.file] = { w = w, h = h }
   return w, h
 end

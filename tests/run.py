@@ -7266,10 +7266,20 @@ def wild_rooms_placed_by_each_maps_real_size():
     bmp("ien.bmp", 144, 62); bmp("faerieplane.bmp", 480, 400)
     o.lua("""sbo.cfg.world = sbo.cfg.world or { terrain = {} }
       sbo.cfg.world.offsets = { ["IEN Ivory Tower"] = 5245834, ["Faerie Plane"] = 6005834, Alyria = 1060834 }
-      sbo.worldImages = {}; sbo.worldSizes = {}; sbo.worldRoomXY = {}""")
+      sbo.worldImages = {}; sbo.worldSizes = {}; sbo.worldSizeMissing = {}; sbo.worldRoomXY = {}""")
     for room, want in ((6102034, ("Faerie Plane", 200, 200)), (6150390, ("Faerie Plane", 76, 301)), (5245834 + 61 * 144 + 143, ("IEN Ivory Tower", 143, 61))):
         p = o.ev("sbo.worldPos(%d)" % room)
         eq((p.map, p.x, p.y), want, "room %d" % room)
+    # read once a session: with the files gone, the sizes are still known
+    import shutil; shutil.rmtree(os.path.join(o.home, "oven_maps"))
+    o.lua("sbo.worldRoomXY = {}")
+    p = o.ev("sbo.worldPos(6102034)")
+    eq((p.map, p.x, p.y), ("Faerie Plane", 200, 200), "without the files")
+    # a map whose image isn't here: looked for once this session, not on every lookup
+    o.lua("OPENS = 0; local op = io.open; io.open = function(f, m) if tostring(f):find('verity', 1, true) then OPENS = OPENS + 1 end return op(f, m) end")
+    o.lua("sbo.cfg.world.offsets.Verity = 20000000; roomExists = roomExists or function() return false end")
+    for _ in range(3): o.lua("sbo.worldRoomXY = {}; sbo.worldPos(19000000)")
+    eq(o.ev("OPENS"), 1, "a missing image looked for once")
 
 
 @test
