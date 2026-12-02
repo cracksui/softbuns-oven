@@ -2507,6 +2507,54 @@ def training_highlight_colors_preview_and_config():
 
 
 @test
+def aff_all_formats_gear_enchantments_and_extra_modifiers():
+    o = Oven()
+    o.lua('sbo.cfg.promptPattern = "<%d+hp"')
+    o.ev("sbo.onSend")(None, "aff all")
+    o.feed("Displaying all affects and modifiers.",
+           "You are affected by the following:",
+           "Racial: maladapted, thin-scaled, aquatic, underwater breathing",
+           "Spell:      levitation - Level 240, modifies none by 0 for  44 minutes.",
+           "Spell:      sanctuary - Level 30, modifies damage-to-evil-prcnt by 3.",
+           "Spell:      sanctuary - Level 30, modifies healed-by-others-prc by 3.",
+           "Equipped Item 'a ring of magma' is enchanted with:",
+           "Magic:      kick - Level 56, alters skill by 5%.",
+           " > 'research notes' contains bound relic 'a thesis pertaining to Armor', enchanted with:",
+           "Magic:      armor - Level 120, grants skill at 75%.",
+           "Additional Modifiers:",
+           "Saving against Spells and Most Spell Effects (help Saves):    7   After modifications: 5",
+           "Saving against Magic Orbs, Staves, and Wands:                 10   After modifications: 8",
+           "Stamina Regeneration                                        2",
+           "Acid Penalty: (Resistance to acid)                           -25",
+           "Dig Bonus: (ability to discover through digging)             3   After modifications: 11",
+           "A distant ariel says 'Hello there.'",
+           "Total of 3 magical and 4 non-magical affects.",
+           "Total of 2 enchantments.",
+           "[AFFECTS-LIST-ALL]")
+    o.lua(r"""
+      assert(#sbo.cap.plain == 19, #sbo.cap.plain)
+      local rows = sbo.formatters.affects(sbo.cap.plain, 80)
+      local text = {}
+      for _, row in ipairs(rows) do
+        local parts = {}
+        for _, seg in ipairs(row) do parts[#parts + 1] = seg[2] end
+        text[#text + 1] = table.concat(parts)
+      end
+      FORMATTED = (table.concat(text, "\n"):gsub(" +", " "))
+    """)
+    text = o.ev("FORMATTED")
+    for fragment in ("levitation L240 44m", "+3 healed-by-others-prc", "Gear a ring of magma",
+                     "Relic a thesis pertaining to Armor · in research notes", "Grants skill 75%",
+                     "kick L56 skill +5%", "Spells save 7 → 5", "Magic devices save 10 → 8",
+                     "Stamina regen 2", "Acid resistance -25", "Dig 3 → 11", "3 magical · 4 non-magical · 2 enchantments"):
+        assert fragment in text, (fragment, text)
+    assert "After modifications" not in text and "distant ariel" not in text
+    o.feed("<270hp 550sp 401st>")
+    o.lua("runTimers()")
+    eq(o.ev("sbo.aff.byspell.sanctuary['damage-to-evil-prcnt']"), 3, "combat data still learned")
+
+
+@test
 def training_cost_breakdowns():
     o = Oven()
     o.lua("""sbo.cfg.abilitiesRead = 4

@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.169"
+M.version = "1.99.170"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -4666,21 +4666,61 @@ function M.questRefresh(id)
 end
 
 ---------------------------------------------------------------- affects
+function M.affExtraModifier(t)
+  local cols, adjusted = t:match("^(.-)%s+After modifications:%s*([+-]?%d+)$")
+  local label, value = (cols or t):match("^(.-)%s%s+([+-]?%d+)$")
+  if not label then return end
+  label = label:gsub(":$", ""):gsub("%s*%b()$", ""):gsub(":$", "")
+  if label:match("^Saving against ") then
+    local subject = label:sub(#"Saving against " + 1)
+    if subject == "Spells and Most Spell Effects" then subject = "Spells"
+    elseif subject == "Magic Orbs, Staves, and Wands" then subject = "Magic devices" end
+    return subject .. " save", value, adjusted, true
+  end
+  if label == "Stamina Regeneration" then return "Stamina regen", value, adjusted end
+  if not (label:match(" Bonus$") or label:match(" Penalty$")) then return end
+  local resistance = t:match("%(Resistance to ([^)]+)%)")
+  local damage = t:match("%(Damage dealt with ([^)]+)%)")
+  if resistance then label = resistance:gsub("^%l", string.upper) .. " resistance"
+  elseif damage then label = damage:gsub("^%l", string.upper) .. " damage"
+  else label = label:gsub(" Bonus$", ""):gsub(" Penalty$", "") end
+  return label, value, adjusted
+end
+
+function M.affEnchantSource(t)
+  local item = t:match("^Equipped Item '(.-)' is enchanted with:$")
+  if item then return "Gear", item end
+  local host, relic = t:match("^>%s*'(.-)' contains bound relic '(.-)', enchanted with:$")
+  if relic then return "Relic", relic .. " · in " .. host end
+end
+
 function M.formatters.affects(raw, width)
-  local rows, top, other, total = {}, {}, {}, nil
+  local rows, top, saves, extras, other, totals = {}, {}, {}, {}, {}, {}
   for _, l in ipairs(raw) do
     local t = trim(l)
-    local src, name, lvl, what, by, rest =
-      t:match("^(%a[%a ]-):%s+(.-)%s+%-%s+Level%s+(%d+),%s+modifies%s+(%S+)%s+by%s+(%-?%d+)%.?%s*(.*)$")
-    if t == "" or t:match("^You are affected by the following") or t:match("^%[.*%]$") then
-    elseif src then
+    local src, name, lvl, verb, what, by, rest =
+      t:match("^(%a[%a ]-):%s+(.-)%s+%-%s+Level%s+(%d+),%s+(%a+)%s+(%S+)%s+%a+%s+([+-]?%d+%%?)%.?%s*(.*)$")
+    local heading, source = M.affEnchantSource(t)
+    local label, value, adjusted, save = M.affExtraModifier(t)
+    if t == "" or t:match("^You are affected by the following") or t:match("^%[.*%]$")
+        or t == "Displaying all affects and modifiers." or t == "Additional Modifiers:" then
+    elseif heading then
+      rows[#rows + 1] = { heading = heading, name = source }
+    elseif src and (verb == "modifies" or verb == "grants" or verb == "alters") then
       local last = rows[#rows]
-      if last and last.src == src and last.name == name and last.lvl == lvl then
-        last.mods[#last.mods + 1] = { what, by, rest }
-      else
-        rows[#rows + 1] = { src = src, name = name, lvl = lvl, mods = { { what, by, rest } } }
+      if not last or last.src ~= src or last.name ~= name or last.lvl ~= lvl then
+        last = { src = src, name = name, lvl = lvl, mods = {} }
+        rows[#rows + 1] = last
       end
-    elseif t:match("^Total of") then total = t
+      last.mods[#last.mods + 1] = { what, by, rest, verb }
+    elseif label then
+      local list = save and saves or extras
+      list[#list + 1] = { label, value, adjusted }
+    elseif t:match("^Total of") then
+      local magic, mundane = t:match("^Total of (%d+) magical and (%d+) non%-magical affects%.")
+      local enchants = t:match("^Total of (%d+) enchantments?%.")
+      totals[#totals + 1] = magic and (magic .. " magical · " .. mundane .. " non-magical")
+        or (enchants and (enchants .. " enchantments") or t)
     else
       local res = t:match("^%*%s*You are resistant to:%s*(.-)%.?$")
       local vul = t:match("^%*%s*You are vulnerable to:%s*(.-)%.?$")
@@ -4691,36 +4731,64 @@ function M.formatters.affects(raw, width)
       else other[#other + 1] = (t:gsub("^%*%s*", "")) end
     end
   end
-  if #rows == 0 and #top == 0 then return M.formatters.generic(raw, width) end
+  if #rows + #top + #saves + #extras == 0 then return M.formatters.generic(raw, width) end
   local out = {}
   for _, tkv in ipairs(top) do kvLine(out, tkv[1], 10, tkv[2], width) end
   if #rows > 0 then
-    blank(out)
+    if #out > 0 then blank(out) end
     local sw, nw = 0, 0
-    for _, r in ipairs(rows) do sw = math.max(sw, ulen(r.src)); nw = math.max(nw, ulen(r.name)) end
-    nw = math.min(nw, 24)
+    for _, r in ipairs(rows) do
+      if r.src then sw = math.max(sw, ulen(r.src)); nw = math.max(nw, ulen(r.name)) end
+    end
     local ind = sw + 2 + nw + 2 + 5
     for _, r in ipairs(rows) do
-      for n, m in ipairs(r.mods) do
-        local row
-        if n == 1 then
-          row = { { r.src == "Spell" and C.slot or C.key, pad(r.src, sw + 2) },
-                  { C.item, pad(r.name, nw + 2) }, { C.dim, pad("L" .. r.lvl, 5) } }
-        else
-          row = { { C.text, string.rep(" ", ind) } }
+      if r.heading then
+        addAll(out, wrapWords(r.name, width, 7, C.item, { { C.key, pad(r.heading, 7) } }, 7))
+      else
+        for n, m in ipairs(r.mods) do
+          local row
+          if n == 1 then
+            row = { { r.src == "Spell" and C.slot or C.key, pad(r.src, sw + 2) },
+                    { C.item, pad(r.name, nw + 2) }, { C.dim, pad("L" .. r.lvl, 5) } }
+          else
+            row = { { C.text, string.rep(" ", ind) } }
+          end
+          local duration, unit = m[3]:match("^for%s+(%d+)%s+(%a+)%.?$")
+          local suffix = ({ minutes = "m", minute = "m", seconds = "s", second = "s", hours = "h", hour = "h" })[unit]
+          local note = suffix and duration .. suffix or m[3]
+          if m[4] == "grants" then
+            addAll(row, { { C.item, "Grants " .. m[1] .. " " }, { C.plus, m[2] } })
+          elseif m[4] == "alters" then
+            addAll(row, { { C.item, m[1] .. " " }, { m[2]:sub(1, 1) == "-" and C.minus or C.plus,
+              (m[2]:match("^[+-]") and "" or "+") .. m[2] } })
+          elseif m[1] ~= "none" or tonumber(m[2]) ~= 0 then
+            addAll(row, affectSegs(m[1], m[2]:gsub("^%+", "")))
+          elseif note == "" then
+            row[#row + 1] = { C.dim, "active" }
+          end
+          if note ~= "" then row[#row + 1] = { C.dim, (#row > (n == 1 and 3 or 1) and "  " or "") .. note } end
+          out[#out + 1] = row
         end
-        if m[1] == "none" and tonumber(m[2]) == 0 then
-          row[#row + 1] = { C.dim, "—" }
-        else
-          addAll(row, affectSegs(m[1], m[2]))
-        end
-        if m[3] and m[3] ~= "" then row[#row + 1] = { C.dim, "  " .. m[3] } end
-        out[#out + 1] = row
       end
     end
   end
+  local function modifierList(title, list)
+    if #list == 0 then return end
+    if #out > 0 then blank(out) end
+    out[#out + 1] = { { C.title, title } }
+    local w = 0
+    for _, item in ipairs(list) do w = math.max(w, ulen(item[1])) end
+    for _, item in ipairs(list) do
+      local value, adjusted = item[2], item[3]
+      local row = { { C.key, "  " .. pad(item[1], w + 2) }, { tonumber(value) < 0 and C.minus or C.num, value } }
+      if adjusted and adjusted ~= value then addAll(row, { { C.dim, " → " }, { C.num, adjusted } }) end
+      out[#out + 1] = row
+    end
+  end
+  modifierList("Saving throws", saves)
+  modifierList("Other modifiers", extras)
   if #other > 0 then blank(out); for _, o in ipairs(other) do prose(out, { o }, width) end end
-  if total then blank(out); out[#out + 1] = { { C.dim, total } } end
+  if #totals > 0 then blank(out); out[#out + 1] = { { C.dim, table.concat(totals, " · ") } } end
   return out, "Affects"
 end
 
@@ -12270,6 +12338,8 @@ M.shapes = {
   affects = function(t)
     return t:match("^You are affected") or t:match("^You are not affected") or t:match("^%*")
       or t:match("^%a[%a ]-:%s") or t:match("^Total of") or t:match("^%[AFFECTS")
+      or t == "Displaying all affects and modifiers." or t == "Additional Modifiers:"
+      or M.affEnchantSource(t) ~= nil or M.affExtraModifier(t) ~= nil
   end,
 }
 
