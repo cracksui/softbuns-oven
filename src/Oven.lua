@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.163"
+M.version = "1.99.164"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -15527,11 +15527,9 @@ local function exitKey(info)
 end
 
 local function blockMove(L)
-  L.map.blocked[L.key][L.direction] = true
-  local links = L.map.rooms[L.room] or {}
-  for i, edge in ipairs(links) do
-    if edge.dir == L.direction then table.remove(links, i); break end
-  end
+  L.map.blocked[L.key][L.move.dir] = true
+  L.move.blocked = true
+  L.move = nil
 end
 
 function M.stopLimbo(msg)
@@ -15551,7 +15549,7 @@ function M.startLimbo()
     return say("finish or stop the current action before sbo limbo")
   end
   M.limboMap = M.limboMap or { rooms = {}, byExits = {}, blocked = {}, unknown = 0 }
-  M.limbo = { map = M.limboMap, tried = {}, started = now(), visited = {}, roomsSeen = 0 }
+  M.limbo = { map = M.limboMap, started = now(), visited = {}, roomsSeen = 0 }
   M.limboRoom()
 end
 
@@ -15592,7 +15590,7 @@ function M.limboRoom()
       if to and to > 0 then continuing = true; break end
     end
     if not continuing then return end
-    L.next, L.hermit, L.arrived, L.downTo = L.downTo, nil, nil, nil
+    L.hermit, L.arrived = nil, nil
   end
   if not inside then return M.stopLimbo("left Limbo Maze") end
   if type(exits) ~= "table" then
@@ -15604,65 +15602,67 @@ function M.limboRoom()
   L.waiting, L.retryRoom = nil, nil
   local map = L.map
   local real = tonumber(info.num)
-  local known = map.byExits[key]
-  local room = (real and real > 0 and real) or known or L.next or M.tempRealnum(info)
-  if not known then L.tried = {} end
+  local room = (real and real > 0 and real) or map.byExits[key] or (L.move and L.move.to) or M.tempRealnum(info)
   if not room then map.unknown = map.unknown - 1; room = map.unknown end
-  L.room, L.next, L.key = room, nil, key
+  if L.move and key ~= L.key then
+    L.move.to, L.move.confirmed = room, true
+  end
+  L.room, L.move, L.key = room, nil, key
   if not L.visited[room] then L.visited[room] = true; L.roomsSeen = L.roomsSeen + 1 end
   map.byExits[key] = room
   local blocked = map.blocked[key] or {}
   map.blocked[key] = blocked
-  local down = tonumber(exits.d_realnum) or tonumber(exits.d)
-  if down and down <= 0 then down = nil end
-  local dir, dest
-  if (exits.d ~= nil or exits.d_realnum ~= nil) and not blocked.down and not (down and map.rooms[down]) then
-    dir = "down"
-  else
-    local links = {}
-    for _, d in ipairs(dirs) do
-      local to = tonumber(exits[d .. "_realnum"]) or tonumber(exits[d])
-      local command = d == "d" and "down" or d
-      if to and to > 0 and not blocked[command] then links[#links + 1] = { dir = command, to = to } end
+  local previous, links, down = {}, {}, nil
+  for _, edge in ipairs(map.rooms[room] or {}) do previous[edge.dir] = edge end
+  for _, d in ipairs(dirs) do
+    local to = tonumber(exits[d .. "_realnum"]) or tonumber(exits[d])
+    if to and to <= 0 then to = nil end
+    local command = d == "d" and "down" or d
+    local exposed = to or (d == "d" and (exits.d ~= nil or exits.d_realnum ~= nil))
+    if exposed and not blocked[command] then
+      local edge = previous[command]
+      if not edge or edge.advertised ~= to then edge = { dir = command, advertised = to, to = to } end
+      links[#links + 1] = edge
+      if d == "d" then down = edge end
     end
-    map.rooms[L.room] = links
-    local queue, seen = { { room = L.room } }, { [L.room] = true }
-    local head = 1
-    while head <= #queue and not dir do
-      local node = queue[head]
-      head = head + 1
-      for _, edge in ipairs(map.rooms[node.room]) do
-        if not seen[edge.to] and not (L.tried[node.room] or {})[edge.dir] then
-          local first = node.first or edge
-          if not map.rooms[edge.to] then dir, dest = first.dir, first.to; break end
+  end
+  map.rooms[room] = links
+
+  local move = down and not down.confirmed and not map.rooms[down.to] and down or nil
+  local queue, seen = { { room = room } }, { [room] = true }
+  local head = 1
+  while head <= #queue and not move do
+    local node = queue[head]
+    head = head + 1
+    for _, edge in ipairs(map.rooms[node.room] or {}) do
+      if not edge.blocked then
+        local first = node.first or edge
+        if not edge.confirmed then move = first; break end
+        if not seen[edge.to] then
           seen[edge.to] = true
           queue[#queue + 1] = { room = edge.to, first = first }
         end
       end
     end
-    if not dir then
-      say("Limbo Maze: no reachable unexplored exits in the room data; waiting for a change")
-      return waitForRoom(L)
-    end
+  end
+  if not move then
+    say("Limbo Maze: no reachable unexplored exits in the room data; waiting for a change")
+    return waitForRoom(L)
   end
   L.timer = tempTimer(0.2, function()
     if M.limbo ~= L then return end
-    L.next, L.hermit, L.direction = dest, not dest, dir
-    L.downTo = L.hermit and down or nil
-    if dest then
-      L.tried[L.room] = L.tried[L.room] or {}
-      L.tried[L.room][dir] = true
-    end
+    L.move = move
+    L.hermit = move.dir == "down" and not move.confirmed and not map.rooms[move.to] or nil
     L.timer = tempTimer(L.hermit and 25 or 8, function()
       if M.limbo == L then
         L.timer = nil
         if L.hermit then return waitForRoom(L) end
         blockMove(L)
-        L.next, L.retryRoom = nil, true
+        L.retryRoom = true
         waitForRoom(L)
       end
     end)
-    M.sendOwn(dir, false)
+    M.sendOwn(move.dir, false)
   end)
 end
 
@@ -15673,10 +15673,10 @@ function M.limboLine(text)
     return M.stopLimbo()
   end
   if not L then return end
-  if (L.next or (L.hermit and not L.arrived)) and text:find("^%s*You cannot move in that direction") then
+  if L.move and not L.arrived and text:find("^%s*You cannot move in that direction") then
     blockMove(L)
     if L.timer then killTimer(L.timer) end
-    L.timer, L.next, L.hermit, L.downTo = nil, nil, nil, nil
+    L.timer, L.hermit = nil, nil
     return M.limboRoom()
   end
   if L.waiting and L.retryRoom and not L.hermit then

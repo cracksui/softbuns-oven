@@ -8538,15 +8538,75 @@ def limbo_walks_past_180_moves_and_waits_at_a_closed_cycle():
       end
       TICK()
       ROOM(221, {w_realnum=1})
-      assert(#sent == 220 and sbo.limbo.waiting and sbo.limbo.roomsSeen == 221)
       TICK()
-      assert(sent[221] == "look")
-      ROOM(221, {w_realnum=1})
+      assert(sent[221] == "w")
+      ROOM(1, {e_realnum=2})
+      assert(sbo.limbo.waiting and sbo.limbo.roomsSeen == 221)
       TICK()
-      assert(sent[222] == "look" and sbo.limbo.waiting)
-      ROOM(221, {w_realnum=1, d_realnum=222})
+      assert(sent[222] == "look")
+      ROOM(1, {e_realnum=2})
       TICK()
-      assert(sent[223] == "down")
+      assert(sent[223] == "look" and sbo.limbo.waiting)
+      ROOM(1, {e_realnum=2, d_realnum=222})
+      TICK()
+      assert(sent[224] == "down")
+    """)
+
+
+@test
+def limbo_backtracks_through_confirmed_passages_to_reach_a_frontier():
+    o = Oven()
+    o.lua("""
+      SENT = {}
+      sbo.sendOwn = function(cmd) SENT[#SENT + 1] = cmd end
+      function ROOM(id, exits)
+        gmcp.room = {info = {num = id, name = "A Maze of Twisty Passages",
+          zone = "Limbo Maze", plane = "ethereal", exits = exits}}
+        sbo.limboRoom()
+      end
+      function STEP()
+        local id = sbo.limbo.timer
+        local tick = timers[id][2]
+        timers[id] = nil
+        tick()
+      end
+      local function edge(dir, to, confirmed)
+        return {dir = dir, to = to, advertised = to, confirmed = confirmed}
+      end
+      local stall = {n_realnum = 10579, s_realnum = 10997, w_realnum = 10988, sw_realnum = 10573, se_realnum = 10844}
+      local junction = {e_realnum = 10601, nw_realnum = 10501, s_realnum = 10726}
+      sbo.limboMap = {byExits = {}, blocked = {}, unknown = 0, rooms = {
+        [10601] = {edge("n", 10579, true), edge("s", 10997, true), edge("w", 10988, true),
+          edge("sw", 10573, true), edge("se", 10844, true)},
+        [10579] = {}, [10997] = {}, [10573] = {}, [10844] = {},
+        [10988] = {edge("e", 10601, true), edge("s", 10726, true), edge("nw", 10501)},
+        [10726] = {},
+      }}
+      ROOM(10601, stall)
+      sbo.command("limbo")
+      STEP()
+      ROOM(10988, junction)
+      STEP()
+      assert(table.concat(SENT, ",") == "w,nw", table.concat(SENT, ","))
+      ROOM(10501, {})
+      assert(sbo.limboMap.rooms[10988][3].confirmed)
+      sbo.stopLimbo()
+
+      SENT = {}
+      sbo.limboMap = {byExits = {}, blocked = {}, unknown = 0, rooms = {
+        [1] = {edge("e", 2, true)}, [2] = {edge("w", 1, true), edge("e", 3, true)},
+        [3] = {edge("w", 2, true), edge("s", 4)}, [4] = {},
+      }}
+      ROOM(1, {e_realnum = 2})
+      sbo.command("limbo")
+      STEP()
+      ROOM(2, {w_realnum = 1, e_realnum = 3})
+      STEP()
+      ROOM(3, {w_realnum = 2, s_realnum = 4})
+      STEP()
+      assert(table.concat(SENT, ",") == "e,e,s", table.concat(SENT, ","))
+      ROOM(4, {})
+      assert(sbo.limbo.waiting)
     """)
 
 
