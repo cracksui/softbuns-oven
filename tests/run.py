@@ -464,6 +464,23 @@ def recorder_window():
 
 
 @test
+def recorder_saves_failed_route_without_a_game_prompt():
+    o = Oven()
+    o.lua("""
+      sbo.mapRoom = 22414
+      sbo.planTrip = function(_, _, _, trace)
+        trace[#trace + 1] = "wild leg #1957223 -> #2938560: no traversable path found"
+      end
+      sbo.goTo(27249, nil, function() ROUTE_FAILED = true end)
+      sbo.command("record save test")
+    """)
+    assert o.ev("ROUTE_FAILED"), "the quest link still receives the failure"
+    record = (Path(o.home) / "oven_record.txt").read_text()
+    assert "@route from #22414 to 27249" in record
+    assert "@route wild leg #1957223 -> #2938560: no traversable path found" in record
+
+
+@test
 def quest_pin_all_only_active():
     o = Oven()
     o.lua('''

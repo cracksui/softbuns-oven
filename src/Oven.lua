@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.170"
+M.version = "1.99.171"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -12597,6 +12597,37 @@ function M.lineBodyFg(l)
   if r then return r .. "," .. g .. "," .. bl end
 end
 
+local function keepRecordBlock(b)
+  local W = M.win
+  local max = tonumber(M.cfg.recWindow) or 3000
+  if max > 0 then
+    W.blocks[#W.blocks + 1] = b
+    while #W.blocks > max do table.remove(W.blocks, 1) end
+  end
+  local R = M.rec
+  if R then
+    local f = recOpen()
+    if f then f:write(blockText(b)); f:close() end
+    W.savedSeq = b.seq
+    R.n = R.n + 1
+    if os.time() > R.untilT then
+      local n = M.recordStop("time's up")
+      M.say("recording finished: " .. n .. " blocks saved to oven_record.txt")
+    end
+  end
+end
+
+function M.recordRouteFailure(here, targets, detail)
+  local rooms = {}
+  for i, id in ipairs(targets) do rooms[i] = tostring(id) end
+  local lines = { "@route from #" .. tostring(here or "?") .. " to " .. table.concat(rooms, ", ") }
+  for _, message in ipairs(detail) do
+    lines[#lines + 1] = "@route " .. tostring(message):gsub("[\r\n]+", " ")
+  end
+  M.win.seq = M.win.seq + 1
+  keepRecordBlock({ seq = M.win.seq, t = os.time(), room = here, cmds = {}, gmcp = {}, lines = lines })
+end
+
 function M.recordLine(l, prompt)
   local cur = M.recCur
   cur.lines[#cur.lines + 1] = l
@@ -12618,7 +12649,6 @@ function M.recordLine(l, prompt)
   if not prompt and #cur.lines < REC_BLOCK_LINES and not (#cur.lines >= 60 and not l:match("%S")) then return end
   pcall(M.gmcpWatch)
   local W = M.win
-  W.seq = W.seq + 1
   if cur.savedLines then
     local rest = {}
     local restFg = {}
@@ -12629,27 +12659,14 @@ function M.recordLine(l, prompt)
     end
     cur.lines, cur.cmds, cur.fg, cur.decho, cur.bfg = rest, {}, restFg, restD, restB
   end
-  local b = { seq = W.seq, t = os.time(), cmds = cur.cmds, lines = cur.lines, fg = cur.fg or {}, decho = cur.decho, bfg = cur.bfg,
+  local b = { t = os.time(), cmds = cur.cmds, lines = cur.lines, fg = cur.fg or {}, decho = cur.decho, bfg = cur.bfg,
               room = M.currentRoom and M.currentRoom(), gmcp = gmcpChanges() }
   M.recCur = { lines = {}, cmds = {} }
   b.prompt = prompt
   pcall(M.onBlock, b)
-  local max = tonumber(M.cfg.recWindow) or 3000
-  if max > 0 then
-    W.blocks[#W.blocks + 1] = b
-    while #W.blocks > max do table.remove(W.blocks, 1) end
-  end
-  local R = M.rec
-  if R then
-    local f = recOpen()
-    if f then f:write(blockText(b)); f:close() end
-    W.savedSeq = W.seq
-    R.n = R.n + 1
-    if os.time() > R.untilT then
-      local n = M.recordStop("time's up")
-      M.say("recording finished: " .. n .. " blocks saved to oven_record.txt")
-    end
-  end
+  W.seq = W.seq + 1
+  b.seq = W.seq
+  keepRecordBlock(b)
 end
 
 -- Blocks. Each finished block is recognised once - "room", "help"... - by the recognisers in
@@ -19534,18 +19551,22 @@ function M.goToNow(targets, arrived, onNoRoute, goalName)
   if type(targets) ~= "table" then targets = { targets } end
   local here = M.mapRoom or M.currentRoom()
   if not here then
+    M.recordRouteFailure(nil, targets, { "origin unknown" })
     if arrived then arrived() end
     return say("Oven doesn't know where you are yet - move one room first")
   end
   if M.goAsk and M.goAsk.resume then M.finishRoute("Stopped") end
   M.goAsk = nil
   local plan, fallback
+  local trace = {}
   local gold = M.goldOnHand()
   for first = 1, #targets, M.GO_CANDIDATES do
     local batch = {}
     for i = first, math.min(first + M.GO_CANDIDATES - 1, #targets) do batch[#batch + 1] = targets[i] end
-    local ok, result = pcall(M.planTrip, here, batch, {})
+    local ok, result = pcall(M.planTrip, here, batch, {}, trace)
     if not ok then
+      trace[#trace + 1] = "planner error: " .. tostring(result)
+      M.recordRouteFailure(here, targets, trace)
       if arrived then arrived() end
       return say("couldn't plan the trip: " .. tostring(result))
     end
@@ -19563,6 +19584,7 @@ function M.goToNow(targets, arrived, onNoRoute, goalName)
   end
   M.goRecallAsked = nil
   if not plan then
+    M.recordRouteFailure(here, targets, trace)
     if onNoRoute then return onNoRoute() end
     if arrived then arrived() end
     if #targets > 1 then return say("no known route to any of the " .. #targets .. " matches") end
@@ -21292,18 +21314,18 @@ end
 
 -- the plan from `here` to the nearest (cheapest) of `targets`: { legs = { … }, cost, gold } or nil when none
 -- of them can be placed. A leg: { kind = walk | wild | step | run | ride | whereout, from, to, cost, … }
-function M.planTrip(here, targets, used)
+function M.planTrip(here, targets, used, trace)
   used = used or {}
-  local plan = M.planTripOnce(here, targets, used)
+  local plan = M.planTripOnce(here, targets, used, trace)
   local gold = M.goldOnHand()
   if used.recallHere or (plan and (not gold or plan.gold <= gold)) then return plan end
   local u = { recallHere = true }
   for k, v in pairs(used) do u[k] = v end
-  local fallback = M.planTripOnce(here, targets, u)
+  local fallback = M.planTripOnce(here, targets, u, trace)
   if fallback and (not plan or fallback.gold <= gold) then return fallback end
   return plan
 end
-function M.planTripOnce(here, targets, used)
+function M.planTripOnce(here, targets, used, trace)
   here = tonumber(here)
   if not here then return nil end
   local a, b = M.terrainCosts()
@@ -21537,7 +21559,13 @@ function M.planTripOnce(here, targets, used)
   for pass = 1, 13 do
     legs, cost, gold, seconds = search(budget)
     if not legs and budget then legs, cost, gold, seconds = search() end
-    if not legs then return nil end
+    if not legs then
+      if trace then
+        trace[#trace + 1] = string.format("search %d, local recall %s: no connected path",
+          pass, used.recallHere and "allowed" or "off")
+      end
+      return nil
+    end
     if pass == 13 then break end
     local guessed = false
     for _, leg in ipairs(legs) do
@@ -21549,6 +21577,11 @@ function M.planTripOnce(here, targets, used)
         if G[p.map] then c, n = M.gridLegCost(p.map, p.x, p.y, q.x, q.y, G[p.map]) end
         leg.guess = nil
         leg.cost = c or math.huge
+        if trace and not c then
+          trace[#trace + 1] = string.format("wild leg #%d (%s,%s) -> #%d (%s,%s) on %s: %s",
+            p.id, tostring(p.x), tostring(p.y), q.id, tostring(q.x), tostring(q.y), p.map,
+            G[p.map] and "no traversable path found" or "terrain map unavailable")
+        end
         if n then leg.n, leg.seconds = n, n * M.TRIP_WALK_SECONDS end
       elseif leg.kind == "run" and leg.unmeasured and not leg.roadChecked then
         leg.roadChecked = true
@@ -21563,7 +21596,10 @@ function M.planTripOnce(here, targets, used)
     end
     if not guessed then break end
   end
-  if not legs or cost == math.huge then return nil end
+  if not legs or cost == math.huge then
+    if trace then trace[#trace + 1] = "no finite-cost route after terrain checks" end
+    return nil
+  end
   return { legs = legs, cost = cost, gold = gold, seconds = seconds }
 end
 
