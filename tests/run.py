@@ -2498,6 +2498,11 @@ def training_cost_breakdowns():
       assertTotals(rows[5], "~13", "0*", "0*")
       local ward = rows[2]
       assert(ward[#ward - 2][1] ~= ward[#ward - 1][1], "estimated and unknown costs use different colors")
+      assert(ward[#ward - 3][1] == sbo.palette.flag, "70% is below the standard base cap")
+      local high = rows[3]
+      assert(high[#high - 3][1] == sbo.palette.plus, "98% is above the standard base cap")
+      local hide = profRows[2]
+      assert(hide[#hide - 3][1] == sbo.palette.flag, "75% is below hide's 100% base cap")
       local incomplete = {"[ # ] [ Spell Name ]", "1 ward  ABJ 10 20% 70%", "2 hydroblast  AQA 130 42% 26%"}
       local partial = sbo.formatters.skills(incomplete, 78)
       assertTotals(partial[5], "~13*", "0*", "0*")

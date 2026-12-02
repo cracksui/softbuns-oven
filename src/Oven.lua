@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.156"
+M.version = "1.99.157"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -2743,7 +2743,8 @@ function M.formatters.skills(raw, width, redraw)
         if r.sp then row[#row + 1] = { C.num, string.format("%5s", r.sp) } end
         row[#row + 1] = { C.dim, string.format("%5d%%", r.cmplx) }
       end
-      row[#row + 1] = { C.num, string.format("%5d%%", r.lrnd) }
+      local baseCap = math.min(ability and ability.trainCap or 100, ability and ability.fullEfficacy and 100 or 75)
+      row[#row + 1] = { r.lrnd < baseCap and C.flag or C.plus, string.format("%5d%%", r.lrnd) }
       local costs = { M.skillTrainingCosts(r.lrnd, ability) }
       tiers[#tiers + 1] = { skill = skill, costs = costs }
       for _, value in ipairs(costs) do
@@ -2773,6 +2774,7 @@ function M.formatters.skills(raw, width, redraw)
     showMissing("Selected", missing)
     blank(out)
     addAll(out, wrapWords("Practices by tier · ✓ complete · ~ estimate · * partial · ? unknown · – skipped", width, 0, C.dim))
+    out[#out + 1] = { { C.dim, "Now " }, { C.flag, "below base cap" }, { C.dim, " · " }, { C.plus, "base cap reached" } }
     addAll(out, wrapWords("Mastery extras per point: 85%+ 50k gp · 90%+ velocity · 95%+ Glacius (HELP PRACTICE)", width, 0, C.dim))
     -- the game's own footer lines (colour key etc.), in its colours
     for _, o in ipairs(tbl.footer.other or {}) do
