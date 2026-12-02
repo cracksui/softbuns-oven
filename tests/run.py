@@ -2595,6 +2595,37 @@ def training_cost_breakdowns():
 
 
 @test
+def practice_highlights_selected_abilities_available_at_the_trainer():
+    o = Oven()
+    o.lua("""
+      sbo.characterName = "first"
+      sbo.cfg.trainingPicks = {first = {["shield block"] = true, ["battle rage"] = true,
+        ["cure light"] = true, dodge = true, meditation = true, ["not here"] = true}, second = {parry = true}}
+      sbo.cfg.trainingHighlight = {17, 51, 51}
+      RAW = {"the guildmaster can train you in the following skills:",
+        "Skill Name           Lrnd  Avail.    Skill Name           Lrnd  Avail.",
+        "Second attack        [77%] No limit  Shield block         [78%] No limit",
+        "Parry                [ 3%] No limit  Dodge                [78%] 0",
+        "Battle rage          [50%] 1000      Cure light           [50%] 20",
+        "Meditation           [100%] No limit",
+        "You have [399] practice sessions available."}
+      function HIGHLIGHTED()
+        local highlighted = {}
+        for _, row in ipairs(sbo.formatters.skills(RAW, 80)) do
+          if row.bg then
+            assert(row.bgWidth == 80 and table.concat(row.bg, ",") == "17,51,51")
+            highlighted[#highlighted + 1] = row[2][2]
+          end
+        end
+        return table.concat(highlighted, ",")
+      end
+      assert(HIGHLIGHTED() == "Shield block,Battle rage,Cure light", HIGHLIGHTED())
+      sbo.characterName = "second"
+      assert(HIGHLIGHTED() == "Parry", HIGHLIGHTED())
+    """)
+
+
+@test
 def skill_lists_continue_through_the_game_pager():
     for command, heading, first, second in (
         ("skill prof", "Proficiency", "1 hide  TEC 30% 75%", "2 dodge  COM 35% 95%"),

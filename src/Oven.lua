@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.166"
+M.version = "1.99.167"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -2797,6 +2797,7 @@ function M.formatters.skills(raw, width, redraw)
   if pr then
     -- every skill the trainer lists, one row each, sorted by how far along you are
     local out, mine = {}, M.cfg.skills or {}
+    local picks = (M.cfg.trainingPicks or {})[M.characterName] or {}
     local list, rec = {}, {}
     for _, s2 in ipairs(pr.list) do
       list[#list + 1] = s2
@@ -2832,7 +2833,8 @@ function M.formatters.skills(raw, width, redraw)
     local gw = width >= 80 and 10 or 6
     out[#out + 1] = { { C.key, "  " .. pad("Skill", nameW + 1) .. pad("Learned", gw + 5) .. "   Availability" } }
     for _, s2 in ipairs(list) do
-      local info = mine[skillKey(s2.name)]
+      local key = skillKey(s2.name)
+      local info = mine[key]
       local isRec = info and info.rec
       local r = { starSeg(isRec) }
       addAll(r, nameSegs(s2, isRec, usual))
@@ -2840,8 +2842,12 @@ function M.formatters.skills(raw, width, redraw)
       addAll(r, learnedSegs(s2.lrnd, gw))
       -- availability on every row: ∞ for "No limit", the game's value otherwise
       local av = s2.avail or ""
-      if av:lower() == "no limit" then r[#r + 1] = { C.dim, "   ∞" }
+      local unlimited = av:lower() == "no limit"
+      if unlimited then r[#r + 1] = { C.dim, "   ∞" }
       elseif av ~= "" then r[#r + 1] = { C.flag, "   " .. av } end
+      if picks[key] and s2.lrnd < 100 and (unlimited or (tonumber(av) or 0) > 0) then
+        r.bg, r.bgWidth = M.trainingHighlight(), width
+      end
       out[#out + 1] = r
     end
     if pr.prac then blank(out); out[#out + 1] = { { C.key, "Practices available: " }, { C.num, pr.prac } } end
