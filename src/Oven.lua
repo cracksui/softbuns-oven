@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.173"
+M.version = "1.99.174"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -17681,11 +17681,11 @@ function M.worldFit(ids)
 end
 
 -- search: the matches that have a place on the world map
-function M.worldSearch(q)
+function M.worldSearch(q, rooms)
   if not q or q == "" then M.worldFound = nil; return M.worldDraw() end
   local found, seen = {}, {}
   local function add(id) id = tonumber(id); if id and not seen[id] and M.worldPos(id) then seen[id] = true; found[#found + 1] = id end end
-  for _, id in ipairs(M.mapSearchRooms(q)) do add(id) end
+  for _, id in ipairs(rooms or M.mapSearchRank(M.mapSearchRooms(q))) do add(id) end
   -- signposts by what they say, and the runs they list
   local ql = q:lower()
   for _, row in ipairs(M.dbRows("SELECT room, sign, dests FROM signposts WHERE exact = 1")) do
@@ -17698,15 +17698,23 @@ function M.worldSearch(q)
       if r then add(r.room) end
     end
   end
-  -- an area by name: where Oven knows it is
+  -- An area name can match even when its rooms have unrelated names.
+  local named = {}
   for name, a in pairs(getAreaTable and getAreaTable() or {}) do
-    if tostring(name):lower():find(ql, 1, true) then
-      for _, r in ipairs(M.dbRows("SELECT room FROM room_xy")) do
-        local id = tonumber(r.room)
-        if roomExists(id) and getRoomArea(id) == a then add(id); break end
+    if tostring(name):lower():find(ql, 1, true) then named[a] = true end
+  end
+  if next(named) then
+    for _, r in ipairs(M.dbRows("SELECT room FROM room_xy WHERE x >= 0 AND y >= 0")) do
+      local id = tonumber(r.room)
+      local a = id and roomExists(id) and getRoomArea(id)
+      if a and named[a] then
+        add(id)
+        named[a] = nil
+        if not next(named) then break end
       end
     end
   end
+  found = M.mapSearchRank(found)
   M.worldFound = found
   if #found > 0 then M.worldFit(found) else M.worldDraw() end
   return #found
@@ -17760,12 +17768,95 @@ function M.mapSearchRooms(q)
   local ids, seen = {}, {}
   local function add(id) id = tonumber(id); if id and not seen[id] and roomExists(id) then seen[id] = true; ids[#ids + 1] = id end end
   if tonumber(q) then add(q); return ids end
-  local okT, targets = pcall(M.runTargets, q)
-  if okT and type(targets) == "table" then for _, t in ipairs(targets) do add(t.id) end end
+  local exactArea
+  local okT, targets = pcall(M.runTargets, q, true)
+  if okT and type(targets) == "table" then
+    for _, t in ipairs(targets) do
+      add(t.id)
+      if not exactArea and t.rank == 0.6 then exactArea = t.id end
+    end
+  end
   local ok, rooms = pcall(searchRoom, q)
   if ok and type(rooms) == "table" then for key in pairs(rooms) do add(key) end end
-  return ids
+  return ids, exactArea
 end
+M.MAP_SEARCH_LIMIT = 25
+
+function M.mapSearchRank(ids)
+  local total = #ids
+  if total < 2 then return ids, total end
+  local player, area = M.mapRoom, M.mapPlayerArea()
+  local steps, areas, localMatches, otherMatches = {}, {}, {}, false
+  for _, id in ipairs(ids) do
+    local a = getRoomArea(id)
+    areas[id] = a
+    if area and a == area then localMatches[id] = true else otherMatches = true end
+  end
+  -- Search the current area once. A search should not build a graph of the entire world.
+  local matched = 0
+  if next(localMatches) and player then
+    steps[player] = 0
+    local queue, head = { player }, 1
+    local lastDistance
+    while head <= #queue do
+      local from = queue[head]
+      head = head + 1
+      if lastDistance and steps[from] > lastDistance then break end
+      if localMatches[from] then
+        matched = matched + 1
+        if matched == M.MAP_SEARCH_LIMIT then lastDistance = steps[from] end
+      end
+      for dir, to in pairs((getRoomExits and getRoomExits(from)) or {}) do
+        to = tonumber(to)
+        if to and not steps[to] and getRoomArea(to) == area and not (roomLocked and roomLocked(to))
+            and not (hasExitLock and hasExitLock(from, dir)) then
+          steps[to] = steps[from] + 1
+          queue[#queue + 1] = to
+        end
+      end
+    end
+  end
+  local origin = matched < M.MAP_SEARCH_LIMIT and otherMatches and player and M.worldPos(player)
+  local roomXY, areaXY = {}, {}
+  if origin and origin.x and origin.y and origin.x >= 0 and origin.y >= 0 then
+    for _, r in ipairs(M.dbRows("SELECT room, x, y FROM room_xy WHERE map = %s AND x >= 0 AND y >= 0", origin.map)) do
+      local id = tonumber(r.room)
+      local a = id and (areas[id] or (roomExists(id) and getRoomArea(id)))
+      local point = {x = tonumber(r.x), y = tonumber(r.y)}
+      if id and areas[id] then roomXY[id] = point end
+      if a and not areaXY[a] then areaXY[a] = point end
+    end
+  end
+  local px, py, pz
+  if next(localMatches) and matched < M.MAP_SEARCH_LIMIT and getRoomCoordinates then px, py, pz = getRoomCoordinates(player) end
+  local ranked = {}
+  for _, id in ipairs(ids) do
+    local a = areas[id]
+    local same = area and area == a
+    local band, distance = 4, math.huge
+    if same then
+      band = steps[id] and 1 or 2
+      if steps[id] then distance = steps[id]
+      elseif px and py then
+        local x, y, z = getRoomCoordinates(id)
+        if x and y then distance = math.abs(x - px) + math.abs(y - py) + math.abs((z or 0) - (pz or 0)) end
+      end
+    else
+      local point = roomXY[id] or areaXY[a]
+      if point then band, distance = 3, math.max(math.abs(point.x - origin.x), math.abs(point.y - origin.y)) end
+    end
+    ranked[#ranked + 1] = { id = id, band = band, distance = distance }
+  end
+  table.sort(ranked, function(a, b)
+    if a.band ~= b.band then return a.band < b.band end
+    if a.distance ~= b.distance then return a.distance < b.distance end
+    return a.id < b.id
+  end)
+  local shown = {}
+  for i = 1, math.min(total, M.MAP_SEARCH_LIMIT) do shown[i] = ranked[i].id end
+  return shown, total
+end
+
 function M.mapSearchUnlight()
   for _, id in ipairs(M.mapSearchLit or {}) do pcall(unHighlightRoom, id) end
   M.mapSearchLit = {}
@@ -17775,14 +17866,15 @@ function M.mapSearchUnlight()
   pcall(M.targetLightSoon)
 end
 -- light the matches in the area on show
-function M.mapSearchLight(all)
+function M.mapSearchLight(all, total)
   M.mapSearchUnlight()
   local q = M.mapSearchQuery
   if not q then M.mapSearchArea, M.mapSearchFloor = nil, nil; return M.mapSearchDraw() end
   local area = M.mapShownArea()
   local floor = M.mapFloor(M.mapCenter or M.mapRoom)
   M.mapSearchArea, M.mapSearchFloor, M.mapSearchPlayerArea = area, floor, M.mapPlayerArea()
-  all = all or M.mapSearchRooms(q)
+  if not all then all, total = M.mapSearchRank(M.mapSearchRooms(q)) end
+  M.mapSearchShown = all
   local here = 0
   for _, id in ipairs(all) do
     if area and getRoomArea(id) == area and (floor == nil or M.mapFloor(id) == floor) then
@@ -17793,18 +17885,18 @@ function M.mapSearchLight(all)
     end
   end
   local hadMatches = M.mapSearchCount and M.mapSearchCount.all > 0
-  M.mapSearchCount = { here = here, all = #all }
+  M.mapSearchCount = { here = here, all = total, shown = #all }
   M.mapSearchDraw()
   local result = M.mapSearchResult
   if result then
-    result.entry.lines = M.mapSearchRows(q, all, result.width)
+    result.entry.lines = M.mapSearchRows(q, all, result.width, total)
     if M.cfg.window and M.viewHist[M.viewPos] == result.entry then
       local detached = M.tabIsOut("view")
       local panel = detached and M.tabWins.view or M.container
       if panel and not panel.hidden and (not M.cfg.tabs or M.tabOn == "view" or detached) then M.viewShow()
       else M.viewStale = true end
     end
-    if not hadMatches and #all == 1 and M.mapMode == "local" and result.at == M.mapRoom then
+    if not hadMatches and total == 1 and M.mapMode == "local" and result.at == M.mapRoom then
       M.mapSearchShow(all[1])
     end
   end
@@ -17820,11 +17912,13 @@ function M.mapSearchDraw()
     local scope = M.mapMode ~= "world" and M.mapSearchFloor ~= nil and "on floor" or "here"
     text = string.format("<span style=\"font-family:'%s'; color:%s;\">'%s': %d %s</span>"
       .. "<span style=\"font-family:'%s'; color:" .. M.hex("dim") .. ";\"> · %d total</span>", font, col, esc(q), n.here, scope, font, n.all)
+    if n.shown < n.all then text = text .. " · closest " .. n.shown end
   end
   M.mapSearchStatus:echo(text)
 end
-function M.mapSearchRows(q, all, width)
-  local out = { header("map", "", width, ("Find %s (%d)"):format(q, #all)) }
+function M.mapSearchRows(q, all, width, total)
+  local title = total > #all and ("%s · closest %d of %d"):format(q, #all, total) or ("%s (%d)"):format(q, total)
+  local out = { header("map", "", width, "Find " .. title) }
   if #all == 0 then out[#out + 1] = { { C.dim, "No matching rooms." } } end
   local here, elsewhere = M.mapPlayerArea(), {}
   for _, id in ipairs(all) do
@@ -17845,26 +17939,29 @@ function M.mapSearchRows(q, all, width)
 end
 
 -- the box: a search lights up and lists; empty (or ×) clears
-function M.mapSearch(q)
+function M.mapSearch(q, focusTown)
   q = trim(q or "")
   M.mapSearchResult = nil
   if q == "" then
-    M.mapSearchQuery, M.mapSearchCount = nil, nil
+    M.mapSearchQuery, M.mapSearchCount, M.mapSearchShown = nil, nil, nil
     pcall(M.worldSearch, "")
     return M.mapSearchLight()
   end
   M.mapSearchQuery = q
-  local all = M.mapSearchRooms(q)
-  M.mapSearchLight(all)
+  local ids, town = M.mapSearchRooms(q)
+  local all, total = M.mapSearchRank(ids)
+  M.mapSearchLight(all, total)
   if tonumber(q) and #all == 0 then return M.say("room #" .. q .. " isn't on the map") end
   if M.mapMode == "world" and not tonumber(q) then
-    local okW, n = pcall(M.worldSearch, q)
+    local okW, n = pcall(M.worldSearch, q, all)
     if okW and M.mapSearchCount then M.mapSearchCount.here = n or 0; pcall(M.mapSearchDraw) end
-    return M.placesFind(q)
   end
-  if #all == 1 then M.mapSearchShow(all[1]) end
+  if M.mapMode ~= "world" then
+    if focusTown and town then M.mapShow(town)
+    elseif total == 1 then M.mapSearchShow(all[1]) end
+  end
   local width = M.cfg.window and M.viewCols() or columns("main")
-  local rows = M.mapSearchRows(q, all, width)
+  local rows = M.mapSearchRows(q, all, width, total)
   M.viewOut(rows)
   local entry = M.viewHist[M.viewPos]
   if M.cfg.window and entry and entry.lines == rows then
@@ -17874,9 +17971,12 @@ end
 
 -- A floor change within one area changes which highlighted rooms are visible.
 function M.mapSearchFollow()
-  if M.mapSearchQuery and (M.mapShownArea() ~= M.mapSearchArea
-      or M.mapFloor(M.mapCenter or M.mapRoom) ~= M.mapSearchFloor
-      or M.mapPlayerArea() ~= M.mapSearchPlayerArea) then pcall(M.mapSearchLight) end
+  if not M.mapSearchQuery then return end
+  if M.mapPlayerArea() ~= M.mapSearchPlayerArea then
+    pcall(M.mapSearchLight)
+  elseif M.mapShownArea() ~= M.mapSearchArea or M.mapFloor(M.mapCenter or M.mapRoom) ~= M.mapSearchFloor then
+    pcall(M.mapSearchLight, M.mapSearchShown, M.mapSearchCount and M.mapSearchCount.all)
+  end
 end
 
 function M.mapZoom(factor)
@@ -18489,41 +18589,7 @@ end
 function M.mapFind(q)
   q = trim(q or "")
   if q == "" then return say("usage: sbo map find <part of a room name>") end
-  local ok, found = pcall(searchRoom, q)
-  if not ok or type(found) ~= "table" then return say("map search isn't available (is a map loaded?)") end
-  local here = M.mapRoom and roomExists(M.mapRoom) and getRoomArea(M.mapRoom)
-  local rows = {}
-  for key, name in pairs(found) do
-    local id = tonumber(key)
-    if id then
-      local area = getRoomArea(id)
-      rows[#rows + 1] = { id = id, name = name, area = area, areaName = area and M.areaNameOf(area) or "" }
-    end
-  end
-  table.sort(rows, function(a, b)
-    local ah, bh = a.area == here, b.area == here
-    if ah ~= bh then return ah end
-    if a.areaName ~= b.areaName then return a.areaName < b.areaName end
-    return a.name < b.name
-  end)
-  local width = M.cfg.window and M.viewCols() or 80
-  local out = { header("map", "", width, string.format("Map search: %s  (%d room%s)", q, #rows, #rows == 1 and "" or "s")) }
-  local links = {}
-  if #rows == 0 then out[#out + 1] = { { C.dim, "no rooms on the map match that" } } end
-  for i, r in ipairs(rows) do
-    if i > 25 then
-      out[#out + 1] = { { C.dim, string.format("… and %d more - try a longer search", #rows - 25) } }
-      break
-    end
-    local row = { { C.dim, pad("#" .. r.id, 8) }, { C.item, r.name } }
-    if r.areaName ~= "" then row[#row + 1] = { r.area == here and C.slot or C.dim, "  · " .. r.areaName } end
-    out[#out + 1] = row
-    local id, nm = r.id, r.name
-    links[#links + 1] = { "show #" .. id .. " " .. nm, function() M.mapShow(id) end }
-    links[#links + 1] = { "walk to #" .. id .. " " .. nm, function() M.mapWalkTo(id) end }
-  end
-  M.viewOut(out, links)
-  if rows[1] and #rows == 1 then M.mapShow(rows[1].id) end
+  return M.mapSearch(q)
 end
 
 -- centre the map on a room and highlight it (the previous highlight is cleared)
@@ -19194,7 +19260,7 @@ function M.areasNamed(q)
   return out
 end
 
-function M.runTargets(q)
+function M.runTargets(q, notesOnly)
   q = trim(q or ""):lower()
   local single = q:gsub("s$", "")          -- "trainers" finds [Trainer]
   local found, order = {}, {}
@@ -19287,7 +19353,7 @@ function M.runTargets(q)
     end
   end
   local fromNotes = #order > 0
-  if not fromNotes then
+  if not fromNotes and not notesOnly then
     local ok, rooms = pcall(searchRoom, q)
     if ok and type(rooms) == "table" then
       for key, name in pairs(rooms) do add(key, name, 4) end
@@ -25098,7 +25164,7 @@ M.CMDS = {
       local w = (r:match("^(%S*)") or ""):lower()
       local old = { on = 1, off = 1, stop = 1, search = 1, walk = 1, show = 1, card = 1, panel = 1, load = 1 }
       if old[w] then return M.oldCommand("map", "map " .. r, r) end
-      return M.placesFind(r)
+      return M.placesFind(r, true)
     end, subs = {
     { name = "exits", args = "[{room}|find {text}]|add {from} {to} {command}|remove {from} {command}",
       desc = "view, add or remove learned special exits", run = M.mapExitCommand },
@@ -25910,18 +25976,11 @@ function M.goSuggestSoon()
 end
 
 -- sbo map find: a room number centres the map; otherwise NPCs, tags and rooms, nearest first
-function M.placesFind(q)
+function M.placesFind(q, focusTown)
   q = trim(q or "")
   if q == "" then return say("sbo map find {what}: an NPC, a [tag], a room name, or a room #") end
   if tonumber(q) then return legacy("map show " .. q) end
-  local okT, targets = pcall(M.runTargets, q)
-  if M.cfg.map and M.mapRoom and okT and type(targets) == "table" and #targets > 0 then
-    M.mapRun("all " .. q)
-    -- a town by name: show it on the map too
-    if targets[1].rank == 0.6 and #M.areasNamed(q) > 0 then pcall(M.mapShow, targets[1].id) end
-    return
-  end
-  return M.mapFind(q)
+  return M.mapSearch(q, focusTown)
 end
 
 -- sbo log clear kills|loot: asks first (type it again within 30 seconds)

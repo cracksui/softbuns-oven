@@ -4054,6 +4054,46 @@ def map_search_box():
 
 
 @test
+def map_search_limits_highlights_and_orders_by_distance():
+    o = Oven()
+    o.lua(r"""
+      local exits, matches = {}, {}
+      for id = 1, 100 do
+        exits[id] = id > 2 and {w = id - 1} or {}
+        if id > 1 then matches[id] = "Match " .. id end
+      end
+      exits[1] = {n = 70, e = 71}
+      exits[70] = {w = 69}
+      exits[71] = {e = 72}
+      MAPSTUB(exits)
+      getRoomArea = function(id) return id <= 80 and 1 or id end
+      getRoomAreaName = function() return "Test area" end
+      getRoomName = function(id) return matches[id] or "Here" end
+      getRoomCoordinates = function(id) return id, 0, 0 end
+      sbo.runTargets = function() return {} end
+      searchRoom = function() return matches end
+      local lit = {}
+      highlightRoom = function(id) lit[id] = true end
+      unHighlightRoom = function(id) lit[id] = nil end
+      sbo.mapRoom, sbo.mapCenter, sbo.mapMode = 1, 1, "local"
+      sbo.viewOut = function(rows) ROWS = rows end
+      sbo.mapSearch("match")
+      assert(sbo.mapSearchCount.all == 99 and #sbo.mapSearchLit == 25)
+      assert(#sbo.mapSearchShown == 25 and sbo.mapSearchShown[1] == 70 and sbo.mapSearchShown[2] == 71)
+      assert(lit[70] and not lit[2] and not lit[99])
+      assert(table.concat(sbo.segsToDecho(ROWS), "\n"):find("closest 25 of 99", 1, true))
+      local nearest, total = sbo.mapSearchRank({81, 82})
+      assert(total == 2)
+      sbo.worldPos = function() return {map = "Alyria", x = 10, y = 10} end
+      sbo.dbx("INSERT INTO room_xy (room, map, x, y) VALUES (81, 'Alyria', 50, 10), (82, 'Alyria', 12, 10)")
+      nearest = sbo.mapSearchRank({81, 82})
+      assert(nearest[1] == 82 and nearest[2] == 81)
+      sbo.placesFind("match")
+      assert(sbo.mapSearchCount.all == 99 and #sbo.mapSearchLit == 25)
+    """)
+
+
+@test
 def ways_require_a_confirmed_response():
     o = Oven()
     o.lua("""
