@@ -4052,6 +4052,38 @@ def map_search_box():
 
 
 @test
+def travel_rejects_a_false_shortcut_through_death_limbo():
+    o = Oven()
+    o.lua("""
+      local sigil, kolvir, rune, limbo = 3881069, 3324605, 2809518, 5836
+      MAPSTUB({[sigil] = {}, [kolvir] = {softbuns = limbo}, [limbo] = {up = rune}, [rune] = {}})
+      getRoomName = function(id) return id == limbo and "Limbo" or tostring(id) end
+      getRoomArea = function() return 1 end
+      getRoomAreaName = function() return "Alyria" end
+      sbo.dbx("INSERT INTO entrances (wild, room, cmd, map, x, y) VALUES (3324605, 5836, 'softbuns', 'Alyria', 571, 984)")
+      sbo.dbx("INSERT INTO room_enters (room, cmd, dest) VALUES (3324605, 'softbuns', 5836)")
+      sbo.worldPos = function() end
+      sbo.tripEdges = function()
+        return {{from = sigil, to = kolvir, run = "newkolvir"}, {from = sigil, to = rune, run = "rune"},
+          {from = kolvir, to = rune, run = "rune"}}
+      end
+      sbo.stRunRooms = function(from, to)
+        return to == kolvir and 360 or (from == sigil and 742 or 411), true
+      end
+      sbo.runForArea = function() end
+      assert(#sbo.allGates() == 0)
+      assert(not sbo.mapSteps(kolvir)[limbo] and sbo.mapSteps(limbo)[rune] == 1)
+      local plan = sbo.planTrip(sigil, {rune})
+      assert(#plan.legs == 1 and plan.legs[1].name == "rune")
+      plan = sbo.planTrip(kolvir, {rune})
+      assert(#plan.legs == 1 and plan.legs[1].name == "rune")
+      sbo.worldPos = function() return {map = "Alyria", x = 435, y = 1226} end
+      sbo.wayLearn({room = sigil, wild = true}, {room = limbo, wild = false}, limbo, "look")
+      assert(not sbo.dbRow("SELECT cmd FROM entrances WHERE wild = 3881069 AND room = 5836"))
+    """)
+
+
+@test
 def travel_ignores_saved_chat_room_transitions():
     o = Oven()
     o.lua("""

@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.171"
+M.version = "1.99.172"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -19904,7 +19904,13 @@ function M.wayRoom()
     pcall(M.wayLearn, prev, here, id, cmd)
   end)
 end
+-- The resurrection room is reached by dying. The command before that move is not an exit.
+function M.deathArrival(room, info)
+  return (info and info.name == "Limbo") or (getRoomName and getRoomName(room) == "Limbo")
+end
+
 function M.wayLearn(prev, here, id, cmd)
+  if M.deathArrival(id, here.info) then return end
   -- between the wilds and an area: its way in (or out) from that spot
   if prev.wild ~= here.wild then
     local wild, room = prev.wild and prev.room or id, prev.wild and id or prev.room
@@ -20325,7 +20331,7 @@ function M.gatesOf(area)
   local out = {}
   for _, e in ipairs(M.entranceRows) do
     local room = tonumber(e.room)
-    if room and roomExists(room) and M.placeOf(room) == area then
+    if room and roomExists(room) and not M.deathArrival(room) and M.placeOf(room) == area then
       out[#out + 1] = { wild = tonumber(e.wild), room = room, x = tonumber(e.x), y = tonumber(e.y), map = e.map, cmd = e.cmd,
         out = (e.out and e.out ~= "") and e.out or (M.DIR_OPP[e.cmd] or nil) }
     end
@@ -21005,13 +21011,13 @@ function M.allGates()
     local w, r = tonumber(e.wild), tonumber(e.room)
     -- (a command way in that isn't a way - drink vial uses the vial up - left out)
     if w and r and not (M.DIR_OPP[e.cmd] or M.wayCommand(e.cmd)) then w = nil end
-    if w and r then
+    if w and r and not M.deathArrival(r) then
       seen[w .. ">" .. r] = true
       out[#out + 1] = { wild = w, room = r, cmd = e.cmd, out = (e.out and e.out ~= "") and e.out or M.DIR_OPP[e.cmd] }
     end
   end
   for _, g in ipairs(M.mapGates()) do
-    if not seen[g.wild .. ">" .. g.room] then out[#out + 1] = g end
+    if not seen[g.wild .. ">" .. g.room] and not M.deathArrival(g.room) then out[#out + 1] = g end
   end
   return out
 end
@@ -21041,7 +21047,8 @@ function M.roomGraph()
       for cmd, to in pairs(okS and type(sp) == "table" and sp or {}) do
         local okX, xl = pcall(hasSpecialExitLock, id, tonumber(to), cmd)
         -- (one learned from something typed that isn't a way - giv tok gan, y - left out)
-        if tonumber(to) and not (okX and xl) and (M.wayCommand(cmd) or M.WAY_DIRS[tostring(cmd):lower()]) then out[#out + 1] = { tonumber(to), cmd } end
+        if tonumber(to) and not (okX and xl) and not M.deathArrival(tonumber(to))
+            and (M.wayCommand(cmd) or M.WAY_DIRS[tostring(cmd):lower()]) then out[#out + 1] = { tonumber(to), cmd } end
       end
       fwd[id] = out
       for _, e in ipairs(out) do rev[e[1]] = rev[e[1]] or {}; table.insert(rev[e[1]], { id, e[2] }) end
@@ -21417,7 +21424,8 @@ function M.planTripOnce(here, targets, used, trace)
   for _, r in ipairs(M.dbRows("SELECT room, cmd, dest FROM room_enters")) do
     local c = tostring(r.cmd or ""):lower()
     local what = c:match("^enter%s+(%S+)")
-    if M.wayCommand(c) and not (what and (what == "gate" or what:find("^worldg"))) then
+    if M.wayCommand(c) and r.dest and not M.deathArrival(tonumber(r.dest))
+        and not (what and (what == "gate" or what:find("^worldg"))) then
       edge(tonumber(r.room), tonumber(r.dest), typical, { kind = "step", cmd = r.cmd })
     end
   end
