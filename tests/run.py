@@ -7253,6 +7253,32 @@ def realty_where_is_exit_first():
 
 
 @test
+def worldgate_circles_by_any_word():
+    # 2026-12-02: the circle at Alyria [1279, 1053] went to #2121759 one day ("enter worldgate") and to the Underworld
+    # another ("enter portal") - the portal was planned as if it were always there. Every enter from or to a circle is
+    # left to the worldgate reading (time); "enter gate" alone isn't a circle (the Faerie Plane's gates use it)
+    o = Oven()
+    o.lua("""sbo.dbx([[INSERT INTO room_enters (room, cmd, dest, last) VALUES
+        (2121759, 'enter worldgate', 3484013, 1), (3484013, 'enter portal', 11154368, 2),
+        (2777296, 'enter gate', 6150390, 3), (6150390, 'enter portal', 2777296, 4)]])
+      sbo.zoneMap = function(z) return z end
+      sbo.cellRoom = function(m, x, y) return ({ ['Alyria 1279,1053'] = 3484013, ['Great Alyrian Underground 834,499'] = 11154368 })[m .. ' ' .. x .. ',' .. y] end""")
+    eq(sorted(o.ev("sbo.worldgateCircles()").keys()), [2121759, 3484013], "from enter worldgate")
+    o.lua("sbo.dbx([[DELETE FROM room_enters WHERE cmd = 'enter worldgate']])")
+    eq(sorted(o.ev("sbo.worldgateCircles()").keys()), [], "enter gate alone: not a circle")
+    o.lua("sbo.worldgateLines({ 'Worldgates in Alyria [1279, 1053], and Great Alyrian Underground [834, 499].' }); sbo.cfg.worldgates = nil")
+    eq(sorted(o.ev("sbo.worldgateCircles()").keys()), [3484013, 11154368], "every circle time has named, kept")
+    # no way, and no worldgate reading: time read first, then planned again (once)
+    o.lua("""sbo.cfg.worldgates = nil; sbo.mapRoom = 1; SENT = {}; sbo.sendOwn = function(c) SENT[#SENT + 1] = c end
+      PLANS = 0; sbo.planTrip = function() PLANS = PLANS + 1; return nil end
+      sbo.recallToAsk = function() return false end; sbo.recordRouteFailure = function() end
+      sbo.goToNow(2)""")
+    eq((list(o.ev("SENT").values()), o.ev("PLANS")), (["time"], 1), "time asked")
+    o.lua("sbo.worldgateLines({ 'Worldgates in Alyria [1279, 1053], and Great Alyrian Underground [834, 499].' })")
+    eq((list(o.ev("SENT").values()), o.ev("PLANS")), (["time"], 2), "planned again once, not asked again")
+
+
+@test
 def wild_rooms_placed_by_each_maps_real_size():
     # 2026-12-02: every map was taken as 2300x1500 until its image was loaded, so the IEN Ivory Tower (144x62, from
     # 5245834) took in the Faerie Plane's rooms (480x400, from 6005834) - the same portal room was placed on one map,
@@ -7949,6 +7975,7 @@ def go_uses_mapped_area_if_signpost_route_fails():
       sbo.cfg.map, sbo.mapRoom = true, 101
       sbo.signSave(102, "a signpost", {newkolvir = "west"})
       sbo.recallToAsk = function() return false end
+      sbo.worldgateCells = function() return 1, 2, 0 end   -- (a worldgate reading: not what this is about)
       TRIED, SAYS = {}, {}
       sbo.planTrip = function(_, ids)
         TRIED[#TRIED + 1] = ids[1]

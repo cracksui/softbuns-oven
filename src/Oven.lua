@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.178"
+M.version = "1.99.179"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -19773,6 +19773,13 @@ function M.goToNow(targets, arrived, onNoRoute, goalName)
     return M.recallRefresh(function() M.goToNow(targets, arrived, onNoRoute, goalName); M.goRecallAsked = nil end)
   end
   M.goRecallAsked = nil
+  -- (no way - and no other target left to try - and no worldgate reading to plan one through: where they are now -
+  -- time - then planned again)
+  if not plan and not onNoRoute and not M.worldgateCells() and not M.goGateChecked then
+    M.goGateChecked = true
+    say("no way known yet - checking where the worldgates are (time)")
+    return M.worldgateRefresh(function() M.goToNow(targets, arrived, onNoRoute, goalName); M.goGateChecked = nil end)
+  end
   if not plan then
     M.recordRouteFailure(here, targets, trace)
     if onNoRoute then return onNoRoute() end
@@ -21467,6 +21474,12 @@ function M.worldgateLines(lines)
         at = os.time(), link = M.cfg.worldgates and M.cfg.worldgates.link }
       M.saveSettings()
     end
+    -- (every circle a reading names, kept: an "enter portal" from one is a worldgate, not a portal - M.worldgateCircles)
+    if a then
+      M.cfg.worldgateSeen = M.cfg.worldgateSeen or {}
+      M.cfg.worldgateSeen[a .. " " .. x1 .. "," .. y1] = { zone = a, x = tonumber(x1), y = tonumber(y1) }
+      M.cfg.worldgateSeen[b .. " " .. x2 .. "," .. y2] = { zone = b, x = tonumber(x2), y = tonumber(y2) }
+    end
     local la, lb = t:match("^Worldgates link (.-) and (.-)%.?$")
     if la and M.cfg.worldgates then M.cfg.worldgates.link = la .. " and " .. lb end
   end
@@ -21489,6 +21502,32 @@ function M.worldgateCells()
   local ca, cb = ma and M.cellRoom(ma, G.a.x, G.a.y), mb and M.cellRoom(mb, G.b.x, G.b.y)
   if not (ca and cb) then return nil end
   return ca, cb, os.time() - G.at
+end
+-- every room known to be a worldgate's circle: an end of an "enter worldgate" you've taken, and every circle a time
+-- reading has named. A circle links different places at different times (Alyria [1279, 1053] went to #2121759 one
+-- day, the Underworld another), whatever word you entered it by ("enter portal" too, 2026-12-02). ("enter gate" alone
+-- says nothing: the Faerie Plane's gates and some instances' use it too)
+function M.worldgateCircles(enterRows)
+  local circles = {}
+  for _, r in ipairs(enterRows or M.dbRows("SELECT room, cmd, dest FROM room_enters")) do
+    local what = tostring(r.cmd or ""):lower():match("^enter%s+(%S+)")
+    if what and what:find("^worldg") then
+      if tonumber(r.room) then circles[tonumber(r.room)] = true end
+      if tonumber(r.dest) then circles[tonumber(r.dest)] = true end
+    end
+  end
+  for _, side in pairs(M.cfg.worldgateSeen or {}) do
+    local m = M.zoneMap(side.zone)
+    local cell = m and M.cellRoom(m, side.x, side.y)
+    if cell then circles[tonumber(cell)] = true end
+  end
+  local G = M.cfg.worldgates
+  for _, side in ipairs(G and { G.a, G.b } or {}) do
+    local m = M.zoneMap(side.zone)
+    local cell = m and M.cellRoom(m, side.x, side.y)
+    if cell then circles[tonumber(cell)] = true end
+  end
+  return circles
 end
 -- the zone (the game's name) of a worldgate's cell
 function M.worldgateZone(cell)
@@ -21658,12 +21697,16 @@ function M.planTripOnce(here, targets, used, trace)
     edge(here, hall, 0, { kind = "clan" })
   end
   -- the commands that have taken you from one room to another (enter portal, enter mirror - a portal to the
-  -- Faerie Plane among them): not the worldgates (they move: time says where they are now)
-  for _, r in ipairs(M.dbRows("SELECT room, cmd, dest FROM room_enters")) do
+  -- Faerie Plane among them): not the worldgates, by any word (they link different places at different times: time
+  -- says which, below)
+  local enterRows = M.dbRows("SELECT room, cmd, dest FROM room_enters")
+  local circles = M.worldgateCircles(enterRows)
+  for _, r in ipairs(enterRows) do
     local c = tostring(r.cmd or ""):lower()
     local what = c:match("^enter%s+(%S+)")
     if M.wayCommand(c) and r.dest and not M.deathArrival(tonumber(r.dest))
-        and not (what and (what == "gate" or what:find("^worldg"))) then
+        and not (what and (what == "gate" or what:find("^worldg")))
+        and not circles[tonumber(r.room)] and not circles[tonumber(r.dest)] then
       edge(tonumber(r.room), tonumber(r.dest), typical, { kind = "step", cmd = r.cmd })
     end
   end
