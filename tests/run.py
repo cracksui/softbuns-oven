@@ -3751,6 +3751,7 @@ def ways_learned():
       sbo.worldPos = function(r) if r >= 1000000 then local d = r - 1060834; return { map = "Alyria", x = d % 2300, y = math.floor(d / 2300) } end end
       function AT(room, wilds) gmcp.room = { info = { num = tostring(room), wilds = wilds and "true" or "false" } }; sbo.currentRoom = function() return room end; sbo.mapRoom = room; handlers["gmcp.room.info"]("gmcp.room.info"); runTimers() end""")
     o.lua("AT(100); sbo.onSend(nil, 'enter mirror'); AT(101)")
+    o.feed("You step through the mirror.", "<1209hp 1300sp 1300st>")
     eq(o.ev("SPECIAL[100]['enter mirror']"), 101, "enter mirror: a special exit")
     assert any("learned a way: 'enter mirror'" in m for m in o.ev("SAYS").values()), list(o.ev("SAYS").values())
     o.lua("SAYS = {}; AT(100); sbo.onSend(nil, 'look'); AT(101)")
@@ -3778,7 +3779,7 @@ def ways_learned():
     eq(o.ev("SPECIAL[100]['enter mirror']"), 101, "real ways kept")
     # from the wilds into an area: its way in
     wild = 1060834 + 686 * 2300 + 1328
-    o.lua(f"AT({wild}, true); sbo.onSend(nil, 'n'); AT(200)")
+    o.lua(f"AT({wild}, true); sbo.wayPrev.info.exits = {{n = '200'}}; sbo.wayPrev.info.coord = {{x = 1328, y = 686, name = 'Alyria'}}; sbo.onSend(nil, 'n'); AT(200)")
     row = o.rows("SELECT wild, room, cmd, x, y FROM entrances WHERE room = 200")[0]
     eq((row["wild"], row["room"], row["cmd"], row["x"], row["y"]), (wild, 200, "n", 1328, 686), "the way in")
     near = 1060834 + 690 * 2300 + 1330
@@ -3795,7 +3796,7 @@ def ways_learned():
     o.lua("AT(100); sbo.onSend(nil, 'n')")
     o.feed("You attempt to open the north door, but it is locked.")
     eq(o.ev("LOCKED['100n']"), True, "locked on the map")
-    o.lua("AT(100); sbo.onSend(nil, 'n'); AT(101)")
+    o.lua("AT(100); sbo.wayPrev.info.exits = {n = '101'}; sbo.onSend(nil, 'n'); AT(101)")
     eq(o.ev("LOCKED['100n']"), None, "been through it: open again")
     # a trip through a learned way in: to the gate's cell of the wilds, the step in, there
     o.lua(f"""SENT = {{}}; send = function(c) SENT[#SENT+1] = c end; getPath = getPath or function() return false end
@@ -3817,6 +3818,7 @@ def ways_learned():
     o.feed("Kalied blocks your way, asking a riddle.", "<1209hp 1300sp 1300st>")
     eq(o.ev("sbo.stepBlocked and sbo.stepBlocked.dir"), "east", "the prompt came, same room: east went nowhere")
     o.lua("sbo.onSend(nil, 'sayto kalied e'); AT(101)")
+    o.feed("Kalied says 'Correct. You may pass.'", "<1209hp 1300sp 1300st>")
     eq(o.ev("SPECIAL[100]['sayto kalied e']"), 101, "the answer: a way")
     eq(o.ev("LOCKED['100e']"), True, "east locked")
     assert any("east from Room 100 is blocked" in m for m in o.ev("SAYS").values()), list(o.ev("SAYS").values())
@@ -4052,6 +4054,61 @@ def map_search_box():
 
 
 @test
+def ways_require_a_confirmed_response():
+    o = Oven()
+    o.lua("""
+      MAPSTUB({[100] = {}, [101] = {}, [102] = {}})
+      sbo.cfg.promptPattern = "<%d+hp"
+      function AT(id)
+        sbo.mapRoom = id
+        gmcp.room = { info = {num = tostring(id), wilds = "false"} }
+        sbo.wayRoom()
+      end
+      AT(100); sbo.onSend(nil, "enter portal"); AT(101)
+    """)
+    o.feed("<1209hp 1300sp 1300st>")
+    assert not o.rows("SELECT * FROM room_enters")
+    eq(o.ev("sbo.cfg.exitCandidates['100:enter portal'].to"), 101)
+    o.lua('AT(100); sbo.onSend(nil, "enter mirror"); AT(102)')
+    o.feed("You step through the mirror.", "You follow Visage.", "<1209hp 1300sp 1300st>")
+    assert not o.rows("SELECT * FROM room_enters")
+    eq(o.ev("sbo.cfg.exitCandidates['100:enter mirror']"), None)
+    o.lua('AT(100); sbo.onSend(nil, "enter mirror")')
+    o.feed("You do not see a mirror here.", "<1209hp 1300sp 1300st>")
+    o.lua('AT(102)')
+    o.feed("<1209hp 1300sp 1300st>")
+    assert not o.rows("SELECT * FROM room_enters")
+    eq(o.ev("sbo.cfg.exitCandidates['100:enter mirror']"), None)
+    o.lua('AT(100); sbo.onSend(nil, "enter mirror"); sbo.onSend(nil, "look"); AT(102)')
+    o.feed("You step through the mirror.", "<1209hp 1300sp 1300st>")
+    assert not o.rows("SELECT * FROM room_enters")
+    o.lua('sbo.storeWay(100, 101, "enter portal")')
+    eq(o.rows("SELECT dest FROM room_enters")[0]["dest"], 101)
+    eq(o.ev("sbo.cfg.exitCandidates['100:enter portal']"), None)
+
+
+@test
+def trip_replans_after_a_special_exit_fails():
+    o = Oven()
+    o.lua("""
+      MAPSTUB({[100] = {["enter portal"] = 101}, [101] = {}})
+      sbo.mapRoom = 100
+      local trip = {targets = {101}, used = {}}
+      sbo.trip = trip
+      sbo.tripContinue = function()
+        assert(sbo.trip == trip and trip.targets[1] == 101)
+        assert(not sbo.mapSteps(100, false, nil, trip.used)[101])
+        REPLANNED = true
+      end
+      sbo.legStart({kind = "step", from = 100, to = 101, cmd = "enter portal"}, trip)
+      runTimers()
+      assert(REPLANNED)
+      sbo.windowSave("exit failure")
+    """)
+    assert "exit 'enter portal' did not reach #101" in (Path(o.home) / "oven_record.txt").read_text()
+
+
+@test
 def travel_rejects_a_false_shortcut_through_death_limbo():
     o = Oven()
     o.lua("""
@@ -4078,7 +4135,8 @@ def travel_rejects_a_false_shortcut_through_death_limbo():
       plan = sbo.planTrip(kolvir, {rune})
       assert(#plan.legs == 1 and plan.legs[1].name == "rune")
       sbo.worldPos = function() return {map = "Alyria", x = 435, y = 1226} end
-      sbo.wayLearn({room = sigil, wild = true}, {room = limbo, wild = false}, limbo, "look")
+      sbo.wayAttempt = {from = sigil, to = limbo, cmd = "enter portal", proof = true, at = 0}
+      sbo.wayPrompt(limbo)
       assert(not sbo.dbRow("SELECT cmd FROM entrances WHERE wild = 3881069 AND room = 5836"))
     """)
 

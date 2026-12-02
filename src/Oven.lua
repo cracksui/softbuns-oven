@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.172"
+M.version = "1.99.173"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -12062,6 +12062,11 @@ function M.gmcpHandlersList()
       local w = M.gmcpGet and M.gmcpGet("room.wrongdir")
       pcall(M.wrongDir, type(w) == "table" and w.wrongdir or w)
     end),
+    registerAnonymousEventHandler("gmcp.misc.invalid_command", function()
+      local A, invalid = M.wayAttempt, M.gmcpGet("misc.invalid_command")
+      local cmd = type(invalid) == "table" and tostring(invalid.invalid_command or ""):lower() or ""
+      if A and cmd ~= "" and (cmd == A.cmd or A.cmd:match("^%S+") == cmd) then M.wayAttempt = nil end
+    end),
     registerAnonymousEventHandler("gmcp.room.info", function() pcall(M.wayRoom) end),
     registerAnonymousEventHandler("gmcp.room.info", function() M.limboRoom(); M.checkMobWaitRoom() end),
     registerAnonymousEventHandler("gmcp.char.affect_application_msg", function() pcall(M.onGmcpAffect) end),
@@ -12185,13 +12190,7 @@ end
 function M.onSend(_, cmd)
   local own = M.ownCmds and M.ownCmds[cmd]
   pcall(M.stepWatch, cmd)
-  -- what you typed last (Oven's own commands - lookups, a walk's steps - aren't yours: not learned as ways)
-  if not (own and own > 0) then
-    M.lastCmd = { cmd = trim(tostring(cmd or "")), at = now(), room = M.currentRoom and M.currentRoom() or M.mapRoom }
-  elseif M.WAY_DIRS[trim(tostring(cmd or "")):lower()] or M.walk or M.travel or M.running then
-    -- a step of Oven's own (a walk, a ride, a run): a move after it is Oven's, not your last command's
-    M.lastCmd = nil
-  end
+  M.wayAttempt = nil
   M.typedSend = not (own and own > 0)
   if trim(tostring(cmd or "")):lower() == M.RECALL_CMD and not M.recallPending and M.recallReading and M.recallReading.room == M.mapRoom then
     M.recallPending = { from = M.mapRoom, name = M.recallReading.name, at = os.time() }
@@ -12238,7 +12237,7 @@ function M.onSend(_, cmd)
   pcall(M.eqdbNoteSend, cmd)
   pcall(M.tempNoteSend, cmd)
   pcall(M.noteLootCommand, cmd)
-  pcall(M.noteEnterCommand, cmd)
+  if M.typedSend then pcall(M.waySent, cmd) end
   pcall(M.clanHallNoteSend, cmd)
   pcall(M.noteRunCommand, cmd)
   -- (formatting off: replies are still read - quests, items, eq - just left as the game sends them)
@@ -14828,7 +14827,7 @@ function M.onLineWork()
   if line:find("takes your payment and hands you", 1, true) then pcall(M.noteBought, line) end
   if line:find("too low a level to wear it", 1, true) then pcall(M.noteWearLevel, line) end
   if line:match("^You dismount from ") or line:match("^You hitch ") or line:match("^You mount .-, and start riding") then pcall(M.mountLine, line) end
-  if line:match("^You follow .-%.$") then M.followAt = now() end
+  if M.wayAttempt then pcall(M.wayResponse, line) end
   if line:match("^You attempt to open the %a+ %a+, but it is locked%.") then pcall(M.doorLocked, line) end
   if M.travel then pcall(M.travelLine, line) end
   if M.recallPending and line:find("considered cross-zone", 1, true) then pcall(M.gohallRefused) end
@@ -15593,6 +15592,7 @@ function M.onRoom()
       end
     elseif id ~= w.from then
       M.walk = nil
+      if M.rejectTripExit(w.from, w.dirs[w.step], w.path[w.step], id) then return end
       if M.trip then
         local T = M.trip
         tempTimer(0.5, function() if M.trip == T and not M.walk and not M.dirWalk then M.tripContinue() end end)
@@ -15612,6 +15612,10 @@ function M.onRoom()
   end
   if M.dirWalk and M.dirWalk.at ~= id then
     local W = M.dirWalk
+    if W.expected and id ~= W.expected and M.rejectTripExit(W.at, W.dirs[W.i - 1], W.expected, id) then
+      M.dirWalk = nil
+      return
+    end
     W.at = id
     if W.i > 1 then W.confirmed = (W.confirmed or 0) + 1 end
     local info = M.gmcpGet and M.gmcpGet("room.info")
@@ -15808,12 +15812,12 @@ end
 -- a walk by directions the game gave (where is: "e, sw, nw, d, e, s") - no map needed: the next is sent as soon
 -- as the last one has moved you; `done` when they're all walked
 -- (dirs: the game's text, or a list - a step may be a command: enter portal)
-function M.walkDirs(dirs, done)
+function M.walkDirs(dirs, done, expected)
   local list = {}
   if type(dirs) == "table" then for i, d in ipairs(dirs) do list[i] = d end
   else for d in tostring(dirs or ""):gmatch("[^,%s]+") do list[#list + 1] = d:lower() end end
   if #list == 0 then return false end
-  M.dirWalk = { dirs = list, i = 1, done = done, at = M.mapRoom, started = now() }
+  M.dirWalk = { dirs = list, i = 1, done = done, at = M.mapRoom, started = now(), expected = expected }
   M.dirWalkStep()
   return true
 end
@@ -15834,10 +15838,14 @@ function M.dirWalkStep()
   W.i = W.i + 1
   local mine, i = W, W.i
   local exits = type(info) == "table" and tonumber(info.num) == M.mapRoom and info.exits
-  M.traceRouteStep(d, type(exits) == "table" and tonumber(exits[d]) or nil)
+  M.traceRouteStep(d, W.expected or (type(exits) == "table" and tonumber(exits[d]) or nil))
   M.sendOwn(d, false)
   tempTimer(6, function()
-    if M.dirWalk == mine and mine.i == i then M.dirWalk, M.trip = nil, nil; M.notifyWalk("stopped: no progress (blocked or a closed door?)") end
+    if M.dirWalk ~= mine or mine.i ~= i then return end
+    M.dirWalk = nil
+    if M.rejectTripExit(W.at, d, W.expected) then return end
+    M.trip = nil
+    M.notifyWalk("stopped: no progress (blocked or a closed door?)")
   end)
 end
 -- the directions in a where is reply ("You sense that exit may be located e, sw, nw, d, e, s.")
@@ -15876,7 +15884,9 @@ function M.walkStep()
   -- no arrival within a few seconds (door, blocked, exhausted…): stop
   tempTimer(6, function()
     if M.walk == mine and mine.step == step then
-      M.walk, M.trip = nil, nil
+      M.walk = nil
+      if M.rejectTripExit(w.from, w.dirs[step], w.path[step]) then return end
+      M.trip = nil
       M.notifyWalk("stopped: no progress (blocked or a closed door?)")
     end
   end)
@@ -18241,32 +18251,7 @@ function M.noteRoomLine(l)
   if not isPromptLine() then return end
   local id = M.currentRoom()
   pcall(M.noteRoomFlags, id, l)
-  pcall(M.checkEnter, id)
-end
-
--- "enter <something>": when it takes you to another room, remember it for the room you left,
--- and add it to the map as a special exit so walking can use it
-function M.noteEnterCommand(cmd)
-  local c = trim(cmd or "")
-  if c:lower():match("^enter%s") or c:lower() == "enter" then
-    M.pendingEnter = { cmd = c:lower(), from = M.currentRoom(), at = now() }
-  end
-end
-
-function M.checkEnter(id)
-  local p = M.pendingEnter
-  if not p then return end
-  if now() - p.at > 6 then M.pendingEnter = nil; return end
-  if not id or not p.from or id == p.from then return end   -- not moved (yet)
-  M.pendingEnter = nil
-  M.dbx("INSERT OR REPLACE INTO room_enters (room, cmd, dest, last) VALUES (%s, %s, %s, %s)", p.from, p.cmd, id, os.time())
-  if roomExists(p.from) and roomExists(id) then
-    local ok, exits = pcall(getSpecialExitsSwap, p.from)
-    if not (ok and type(exits) == "table" and exits[p.cmd]) then
-      pcall(addSpecialExit, p.from, id, p.cmd)
-      M.roomGraphCache = nil
-    end
-  end
+  pcall(M.wayPrompt, id)
 end
 
 -- what's known about a room, read from the database
@@ -19885,69 +19870,87 @@ function M.wayRoom()
   local prev = M.wayPrev
   M.wayPrev = { room = id, wild = tostring(info.wilds) == "true" or M.isWildRoom(id), info = info }
   if not prev or prev.room == id then return end
-  if prev.info then pcall(M.gateNote, prev.info, info) end
-  local C = M.lastCmd
-  if not C or now() - C.at > 4 or C.room ~= prev.room then return end
-  local cmd = trim(C.cmd):lower()
-  -- (a ride, a run, a trip of Oven's - its steps move you, not what you typed: not a way from here)
-  if M.travel or (M.running and M.running.started) or M.trip or M.dirWalk then return end
-  -- a locked exit you've just gone through: open again
-  local dirShort = ({ north = "n", south = "s", east = "e", west = "w", northeast = "ne", northwest = "nw",
-    southeast = "se", southwest = "sw", up = "u", down = "d" })[cmd] or cmd
-  if M.WAY_DIRS[cmd] and roomExists(prev.room) then pcall(lockExit, prev.room, dirShort, false) end
-  -- the rest a moment later: a move that came from following someone ("You follow Visage." comes with the
-  -- new room's text, after GMCP's room) isn't a way you took
-  local movedAt = now()
-  local here = M.wayPrev
-  tempTimer(0.6, function()
-    if M.followAt and M.followAt >= movedAt - 1 then return end
-    pcall(M.wayLearn, prev, here, id, cmd)
-  end)
+  if prev.info then
+    pcall(M.gateNote, prev.info, info)
+    local dir = M.exitTo(prev.info.exits, id)
+    local A = M.wayAttempt
+    if dir and A and A.from == prev.room and A.dir == dir and roomExists(prev.room) then
+      pcall(lockExit, prev.room, dir, false)
+      M.roomGraphCache = nil
+    end
+  end
+  local A = M.wayAttempt
+  if not A then return end
+  if A.from ~= prev.room or A.to or M.deathArrival(id, info) then M.wayAttempt = nil; return end
+  A.to = id
 end
+
 -- The resurrection room is reached by dying. The command before that move is not an exit.
 function M.deathArrival(room, info)
   return (info and info.name == "Limbo") or (getRoomName and getRoomName(room) == "Limbo")
 end
 
-function M.wayLearn(prev, here, id, cmd)
-  if M.deathArrival(id, here.info) then return end
-  -- between the wilds and an area: its way in (or out) from that spot
-  if prev.wild ~= here.wild then
-    local wild, room = prev.wild and prev.room or id, prev.wild and id or prev.room
-    local p = M.worldPos and M.worldPos(wild)
-    if p and roomExists(room) and not M.isWildRoom(room) then
-      local fromWild = prev.wild
-      -- the command from the wilds side: what you typed going in; going out, the way back isn't known
-      local way = fromWild and cmd or nil
-      local old = M.dbRow("SELECT cmd FROM entrances WHERE wild = %s AND room = %s", wild, room)
-      if not old or (way and old.cmd ~= way) then
-        M.dbx("INSERT OR REPLACE INTO entrances (wild, room, cmd, map, x, y, t) VALUES (%s, %s, %s, %s, %s, %s, %s)",
-          wild, room, way or (old and old.cmd) or "", p.map, p.x, p.y, os.time())
-        M.worldTownList = nil
-        M.entranceRows, M.mapGatesCache, M.gridBlockedCache = nil, nil, nil
-        if not old then M.say(string.format("learned a way into %s: from the wilds at %d,%d%s - sbo go uses it",
-          (M.areaNameOf(getRoomArea(room)) or getRoomName(room) or ("#" .. room)), p.x, p.y, way and way ~= "" and ("  (" .. way .. ")") or "")) end
-      end
-    end
+function M.waySent(cmd)
+  if M.travel or M.running or M.trip or M.dirWalk or M.walk then return end
+  local c = trim(tostring(cmd or "")):lower()
+  local way = M.wayCommand(c)
+  local dir = M.WAY_DIRS[c] and (M.DIR_SHORT[c] or c)
+  local from = M.currentRoom() or M.mapRoom
+  if (way or dir) and from then M.wayAttempt = { cmd = c, dir = dir, from = from, at = now() } end
+end
+
+function M.wayResponse(line)
+  local A = M.wayAttempt
+  local t = trim(line):lower()
+  if t:match("^you follow ") or t:match("^you flee") or (t:match("^you are pushed") or t:match("^you are pulled")) or t:match("^you are teleported")
+      or t:match("^your disembodied soul ") or t:match("^you need to reword")
+      or t:match("^you don't see") or t:match("^you do not see") or t:match("^you cannot enter") or t:match("^you can't enter") then
+    M.wayAttempt = nil
+    return
   end
-  -- a command that's not a direction: a special exit on the map (both rooms on it, not one already)
-  local way = M.wayCommand(cmd)
-  if way and roomExists(prev.room) and roomExists(id) then
-    local have = false
-    for c, to in pairs(getSpecialExitsSwap and (getSpecialExitsSwap(prev.room) or {}) or {}) do
-      if tostring(c):lower() == way then have = true end
-    end
-    if not have then
-      local okA = pcall(addSpecialExit, prev.room, id, way)
-      if okA then
-        M.say(string.format("learned a way: '%s' from %s to %s - sbo go uses it (sbo map to see it)", way,
-          getRoomName(prev.room) or ("#" .. prev.room), getRoomName(id) or ("#" .. id)))
-        pcall(M.mapLearned)
-      end
-    end
-    -- a direction that wouldn't take you there a moment ago: blocked (the command is the way)
-    pcall(M.stepBlockLearn, prev.room, id, way)
+  local object = A.cmd:match("^enter%s+(.+)$")
+  if object then
+    local entered = t:match("^you enter%s+(.+)") or t:match("^you step through%s+(.+)") or t:match("^you pass through%s+(.+)")
+    if entered and entered:find(object, 1, true) then A.proof = true end
   end
+  local speaker = A.cmd:match("^sayto%s+(%S+)%s")
+  if speaker and t:match("^([%a'-]+) says") == speaker
+      and (t:find("you may pass", 1, true) or t:find("you may enter", 1, true)) then A.answer = true end
+end
+
+function M.wayPrompt(id)
+  local A = M.wayAttempt
+  M.wayAttempt = nil
+  if not A or A.dir or not A.to or A.to ~= id or now() - A.at > 6 or M.deathArrival(id) then return end
+  local mapped = getSpecialExitsSwap and (getSpecialExitsSwap(A.from) or {}) or {}
+  if mapped[A.cmd] or M.dbRow("SELECT dest FROM room_enters WHERE room = %s AND cmd = %s", A.from, A.cmd) then return end
+  local blocked = M.stepBlocked
+  local passage = A.answer and blocked and blocked.room == A.from and now() - blocked.at < 300
+    and tonumber((getRoomExits(A.from) or {})[blocked.dir]) == id
+  if A.proof or passage then
+    if M.storeWay(A.from, id, A.cmd) then
+      M.say(string.format("learned a way: '%s' from #%d to #%d", A.cmd, A.from, id))
+      if passage then M.stepBlockLearn(A.from, id, A.cmd) end
+    end
+    return
+  end
+  M.cfg.exitCandidates = M.cfg.exitCandidates or {}
+  local key = tostring(A.from) .. ":" .. A.cmd
+  if not M.cfg.exitCandidates[key] or M.cfg.exitCandidates[key].to ~= id then
+    M.cfg.exitCandidates[key] = { from = A.from, to = id, cmd = A.cmd }
+    M.saveSettings()
+  end
+end
+
+function M.storeWay(from, dest, cmd)
+  local ok = M.dbx("INSERT OR REPLACE INTO room_enters (room, cmd, dest, last) VALUES (%s, %s, %s, %s)",
+    from, cmd, dest, os.time())
+  if not ok then return end
+  if roomExists(from) and roomExists(dest) then pcall(addSpecialExit, from, dest, cmd) end
+  local key = tostring(from) .. ":" .. cmd
+  if (M.cfg.exitCandidates or {})[key] then M.cfg.exitCandidates[key] = nil; M.saveSettings() end
+  M.mapLearned()
+  return true
 end
 
 -- Merge the mapper's special exits with commands learned in the 'enter' log.
@@ -20028,6 +20031,14 @@ local function exitEntries(room, query)
       if text:find(query, 1, true) then rows[#rows + 1] = { from = from, to = to, cmd = cmd, origin = origin, dest = dest } end
     end
   end
+  for key, e in pairs(M.cfg.exitCandidates or {}) do
+    if (not room or room == e.from) and not (byRoom[e.from] or {})[e.cmd] then
+      local origin, dest = label(e.from), label(e.to)
+      if (e.cmd .. " " .. origin .. " " .. dest):lower():find(query, 1, true) then
+        rows[#rows + 1] = { from = e.from, to = e.to, cmd = e.cmd, origin = origin, dest = dest, candidate = key }
+      end
+    end
+  end
   table.sort(rows, function(a, b)
     if a.from == b.from then return a.cmd < b.cmd end
     return a.from < b.from
@@ -20049,8 +20060,14 @@ local function showExitList(room, query)
   local function remove(list)
     local n, save = 0, false
     for _, e in ipairs(list) do
-      local ok, mapped = removeExit(e.from, e.cmd, e.to)
-      if ok then n, save = n + 1, save or mapped end
+      if e.candidate then
+        M.cfg.exitCandidates[e.candidate] = nil
+        M.saveSettings()
+        n = n + 1
+      else
+        local ok, mapped = removeExit(e.from, e.cmd, e.to)
+        if ok then n, save = n + 1, save or mapped end
+      end
     end
     if n > 0 then
       refreshExits(save)
@@ -20111,6 +20128,19 @@ local function showExitList(room, query)
         { C.key, e.cmd }, { C.dim, "  " },
         { C.slot, "[Remove]", action = function() remove({e}) end, hint = "Remove '" .. e.cmd .. "' from #" .. e.from },
       }
+      if e.candidate then
+        local controls = out[#out]
+        controls[#controls + 1] = { C.dim, "  Unverified  " }
+        controls[#controls + 1] = label("[Confirm exit]", function()
+          local candidate = M.cfg.exitCandidates[e.candidate]
+          if not candidate or candidate.to ~= e.to then return end
+          if M.storeWay(e.from, e.to, e.cmd) then
+            refreshExits(roomExists(e.from) and roomExists(e.to))
+            rows, selected, confirming = exitEntries(room, query), {}, false
+            draw()
+          end
+        end)
+      end
       local route = { { C.dim, "    " } }
       if not room then
         route[#route + 1] = label(e.origin, function() M.mapShow(e.from) end)
@@ -21061,7 +21091,7 @@ end
 -- the wilds' own legs; their rooms are reached, not gone on from - unless the world map can't place them), nor
 -- through a locked room; `area`: only within that area. Returns the steps, and the way: tree[room] = { room
 -- before it (back: after it), the command between }
-function M.mapSteps(from, back, area)
+function M.mapSteps(from, back, area, used)
   local Gr = M.roomGraph()
   local adj = back and Gr.rev or Gr.fwd
   local locked = Gr.locked or {}
@@ -21071,7 +21101,9 @@ function M.mapSteps(from, back, area)
     if x == from or not M.isWildRoom(x) or not M.worldPos(x) then
       for _, e in ipairs(adj[x] or {}) do
         local y = e[1]
-        if not dist[y] and not locked[y] and (not area or getRoomArea(y) == area or M.isWildRoom(y)) then
+        local origin = back and y or x
+        if not dist[y] and not locked[y] and not (used and used[M.exitUseKey(origin, e[2])])
+            and (not area or getRoomArea(y) == area or M.isWildRoom(y)) then
           dist[y] = dist[x] + 1; tree[y] = { x, e[2] }; q[#q + 1] = y
         end
       end
@@ -21354,6 +21386,7 @@ function M.planTripOnce(here, targets, used, trace)
   end
   local function edge(from, to, cost, leg)
     if not (node(from) and node(to)) or from == to or not cost then return end
+    if leg.kind == "step" and used[M.exitUseKey(from, leg.cmd)] then return end
     adj[from] = adj[from] or {}
     leg.from, leg.to, leg.cost = from, to, math.max(cost, 0)
     leg.seconds = leg.seconds or M.TRIP_SECONDS[leg.kind] or (leg.n or 1) * M.TRIP_WALK_SECONDS
@@ -21481,8 +21514,8 @@ function M.planTripOnce(here, targets, used, trace)
       end
     end
   end
-  if nodes[here].onMap then local d, t = M.mapSteps(here); walks(here, d, false, t) end
-  for t in pairs(isTarget) do if nodes[t].onMap then local d, tr = M.mapSteps(t, true); walks(t, d, true, tr) end end
+  if nodes[here].onMap then local d, t = M.mapSteps(here, false, nil, used); walks(here, d, false, t) end
+  for t in pairs(isTarget) do if nodes[t].onMap then local d, tr = M.mapSteps(t, true, nil, used); walks(t, d, true, tr) end end
   -- inside a place, between a ride's shop or landing (or a run's ends, when they're rooms of a place) and the
   -- place's other key rooms, both ways (from a gate in to the shop, from where a ride lands out to a gate). (Gate to gate of one place isn't searched: crossing a
   -- town to leave it again is never the way. Rooms of the wilds that are on the map too: walked to and from
@@ -21495,8 +21528,8 @@ function M.planTripOnce(here, targets, used, trace)
   for r1 in pairs(hub) do
     if place[r1] ~= nil and nodes[r1].onMap then
       local a1 = getRoomArea(r1)
-      if r1 ~= here then local d, t = M.mapSteps(r1, false, a1); walks(r1, d, false, t) end
-      if not isTarget[r1] then local d, t = M.mapSteps(r1, true, a1); walks(r1, d, true, t) end
+      if r1 ~= here then local d, t = M.mapSteps(r1, false, a1, used); walks(r1, d, false, t) end
+      if not isTarget[r1] then local d, t = M.mapSteps(r1, true, a1, used); walks(r1, d, true, t) end
     end
   end
   -- the wilds: every two of its key cells on the same map, guessed by their distance until costed
@@ -21999,6 +22032,21 @@ function M.tripContinue()
   end)
   M.legStart(leg, T)
 end
+function M.exitUseKey(from, cmd)
+  return "exit:" .. tostring(from) .. ":" .. tostring(cmd)
+end
+
+function M.rejectTripExit(from, cmd, expected, actual)
+  local T = M.trip
+  if not T or not expected or not cmd or M.WAY_DIRS[cmd] then return end
+  T.used[M.exitUseKey(from, cmd)] = true
+  local reason = actual and ("landed in #" .. actual .. ", expected #" .. expected) or ("did not reach #" .. expected)
+  M.recordRouteFailure(from, T.targets, { string.format("exit '%s' %s", cmd, reason) })
+  say(string.format("exit '%s' %s - planning again from here", cmd, reason))
+  tempTimer(0.5, function() if M.trip == T then M.tripContinue() end end)
+  return true
+end
+
 function M.legStart(leg, T)
   T.leg = (T.leg or 0) + 1
   local mine = T.leg
@@ -22041,7 +22089,7 @@ function M.legStart(leg, T)
     if M.dirWalk then M.dirWalk.wildOnly = true end   -- (stepped into a place on the way: planned on from there)
     return
   elseif k == "step" then
-    return M.walkDirs({ leg.cmd }, cont)
+    return M.walkDirs({ leg.cmd }, cont, leg.to)
   elseif k == "unknownin" then
     M.trip = nil
     local q = M.worldPos(M.mapRoom)
