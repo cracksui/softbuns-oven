@@ -2496,6 +2496,8 @@ def training_cost_breakdowns():
         assert(row[2][2]:match("%S+") == a and row[3][2]:match("%S+") == b and row[4][2]:match("%S+") == c)
       end
       assertTotals(rows[5], "~13", "0*", "0*")
+      local ward = rows[2]
+      assert(ward[#ward - 2][1] ~= ward[#ward - 1][1], "estimated and unknown costs use different colors")
       local incomplete = {"[ # ] [ Spell Name ]", "1 ward  ABJ 10 20% 70%", "2 hydroblast  AQA 130 42% 26%"}
       local partial = sbo.formatters.skills(incomplete, 78)
       assertTotals(partial[5], "~13*", "0*", "0*")

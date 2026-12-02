@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.155"
+M.version = "1.99.156"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -2748,7 +2748,8 @@ function M.formatters.skills(raw, width, redraw)
       tiers[#tiers + 1] = { skill = skill, costs = costs }
       for _, value in ipairs(costs) do
         local cost = type(value) == "number" and ("~" .. commaNum(value)) or value
-        row[#row + 1] = { cost == "✓" and C.plus or C.dim, string.rep(" ", math.max(1, 7 - ulen(cost))) .. cost }
+        local color = type(value) == "number" and C.num or (cost == "?" and C.flag or (cost == "✓" and C.plus or C.dim))
+        row[#row + 1] = { color, string.rep(" ", math.max(1, 7 - ulen(cost))) .. cost }
       end
       out[#out + 1] = row
     end
