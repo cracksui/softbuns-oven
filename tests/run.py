@@ -2461,6 +2461,26 @@ def practice_dummy():
 
 
 @test
+def herbalism_lists_documented_mixes_and_observed_names():
+    o = Oven()
+    o.lua("""
+      sbo.cfg.window = false
+      sbo.viewOut = function(rows) ROWS = rows end
+      sbo.dbx("INSERT INTO items (name, type, seen, data) VALUES (%s, %s, %s, %s)",
+        "a test green herbal mixture", "herbal-mixture", 1,
+        sbo.ser({keywords = "herbal mixture herb mix test green foster vine"}))
+      sbo.command("herbalism")
+      assert(#ROWS == 20)
+      assert(ROWS[3][1][2] == "awaken" and ROWS[3][3][2] == "a silvery herbal mixture")
+      assert(ROWS[4][1][2] == "cause light" and ROWS[4][3][2] == "Name unverified")
+      assert(ROWS[10][1][2] == "foster vine" and ROWS[10][3][2] == "a test green herbal mixture")
+      send = function(cmd) SENT = cmd end
+      ROWS[10][1].action()
+      assert(SENT == "help foster vine")
+    """)
+
+
+@test
 def training_cost_breakdowns():
     o = Oven()
     o.lua("""sbo.cfg.abilitiesRead = 4

@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.159"
+M.version = "1.99.160"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -24927,6 +24927,8 @@ M.CMDS = {
     { name = "show", args = "{channel}|all", desc = "show it in the main window again", run = function(r) return M.chatCommand("show " .. r) end },
     { name = "clear", desc = "empty the Chat tab (the saved history stays in oven.db)", run = function() return M.chatCommand("clear") end },
   } },
+  { name = "herbalism", desc = "list herbalism mixtures and their spell effects",
+    run = function() return M.herbalismShow() end },
   { name = "item", min = 2, args = "{text}", desc = "find an item: what you have, know, where it's sold, picked up, quests",
     run = function(r) return M.itemFind(r) end },
   { name = "notes", desc = "the Notes tab: notes you keep, each with where you were",
@@ -25247,6 +25249,44 @@ function M.debugState()
   local f = io.open(getMudletHomeDir() .. "/oven_state.txt", "w")
   if f then f:write(table.concat(lines, "\n"), "\n"); f:close() end
   for _, l in ipairs(lines) do say(l) end
+end
+
+-- The Common Mixes in HELP 2435, in order of power.
+function M.herbalismShow()
+  local recipes = {
+    { "awaken", "a silvery herbal mixture" }, { "cause light" }, { "detect invisibility" },
+    { "essence of youth", "an effervescent white herbal mixture" },
+    { "cure light", "a glimmering white herbal mixture" }, { "refresh" },
+    { "alchemical attunement" }, { "foster vine" }, { "calm", "a faint yellow herbal mixture" },
+    { "halflings herb" }, { "detect truth", "a perfectly clear herbal mixture" }, { "golem empathy" },
+    { "fatigue" }, { "prophylactic draught" }, { "battle prowess" }, { "elemental overload" },
+    { "beast of burden" }, { "blindness", "a shimmering copper herbal mixture" },
+  }
+  local observed = {}
+  for _, row in ipairs(M.dbRows("SELECT name, data FROM items WHERE type = 'herbal-mixture' ORDER BY seen")) do
+    local item = M.deser(row.data)
+    local name = row.name:lower()
+    local description = name:gsub("^an? ", ""):match("^(.-) herbal mixture$")
+    local keywords = type(item) == "table" and item.keywords
+    if description and type(keywords) == "string" then
+      local prefix = "herbal mixture herb mix " .. description .. " "
+      local key = trim(keywords:lower())
+      if key:sub(1, #prefix) == prefix then observed[trim(key:sub(#prefix + 1))] = row.name end
+    end
+  end
+  local width = M.cfg.window and M.viewCols() or columns("main")
+  local spellWidth = 24
+  local out = { header("help", "", width, "Herbalism"), { { C.key, pad("Spell / MIX name", spellWidth) .. "Mixture item" } } }
+  for _, recipe in ipairs(recipes) do
+    local spell = recipe[1]
+    local item = observed[spell] or recipe[2]
+    out[#out + 1] = {
+      { C.slot, spell, action = function() send("help " .. spell) end, hint = "Help for " .. spell },
+      { C.dim, string.rep(" ", spellWidth - ulen(spell)) },
+      { item and C.item or C.dim, item or "Name unverified" },
+    }
+  end
+  M.viewOut(out, { { "HELP 2435 · Herbs and Mixtures", function() send("help 2435") end } })
 end
 
 -- sbo item {text}: everything Oven knows about an item, in one place
