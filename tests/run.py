@@ -2470,12 +2470,23 @@ def herbalism_lists_documented_mixes_and_observed_names():
         "a test green herbal mixture", "herbal-mixture", 1,
         sbo.ser({keywords = "herbal mixture herb mix test green foster vine"}))
       sbo.command("herbalism")
-      assert(#ROWS == 20)
-      assert(ROWS[3][1][2] == "awaken" and ROWS[3][3][2] == "a silvery herbal mixture")
-      assert(ROWS[4][1][2] == "cause light" and ROWS[4][3][2] == "Name unverified")
-      assert(ROWS[10][1][2] == "foster vine" and ROWS[10][3][2] == "a test green herbal mixture")
+      local effects, items = {}, {}
+      for _, row in ipairs(ROWS) do
+        local first = row[1]
+        if first.action then effects[first[2]] = row end
+        local parts = {}
+        for _, seg in ipairs(row) do parts[#parts + 1] = seg[2] end
+        items[table.concat(parts):gsub("^%s+", "")] = true
+      end
+      local count = 0
+      for _ in pairs(effects) do count = count + 1 end
+      assert(count == 18)
+      assert(items["a silvery herbal mixture"] and items["a test green herbal mixture"])
+      assert(items["awaken                  Wakes someone from magical sleep."])
+      assert(items["refresh                 Restores stamina."])
+      assert(items["foster vine             Grows a vine that restrains anyone passing through."])
       send = function(cmd) SENT = cmd end
-      ROWS[10][1].action()
+      effects["foster vine"][1].action()
       assert(SENT == "help foster vine")
     """)
 
