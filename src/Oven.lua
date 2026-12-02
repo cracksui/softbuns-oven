@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.157"
+M.version = "1.99.158"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -2650,14 +2650,19 @@ function M.formatters.skills(raw, width, redraw)
       row[#row + 1] = { C.num, string.format("%12s ", r.cur .. "/" .. r.max) }
       addAll(row, M.gauge(r.cur, r.max, gw, vitals[r.name] and C.slot or nil))
       row[#row + 1] = { afford > 0 and C.plus or C.dim, string.format("%7d", r.cost) }
-      local remaining = r.max - r.cur
-      local total = full and "maxed" or (remaining == 1 and commaNum(r.cost) .. " pr"
-        or (vitals[r.name] and "? pr" or "~" .. commaNum(remaining * r.cost) .. " pr"))
-      row[#row + 1] = { C.dim, full and "   maxed" or "   to max " .. total }
+      if full then
+        row[#row + 1] = { C.dim, "   maxed" }
+      else
+        local gain = vitals[r.name] and 10 or 1  -- HELP 1144
+        local remaining = r.max - r.cur
+        local sessions = math.ceil(remaining / gain)
+        local estimate = remaining ~= gain and "~" or ""
+        row[#row + 1] = { C.dim, "   to max " .. estimate .. commaNum(sessions * r.cost) .. " pr" }
+      end
       out[#out + 1] = row
     end
     blank(out)
-    out[#out + 1] = { { C.dim, "Cost shown for next training · ~ estimate at current rate · ? total unknown" } }
+    out[#out + 1] = { { C.dim, "Cost per session · ~ estimate at current rate · HP/SP/ST gain 10 per session" } }
     return out, "Train  (" .. prac .. " practices)"
   end
 

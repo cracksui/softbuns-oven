@@ -2538,9 +2538,10 @@ def training_cost_breakdowns():
       local base, mastery, grandmastery = sbo.skillTrainingCosts(70, {practice = 2, trainCap = 75})
       assert(base == 10 and mastery == "–" and grandmastery == "–")
       local train = TEXT({"You have 100 practice sessions.", "Attribute Name Current Stat Practice Cost",
-        "personality 8/10 80", "luck 9/10 80", "hp 1646/2000 30"})
+        "personality 8/10 80", "luck 9/10 80", "hp 1646/2000 30", "sp 1833/2000 27", "st 1990/2000 20"})
       assert(train:find("to max ~160 pr", 1, true) and train:find("to max 80 pr", 1, true)
-        and train:find("to max ? pr", 1, true), train)
+        and train:find("to max ~1,080 pr", 1, true) and train:find("to max ~459 pr", 1, true)
+        and train:find("to max 20 pr", 1, true), train)
     """)
 
 
