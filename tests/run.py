@@ -8417,6 +8417,64 @@ def limbo_finds_down_and_answers_the_hermit():
 
 
 @test
+def limbo_does_not_backtrack_down_at_the_upper_passage():
+    o = Oven()
+    o.lua("""
+      SENT = {}
+      sbo.sendOwn = function(cmd) SENT[#SENT + 1] = cmd end
+      function ROOM(exits, name)
+        gmcp.room = {info = {num = -99, name = name or "A Maze of Twisty Passages",
+          zone = "Limbo Maze", plane = "ethereal", exits = exits}}
+        sbo.limboRoom()
+      end
+      function STEP()
+        local id = sbo.limbo.timer
+        local tick = timers[id][2]
+        timers[id] = nil
+        tick()
+      end
+      LOWER = {w = -99, w_realnum = 10623, e = -99, e_realnum = 10625, u = -99, u_realnum = 149900}
+      UPPER = {e = -99, e_realnum = 149901, d = -99, d_realnum = 10624}
+      ROOM(LOWER)
+      sbo.command("limbo")
+      STEP()
+      ROOM({w_realnum = 10624})
+      STEP()
+      ROOM(LOWER)
+      STEP()
+      ROOM({e_realnum = 10624})
+      STEP()
+      ROOM(LOWER)
+      STEP()
+      ROOM(UPPER)
+      STEP()
+      assert(table.concat(SENT, ",") == "e,w,w,e,u,e", table.concat(SENT, ","))
+      assert(not sbo.limbo.hermit)
+      sbo.stopLimbo()
+      sbo.limboMap, SENT = nil, {}
+
+      ROOM(UPPER)
+      sbo.command("limbo")
+      STEP()
+      assert(SENT[1] == "down" and sbo.limbo.hermit)
+      ROOM(LOWER)
+      assert(not sbo.limbo.hermit and sbo.limbo.room == 10624)
+      STEP()
+      assert(SENT[2] ~= "down")
+      sbo.stopLimbo()
+      sbo.limboMap, SENT = nil, {}
+
+      ROOM({d_realnum = 10500})
+      sbo.command("limbo")
+      STEP()
+      ROOM({u_realnum = 10756}, "A Small, Nondescript Cave")
+      assert(sbo.limbo.hermit and sbo.limbo.arrived)
+      sbo.limboLine("A wise old hermit asks you, 'Would you like me to restore you to the world of the living?'")
+      assert(table.concat(SENT, ",") == "down,say yes")
+    """)
+
+
+@test
 def limbo_recovers_from_a_stall_without_repeating_the_route():
     o = Oven()
     o.lua("""

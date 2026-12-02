@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.162"
+M.version = "1.99.163"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -15577,20 +15577,28 @@ function M.limboRoom()
   local inside = info.zone == "Limbo Maze"
   if not inside then M.limboMap = nil end
   if not L then return end
+  local exits, key = info.exits, exitKey(info)
   if L.hermit then
     if not inside and info.plane ~= "ethereal" then
       return M.stopLimbo("left Limbo Maze")
     end
-    if exitKey(info) ~= L.key then L.arrived = true end
-    return
+    if key == L.key then return end
+    L.arrived = true
+    -- The hermit also lives in the Limbo Maze zone and his cave has an up exit.
+    if not inside or L.answered or info.name == "A Small, Nondescript Cave" or type(exits) ~= "table" then return end
+    local continuing = false
+    for _, d in ipairs(dirs) do
+      local to = tonumber(exits[d .. "_realnum"]) or tonumber(exits[d])
+      if to and to > 0 then continuing = true; break end
+    end
+    if not continuing then return end
+    L.next, L.hermit, L.arrived, L.downTo = L.downTo, nil, nil, nil
   end
   if not inside then return M.stopLimbo("left Limbo Maze") end
-  local exits = info.exits
   if type(exits) ~= "table" then
     if not L.waiting then waitForRoom(L) end
     return
   end
-  local key = exitKey(info)
   if L.key == key and L.timer and not L.retryRoom then return end
   if L.timer then killTimer(L.timer); L.timer = nil end
   L.waiting, L.retryRoom = nil, nil
@@ -15605,14 +15613,17 @@ function M.limboRoom()
   map.byExits[key] = room
   local blocked = map.blocked[key] or {}
   map.blocked[key] = blocked
+  local down = tonumber(exits.d_realnum) or tonumber(exits.d)
+  if down and down <= 0 then down = nil end
   local dir, dest
-  if (exits.d ~= nil or exits.d_realnum ~= nil) and not blocked.down then
+  if (exits.d ~= nil or exits.d_realnum ~= nil) and not blocked.down and not (down and map.rooms[down]) then
     dir = "down"
   else
     local links = {}
     for _, d in ipairs(dirs) do
       local to = tonumber(exits[d .. "_realnum"]) or tonumber(exits[d])
-      if d ~= "d" and to and to > 0 and not blocked[d] then links[#links + 1] = { dir = d, to = to } end
+      local command = d == "d" and "down" or d
+      if to and to > 0 and not blocked[command] then links[#links + 1] = { dir = command, to = to } end
     end
     map.rooms[L.room] = links
     local queue, seen = { { room = L.room } }, { [L.room] = true }
@@ -15637,6 +15648,7 @@ function M.limboRoom()
   L.timer = tempTimer(0.2, function()
     if M.limbo ~= L then return end
     L.next, L.hermit, L.direction = dest, not dest, dir
+    L.downTo = L.hermit and down or nil
     if dest then
       L.tried[L.room] = L.tried[L.room] or {}
       L.tried[L.room][dir] = true
@@ -15664,7 +15676,7 @@ function M.limboLine(text)
   if (L.next or (L.hermit and not L.arrived)) and text:find("^%s*You cannot move in that direction") then
     blockMove(L)
     if L.timer then killTimer(L.timer) end
-    L.timer, L.next, L.hermit = nil, nil, nil
+    L.timer, L.next, L.hermit, L.downTo = nil, nil, nil, nil
     return M.limboRoom()
   end
   if L.waiting and L.retryRoom and not L.hermit then
