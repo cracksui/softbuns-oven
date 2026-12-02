@@ -7253,6 +7253,26 @@ def realty_where_is_exit_first():
 
 
 @test
+def wild_rooms_placed_by_each_maps_real_size():
+    # 2026-12-02: every map was taken as 2300x1500 until its image was loaded, so the IEN Ivory Tower (144x62, from
+    # 5245834) took in the Faerie Plane's rooms (480x400, from 6005834) - the same portal room was placed on one map,
+    # then another, from one trip plan to the next. Each map's size comes from its image's header now
+    import struct
+    o = Oven()
+    os.makedirs(os.path.join(o.home, "oven_maps"), exist_ok=True)
+    def bmp(name, w, h):
+        with open(os.path.join(o.home, "oven_maps", name), "wb") as f:
+            f.write(b"BM" + bytes(16) + struct.pack("<ii", w, h) + struct.pack("<hh", 1, 24))
+    bmp("ien.bmp", 144, 62); bmp("faerieplane.bmp", 480, 400)
+    o.lua("""sbo.cfg.world = sbo.cfg.world or { terrain = {} }
+      sbo.cfg.world.offsets = { ["IEN Ivory Tower"] = 5245834, ["Faerie Plane"] = 6005834, Alyria = 1060834 }
+      sbo.worldImages = {}; sbo.worldSizes = {}; sbo.worldRoomXY = {}""")
+    for room, want in ((6102034, ("Faerie Plane", 200, 200)), (6150390, ("Faerie Plane", 76, 301)), (5245834 + 61 * 144 + 143, ("IEN Ivory Tower", 143, 61))):
+        p = o.ev("sbo.worldPos(%d)" % room)
+        eq((p.map, p.x, p.y), want, "room %d" % room)
+
+
+@test
 def go_keeps_the_approved_plan_while_on_it():
     # rides and runs always end in the same place unless you're stopped on the way: a leg that ends where it was
     # meant to goes on with the approved plan - planned again only somewhere else, or after an end not known yet

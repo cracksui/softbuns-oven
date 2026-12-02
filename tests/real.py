@@ -131,7 +131,9 @@ def sweep(o, pairs=300, seed=1):
             if pa and pb and pa.map == pb.map: bad.append(("no plan, both on %s" % pa.map, an, bn))
             continue
         if dt > 2: slow += 1; bad.append(("slow %.1fs" % dt, an, bn))
-        if not all((l.get("cost") or 0) > 0 for l in p["legs"]): bad.append(("a leg that costs nothing or less", an, bn))
+        # (routes are ranked by time: every leg takes some - a ride or gohall costs no stamina, rightly, so stamina isn't it)
+        if not all((l.get("seconds") or 0) > 0 for l in p["legs"]): bad.append(("a leg that takes no time", an, bn))
+        if not all((l.get("cost") or 0) >= 0 for l in p["legs"]): bad.append(("a leg that gains stamina", an, bn))
         for i, l in enumerate(p["legs"]):
             if l["kind"] == "walk":
                 o.lua("LG = PL.legs[%d]" % (i + 1))

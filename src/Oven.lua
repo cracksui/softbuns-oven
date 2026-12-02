@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.176"
+M.version = "1.99.177"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -16212,6 +16212,24 @@ function M.worldNeighbours()
   return nb
 end
 
+-- a map's size in rooms, from its image - loaded, or just its file's header (a few bytes: no need to load it).
+-- nil when the file isn't here
+M.worldSizes = M.worldSizes or {}
+function M.worldMapSize(e)
+  if not e then return nil end
+  local img = M.worldImages[e.file]
+  if img then return img.w, img.h end
+  local known = M.worldSizes[e.file]
+  if known then return known.w, known.h end
+  local f = io.open(dir() .. "/" .. e.file, "rb")
+  if not f then return nil end
+  local head = f:read(30); f:close()
+  if not head or #head < 26 or head:sub(1, 2) ~= "BM" then return nil end
+  local w, h = le(head, 19, 4), le(head, 23, 4)
+  M.worldSizes[e.file] = { w = w, h = h }
+  return w, h
+end
+
 -- a bitmap, read once: { data, w, h, row (bytes a row), name }
 M.worldImages = M.worldImages or {}
 -- (noFetch: not downloaded when it isn't here - the trip planner asks, and only the world map's own view fetches)
@@ -17066,20 +17084,32 @@ function M.worldPos(room)
     M.worldRoomXY[room] = k
   end
   if k then return k end
-  -- the wilds: the room number is the pixel
+  -- the wilds: the room number is the pixel, counted from the map's first room. Each map by its real size (from its
+  -- image's header), so one map's numbers never fall inside another's: with every map taken as 2300x1500 until its image
+  -- was loaded, the IEN Ivory Tower's numbers (144x62) took in the Faerie Plane's, and the same room was placed on a
+  -- different map from one trip plan to the next (2026-12-02). A map whose size isn't known yet comes last.
   local w = W()
   local maps = {}
   local cur = M.worldHere and M.worldHere.map
-  if cur then maps[#maps + 1] = cur end
-  for name in pairs(w.offsets) do if name ~= cur then maps[#maps + 1] = name end end
-  if not w.offsets.Alyria and cur ~= "Alyria" then maps[#maps + 1] = "Alyria" end
+  for name in pairs(w.offsets) do maps[#maps + 1] = name end
+  if not w.offsets.Alyria then maps[#maps + 1] = "Alyria" end
+  local sized = {}
   for _, name in ipairs(maps) do
     local e = M.worldFileFor(name)
-    local off = w.offsets[name] or (e and e.offset)
-    local img = e and M.worldImages[e.file]
-    local width, height = img and img.w or 2300, img and img.h or 1500
-    if off then
-      local v = room - off
+    local width, height = M.worldMapSize(e)
+    sized[name] = { e = e, off = w.offsets[name] or (e and e.offset), w = width, h = height }
+  end
+  table.sort(maps, function(a, b)
+    local sa, sb = sized[a], sized[b]
+    if (sa.w ~= nil) ~= (sb.w ~= nil) then return sa.w ~= nil end
+    if (a == cur) ~= (b == cur) then return a == cur end
+    return a < b
+  end)
+  for _, name in ipairs(maps) do
+    local m = sized[name]
+    local width, height = m.w or 2300, m.h or 1500
+    if m.off then
+      local v = room - m.off
       if v >= 0 and v < width * height then return { map = name, x = v % width, y = math.floor(v / width) } end
     end
   end
