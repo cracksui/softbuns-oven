@@ -1884,8 +1884,8 @@ def map_search_refreshes_stale_inspector_results():
       sbo.runTargets = function() return {} end
       searchRoom = function() return KNOWN and {[40369] = "A Gang of Thieves"} or {} end
       centerview = function(id, move)
-        if move == false then return nil, "pan unavailable" end
         SHOWN = id
+        return true
       end
       sbo.cfg.window = true
       sbo.mapMode, sbo.mapRoom = "local", 40370
@@ -4084,6 +4084,45 @@ def traveling_sellers():
 
 
 @test
+def map_double_click_uses_live_room_after_preview():
+    o = Oven()
+    o.lua(r"""
+      MAPSTUB({[100] = {n = 101}, [101] = {}, [200] = {s = 101}})
+      gmcp = {room = {info = {num = "100"}}}
+      sbo.mapRoom = 100
+      PLAYER = 100
+      getPlayerRoom = function() return PLAYER end
+      centerview = function(id, move)
+        SHOWN = id
+        if move ~= false then PLAYER = id end
+        return true
+      end
+      sbo.centerOn(101)
+      assert(SHOWN == 101 and PLAYER == 100 and sbo.mapCenter == 101)
+      centerview = function(id) PLAYER = id end
+      sbo.centerOn(200)
+      assert(PLAYER == 100 and sbo.mapCenter == 101)
+      sbo.sendOwn = function(cmd) SENT = cmd end
+      sbo.notifyWalk = function(msg) NOTICE = msg end
+      sbo.recordRouteFailure = function(room, targets, reasons)
+        assert(room == 100 and targets[1] == 101)
+        FAILURE = reasons[1]
+      end
+      assert(getPath(200, 101))
+      sbo.mapRoom = 200
+      sbo.doSpeedWalk()
+      assert(SENT == "n" and sbo.walk.from == 100)
+      sbo.wrongDir("north")
+      assert(sbo.walk == nil and FAILURE:find("next room #101", 1, true))
+      assert(NOTICE:find("refused in #100", 1, true))
+      speedWalkFrom, speedWalkTo, speedWalkPath = 200, 101, {}
+      SENT = nil
+      sbo.doSpeedWalk()
+      assert(SENT == "n" and speedWalkTo == nil)
+    """)
+
+
+@test
 def map_search_box():
     o = Oven()
     o.lua("""LIT = {}; highlightRoom = function(id) LIT[id] = true end; unHighlightRoom = function(id) LIT[id] = nil end
@@ -4092,7 +4131,7 @@ def map_search_box():
       getRoomAreaName = function(a) return a == 1 and "Towne of Rune" or "Templeton" end
       getRoomName = function(id) return "a bakery" end
       searchRoom = function(q) if q == "bakery" then return { [5] = "a bakery", [6] = "the bakery", [500] = "Templeton bakery" } end return {} end
-      centerview = function() end; getPath = function() return false end
+      centerview = function() return true end; getPath = function() return false end
       SAYS = {}; sbo.log = function(m) SAYS[#SAYS+1] = m end
       sbo.cfg.mapPanel = true; sbo.cfg.map = false; sbo.mapRoom = 1""")
     o.lua('sbo.createMapPanel()')
@@ -8008,7 +8047,7 @@ def map_header_shows_the_find():
     o = Oven()
     o.lua("""MAPSTUB({ [1] = {}, [2] = {} }); getRoomArea = function(id) return id end
       getRoomAreaName = function(a) return a == 1 and 'Rune' or 'New Rigel' end; getRoomName = function(id) return id == 1 and 'Square' or 'Slake Pen' end
-      centerview = function() end; sbo.mapRoom = 1; gmcp.room = { info = { num = '1', name = 'Square', zone = 'Rune' } }
+      centerview = function() return true end; sbo.mapRoom = 1; gmcp.room = { info = { num = '1', name = 'Square', zone = 'Rune' } }
       HEAD = ''; sbo.mapRoomLabel = { echo = function(_, t) HEAD = t:gsub('<[^>]*>', '') end }""")
     o.lua("sbo.mapMode = 'local'; sbo.centerOn(2)")
     eq(o.ev("HEAD"), "Slake Pen  ·  New Rigel  ·  #2", "the find, in its area")

@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.189"
+M.version = "1.99.190"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -15010,6 +15010,9 @@ function M.onLineWork()
   if line:match("^You dismount from ") or line:match("^You hitch ") or line:match("^You mount .-, and start riding") then pcall(M.mountLine, line) end
   if M.wayAttempt then pcall(M.wayResponse, line) end
   if line:match("^You attempt to open the %a+ %a+, but it is locked%.") then pcall(M.doorLocked, line) end
+  if M.walk and M.walk.clicked and trim(line) == "You cannot move in that direction." then
+    M.wrongDir(M.walk.dirs[M.walk.step])
+  end
   if M.trip and trim(line) == "You need a sailing vessel to go there." then M.sailingRefused() end
   if M.travel then pcall(M.travelLine, line) end
   if M.recallPending and line:find("considered cross-zone", 1, true) then pcall(M.gohallRefused) end
@@ -15750,6 +15753,14 @@ function M.mapRoomId()
   return (ok and id) or (n and n > 0 and n or nil)
 end
 
+-- Temporary maps can use a different mapper ID for the same GMCP room.
+function M.liveMapRoom()
+  local info = type(gmcp) == "table" and gmcp.room and gmcp.room.info
+  local T = M.tempMap
+  if info and T and T.lastInfo == info and T.last then return T.last end
+  return M.currentRoom()
+end
+
 function M.onRoom()
   local id = M.mapRoomId()
   if not id then return end
@@ -16087,13 +16098,24 @@ function M.walkStep()
   end)
 end
 
--- Mudlet calls this when you double-click a room on the map; it fills in
--- speedWalkDir (directions) and speedWalkPath (the rooms they lead to)
+-- Mudlet supplies a target in newer builds and a path in older builds.
+-- In either case use Mudlet's pathfinder from the room the game reports.
 function M.doSpeedWalk()
-  if type(speedWalkDir) ~= "table" or #speedWalkDir == 0 then return end
+  local target = tonumber(speedWalkTo)
+  if not target and type(speedWalkPath) == "table" then target = tonumber(speedWalkPath[#speedWalkPath]) end
+  speedWalkFrom, speedWalkTo = nil, nil
+  if not target or not roomExists(target) then return end
+  local here = M.liveMapRoom()
+  if not here or not roomExists(here) then return M.notifyWalk("stopped: your current room is not on the local map") end
+  if here == target then return say("you're already there") end
+  if not getPath(here, target) then
+    M.recordRouteFailure(here, { target }, { "double-click: Mudlet found no mapped path" })
+    return M.notifyWalk("stopped: no mapped path from #" .. here .. " to #" .. target)
+  end
   local dirs, path = {}, {}
   for i, d in ipairs(speedWalkDir) do dirs[i] = d; path[i] = tonumber(speedWalkPath[i]) end
-  M.walk = { dirs = dirs, path = path, step = 1, started = now() }
+  M.mapRoom = here
+  M.walk = { dirs = dirs, path = path, step = 1, started = now(), clicked = target }
   M.notifyWalk(string.format("%d step%s…", #dirs, #dirs == 1 and "" or "s"))
   M.walkStep()
 end
@@ -18279,11 +18301,21 @@ end
 ---------------------------------------------------------------------------
 function M.centerOn(id, search)
   if not id or not roomExists(id) then return end
-  M.mapCenter, M.mapSearchFocus = id, search and id or nil
-  if search then
+  local here = M.liveMapRoom()
+  if id == here then
+    centerview(id)
+  else
+    local previous = getPlayerRoom and getPlayerRoom() or here
     local ok, shown = pcall(centerview, id, false)
-    if not ok or not shown then centerview(id) end
-  else centerview(id) end
+    local moved = getPlayerRoom and tonumber(getPlayerRoom()) ~= tonumber(previous)
+    if moved then
+      local restore = here and roomExists(here) and here or tonumber(previous)
+      if restore and roomExists(restore) then centerview(restore) end
+    end
+    -- Older builds may ignore the pan-only argument. Keep the actual room pointed at the player.
+    if moved or not ok or not shown then return end
+  end
+  M.mapCenter, M.mapSearchFocus = id, search and id ~= here and id or nil
   if M.mapSearchFollow then M.mapSearchFollow() end
   pcall(M.drawMapHeader)
 end
@@ -21084,6 +21116,14 @@ function M.wrongDir(dir)
   local d = tostring(dir or ""):lower()
   d = M.DIR_SHORT[d] or d
   local room = M.mapRoom
+  local w = M.walk
+  local command = w and w.clicked and w.dirs[w.step]
+  if command and (M.DIR_SHORT[command] or command) == d and w.from == room then
+    M.walk = nil
+    local reason = string.format("'%s' was refused in #%d (next room #%d)", command, room, w.path[w.step])
+    M.recordRouteFailure(room, { w.clicked }, { "double-click: " .. reason })
+    M.notifyWalk("stopped: " .. reason)
+  end
   if room and not M.isWildRoom(room) and roomExists(room) and M.DIR_OPP[d] then
     -- (a place's room: the exit's locked on the map - routes go round it until you've been through it)
     if pcall(lockExit, room, d, true) then M.roomGraphCache = nil end
