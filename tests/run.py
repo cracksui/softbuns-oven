@@ -4224,6 +4224,65 @@ def ways_require_a_confirmed_response():
 
 
 @test
+def templeton_walk_stops_at_open_ocean():
+    o = Oven()
+    o.lua(r"""
+      local road, surf, ocean, goal = 2309054, 2306753, 2212412, 2210111
+      local function arrive(id, terrain, color, wilds)
+        gmcp.room.info = {
+          num = tostring(id), name = "Templeton coast", zone = "Alyria", terrain = terrain,
+          wilds = wilds, coord = {name = "Alyria", x = 1619, y = 541, sym = "~", color = color}
+        }
+        sbo.onRoom()
+      end
+      MAPSTUB({[road] = {nw = surf}, [surf] = {nw = ocean}, [ocean] = {nw = goal}, [goal] = {}})
+      centerview = function() return true end
+      gmcp = {room = {}}
+      sbo.worldOnRoom = function() end
+      sbo.signThen = function(_, fn) fn() end
+      sbo.worldPos = function(id) return {map = "Alyria", x = id == ocean and 1 or 0, y = 0} end
+      sbo.worldImage = function()
+        return {data = string.char(255, 255, 0, 255, 0, 0), w = 2, h = 1, off = 0, row = 6}
+      end
+      sbo.gridBlocked = function() return {} end
+      sbo.cfg.world = {
+        terrain = {["00ffff"] = "salt water", ["0000ff"] = "salt water"},
+        look = {["00ffff"] = {sym = "~", col = "|C"}, ["0000ff"] = {sym = "~", col = "|B"}}
+      }
+      local G = sbo.gridCosts("Alyria")
+      assert(G.cost(0) and not G.cost(1))
+      assert(not sbo.gridLegDirs("Alyria", 0, 0, 1, 0))
+      sbo.recordRouteFailure = function(from, targets, details)
+        assert(targets[1] == goal)
+        FAILURE = details[1]
+      end
+      local sent = {}
+      sbo.sendOwn = function(cmd) sent[#sent + 1] = cmd end
+      arrive(road, "paved road", "|D", "true")
+      speedWalkTo = goal
+      sbo.doSpeedWalk()
+      assert(#sent == 0 and FAILURE:find("map double-click", 1, true))
+
+      -- An unlearned bitmap color permits the first ocean step, until live GMCP reveals it.
+      sbo.cfg.world.look["0000ff"] = nil
+      speedWalkTo = goal
+      sbo.doSpeedWalk()
+      arrive(surf, "salt water", "|C", "true")
+      assert(#sent == 2 and sbo.walk)
+      arrive(ocean, "salt water", "|B", "true")
+      assert(#sent == 2 and not sbo.walk and FAILURE:find("#" .. ocean, 1, true))
+
+      arrive(road, "paved road", "|D", "true")
+      sbo.trip = {targets = {goal}, used = {}}
+      sbo.walkDirs({"nw", "nw", "nw"})
+      sbo.dirWalk.wildOnly = true
+      arrive(surf, "salt water", "|C", "true")
+      arrive(ocean, "salt water", "|B", "true")
+      assert(#sent == 4 and not sbo.trip and not sbo.dirWalk and FAILURE:find("sbo go", 1, true))
+    """)
+
+
+@test
 def trip_avoids_deep_water_after_sailing_refusal_and_reuses_recall_check():
     o = Oven()
     o.lua("""

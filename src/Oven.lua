@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.190"
+M.version = "1.99.191"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -15772,8 +15772,16 @@ function M.onRoom()
   if previous ~= id then M.mapSearchFocus = nil end
   if roomExists(id) and not (M.mapSearchFocus and roomExists(M.mapSearchFocus)) then M.centerOn(id) end
   pcall(M.drawMapHeader)
+  local info = M.gmcpGet and M.gmcpGet("room.info")
+  local w, W, T = M.walk, M.dirWalk, M.trip
+  if previous ~= id and (T or (w and w.clicked)) and (w or W)
+      and type(info) == "table" and tostring(info.wilds) == "true"
+      and M.openOcean(info.terrain, info.coord) then
+    local dir = w and w.dirs[w.step] or (W and W.dirs[W.i - 1])
+    return M.stopOceanWalk(T and "sbo go" or "map double-click", previous, id, dir,
+      T and T.targets or {w.clicked})
+  end
   -- walking: arrived where the next step should take us?
-  local w = M.walk
   if w then
     if id == w.path[w.step] then
       w.step = w.step + 1
@@ -16041,6 +16049,9 @@ function M.dirWalkStep()
       and type(info.exits) == "table" and next(info.exits) and info.exits[d] == nil then
     return M.wrongDir(d)
   end
+  if M.trip and W.expected and M.roomOpenOcean(W.expected) then
+    return M.stopOceanWalk("sbo go", M.mapRoom, W.expected, d, M.trip.targets)
+  end
   W.i = W.i + 1
   local mine, i = W, W.i
   local exits = type(info) == "table" and tonumber(info.num) == M.mapRoom and info.exits
@@ -16085,6 +16096,9 @@ function M.walkStep()
   if M.mapMode == "world" and M.worldDraw then M.worldDraw() end
   w.from = M.mapRoom
   local mine, step = w, w.step
+  if M.trip and M.roomOpenOcean(w.path[w.step]) then
+    return M.stopOceanWalk("sbo go", M.mapRoom, w.path[w.step], w.dirs[w.step], M.trip.targets)
+  end
   M.traceRouteStep(w.dirs[w.step], w.path[w.step])
   M.sendOwn(w.dirs[w.step], false)
   -- no arrival within a few seconds (door, blocked, exhausted…): stop
@@ -16114,6 +16128,14 @@ function M.doSpeedWalk()
   end
   local dirs, path = {}, {}
   for i, d in ipairs(speedWalkDir) do dirs[i] = d; path[i] = tonumber(speedWalkPath[i]) end
+  for i, room in ipairs(path) do
+    if M.roomOpenOcean(room) then
+      M.recordRouteFailure(here, { target }, {
+        string.format("map double-click: route enters open ocean at #%d via '%s'", room, dirs[i])
+      })
+      return M.notifyWalk("stopped: mapped path crosses open ocean (#" .. room .. ")")
+    end
+  end
   M.mapRoom = here
   M.walk = { dirs = dirs, path = path, step = 1, started = now(), clicked = target }
   M.notifyWalk(string.format("%d step%s…", #dirs, #dirs == 1 and "" or "s"))
@@ -21096,6 +21118,39 @@ function M.sailingTerrain(terrain)
   return terrain == "salt water" or terrain == "deep water" or (terrain and terrain:find("ocean", 1, true))
 end
 
+-- GMCP calls both surf and ocean "salt water"; blue water is the deep band.
+function M.openOcean(terrain, look)
+  return terrain == "deep water" or (terrain and terrain:find("ocean", 1, true))
+    or (terrain == "salt water" and look and (look.color == "|B" or look.col == "|B")
+      and look.sym == "~")
+end
+
+function M.openOceanColour(hex, terrain, look)
+  return M.openOcean(terrain, look)
+    or ((M.worldEdges or {})[hex] == "sea" and (not terrain or terrain == "salt water")
+      and (not look or look.sym == "~"))
+end
+
+function M.roomOpenOcean(room)
+  if not M.isWildRoom(room) then return false end
+  local p = M.worldPos(room)
+  local img = p and M.worldImage(p.map, true)
+  if not img or p.x < 0 or p.x >= img.w or p.y < 0 or p.y >= img.h then return false end
+  local o = img.off + (img.h - 1 - p.y) * img.row + p.x * 3 + 1
+  local b, g, r = img.data:byte(o, o + 2)
+  local hex = string.format("%02x%02x%02x", r, g, b)
+  local W = M.cfg.world or {}
+  return M.openOceanColour(hex, (W.terrain or {})[hex], (W.look or {})[hex])
+end
+
+function M.stopOceanWalk(kind, from, room, dir, targets)
+  M.recordRouteFailure(from, targets, {
+    string.format("%s: open ocean at #%s via '%s'", kind, tostring(room), tostring(dir))
+  })
+  M.walk, M.dirWalk, M.trip = nil, nil, nil
+  M.notifyWalk("stopped at open ocean (#" .. room .. ")")
+end
+
 function M.sailingRefused()
   local T = M.trip
   if not T or not M.isWildRoom(M.mapRoom) or T.used.noSailing then return end
@@ -21236,7 +21291,8 @@ function M.gridCosts(mapName, noSailing)
       local t = terr[hex]
       local needsVessel = noSailing and (M.sailingTerrain(t)
         or (M.worldEdges or {})[hex] == "sea" or (not t and M.worldUsualSym(hex) == "~"))
-      if needsVessel or (not t and (refused[hex] or 0) >= 2) then c = false
+      if needsVessel or M.openOceanColour(hex, t, (W.look or {})[hex])
+          or (not t and (refused[hex] or 0) >= 2) then c = false
       else c = M.terrainCost(t, a, b, typical) end
       byColour[k] = c
     end
@@ -21379,7 +21435,7 @@ function M.gridLegCost(mapName, x0, y0, x1, y1, G)
   local a = math.floor(y0 / B) * C.w + math.floor(x0 / B)
   local b = math.floor(y1 / B) * C.w + math.floor(x1 / B)
   local direct = math.max(math.abs(x1 - x0), math.abs(y1 - y0))
-  if G.noSailing and not G.cost(y1 * G.w + x1) then return nil end
+  if not G.cost(y1 * G.w + x1) then return nil end
   if a == b then return direct * G.typical, direct end
   local cells = C.cells
   local _, way = M.astar(C.w, C.h, function(i) return M.gridTravelWeight(cells[i]) end, a, b, 1, 200000)
