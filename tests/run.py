@@ -4084,6 +4084,33 @@ def traveling_sellers():
 
 
 @test
+def travel_uses_configured_ganuk_mayor_destination():
+    o = Oven()
+    o.lua(r"""
+      MAPSTUB({[10636] = {}, [18892] = {}})
+      getAreaTable = function() return {Atlantis = 2} end
+      getAreaRooms = function() return {18892} end
+      sbo.signposts = function() return {} end
+      sbo.dbx("INSERT INTO shops (room, name, last) VALUES (10636, %s, 0)", "Ganuk's Express Travels")
+      sbo.dbx("INSERT INTO shop_items (room, no, item, level, amount, cost, last) VALUES (10636, 11, %s, 25, 'No limit', 22500, 0)",
+        "A token for passage to the Mayor's Destinat")
+      assert(#sbo.travelLinks() == 0)
+      sbo.command("travel mayor Atlantis")
+      local edges = sbo.tripEdges(10636, 18892, {})
+      assert(#edges == 1 and edges[1].to == 18892)
+      local link = edges[1].link
+      assert(link.mayor and link.dest == "Atlantis" and link.no == 11 and link.cost == 22500)
+      sbo.mapRoom = 10636
+      sbo.sendOwn = function(cmd) SENT = cmd end
+      sbo.travelStart({legs = {{link = link}}}, 18892)
+      assert(SENT == "shop buy 11")
+      assert(not sbo.rideTicketNote("a token for passage to the Mayor's Destination"))
+      sbo.command("travel mayor off")
+      assert(#sbo.travelLinks() == 0)
+    """)
+
+
+@test
 def map_double_click_uses_live_room_after_preview():
     o = Oven()
     o.lua(r"""

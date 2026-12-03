@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.191"
+M.version = "1.99.192"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -20088,6 +20088,11 @@ local function areaFor(dest)
 end
 M.travelAreaFor = areaFor
 
+local function mayorsToken(item)
+  return item == "a token for passage to the mayor's destinat"
+    or item == "a token for passage to the mayor's destination"
+end
+
 -- every link Oven knows: { kind, shop (room), shopName, no, dest, area, areaId, cost, board }
 function M.travelLinks()
   local out = {}
@@ -20099,11 +20104,13 @@ function M.travelLinks()
       if sname:find(K.shop, 1, true) then
         for _, pat in ipairs(K.item) do
           local dest = item:match(pat)
+          local mayor = K.kind == "Iron Worm" and mayorsToken(item)
+          if mayor then dest = M.cfg.mayorsDestination end
           if dest then
             local area, areaId = areaFor(dest)
             out[#out + 1] = { kind = K.kind, shop = tonumber(r.room), shopName = r.name, no = tonumber(r.no),
               dest = dest:gsub("(%a)([%w']*)", function(a, b) return a:upper() .. b end), area = area, areaId = areaId,
-              cost = tonumber(r.cost) or 0, board = K.board }
+              cost = tonumber(r.cost) or 0, board = K.board, mayor = mayor }
             break
           end
         end
@@ -20828,6 +20835,7 @@ end
 -- a ticket or token bought: which ride, to where (kept until it's used)
 function M.rideTicketNote(item)
   local it = tostring(item):lower()
+  if mayorsToken(it) then M.rideTicket = nil; return end
   for _, K in ipairs(M.TRAVEL_KINDS) do
     for _, pat in ipairs(K.item) do
       local dest = it:match(pat)
@@ -23169,7 +23177,11 @@ function M.travelOnRoom(id)
     tempTimer(0.5, function() M.travelBoard() end)
   elseif (T.stage == "riding" or T.stage == "boarding") and T.rideFrom and getRoomArea(id) ~= T.rideFrom and not T.waitRoom then
     M.travel = nil
-    pcall(M.rideLandNote, T.link.kind, T.link.dest, id)
+    if not T.link.mayor or getRoomArea(id) == T.link.areaId then
+      pcall(M.rideLandNote, T.link.kind, T.link.dest, id)
+    else
+      say("travel: the mayor's token landed outside " .. T.link.dest .. "; check the current destination")
+    end
     local more = T.plan and T.plan.legs[T.leg + 1]
     if more then
       if more.link.kind == "recall" then say("travel: landed - out toward the " .. more.link.dest .. ", then recall")
@@ -23183,7 +23195,24 @@ function M.travelOnRoom(id)
 end
 
 -- sbo travel: the links Oven knows, by kind
-function M.travelList()
+function M.travelList(arg)
+  arg = trim(arg or "")
+  local dest = arg:match("^[Mm][Aa][Yy][Oo][Rr]%s+(.+)$")
+  if dest then
+    if dest:lower() == "off" then
+      M.cfg.mayorsDestination = nil
+    else
+      local area = areaFor(dest)
+      if not area then return say("travel: no mapped area matches " .. dest) end
+      M.cfg.mayorsDestination = dest
+    end
+    M.saveSettings()
+  elseif arg:lower() ~= "" and arg:lower() ~= "mayor" then
+    return say("use sbo travel or sbo travel mayor <area|off>")
+  end
+  if arg ~= "" then
+    return say("Ganuk's mayor destination: " .. (M.cfg.mayorsDestination or "unset") .. " · sbo travel mayor <area|off>")
+  end
   local links = M.travelLinks()
   if #links == 0 then return say("no travel shops read yet - shop list at Ganuk's, a balloon or a passage shop") end
   local width = M.cfg.window and M.viewCols() or 80
@@ -23196,7 +23225,7 @@ function M.travelList()
       out[#out + 1] = { { C.slot, L.kind .. "  " }, { C.item, L.shopName }, { C.dim, (an ~= "" and ("  " .. an) or "") .. "  #" .. L.shop
         .. (L.board and "" or "  (boarding not known yet - not used by sbo go)") } }
     end
-    out[#out + 1] = { { C.text, "   " .. L.dest }, { C.dim, string.rep(" ", math.max(1, 26 - ulen(L.dest))) },
+    out[#out + 1] = { { C.text, "   " .. L.dest .. (L.mayor and " (mayor)" or "") }, { C.dim, string.rep(" ", math.max(1, 26 - ulen(L.dest))) },
       { C.num, (commas(L.cost)) .. " gold" }, { C.dim, L.area and "" or "  (town not on the map)" } }
   end
   M.viewOut(out, {})
@@ -25657,7 +25686,7 @@ M.CMDS = {
     run = function(r) if r:lower() == "corpse" then return M.startCorpseLoot() end; return M.oldCommand("loot", "loot " .. r, r) end },
   { name = "limbo", desc = "find the down exit in Limbo Maze and accept the hermit's offer", run = function() return M.startLimbo() end },
   { name = "stop", desc = "stop a walk, or anything Oven is doing for you", run = function() return M.stopAll() end },
-  { name = "travel", min = 3, desc = "the paid ways between towns Oven knows (Ganuk, balloons, passage) and their prices", run = function() return M.travelList() end },
+  { name = "travel", min = 3, desc = "the paid ways between towns Oven knows (Ganuk, balloons, passage) and their prices", run = function(a) return M.travelList(a) end },
   { name = "friend", min = 2, desc = "friends whose Oven can ask yours where you are (and you theirs)",
     run = function() return M.friendList() end, subs = {
     { name = "add", args = "{name}", desc = "let their Oven ask where you are", run = function(r) return M.friendAdd(r) end },
