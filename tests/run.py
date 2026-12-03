@@ -1084,6 +1084,12 @@ def go_plans_the_world():
 @test
 def go_always_has_a_plan_on_foot():
     o = Oven()
+    o.lua("""local costs = sbo.gridCosts
+      sbo.gridCosts = function(...)
+        local G = costs(...)
+        G.img = G.img or {}
+        return G
+      end""")
     o.lua("""roomExists = function() return true end
       AREA = { [10490] = 'Rune', [10463] = 'Rune', [10500] = 'Rune', [61834] = 'Rigel', [61910] = 'Rigel', [61900] = 'Rigel' }
       getRoomArea = function(id) id = tonumber(id) if sbo.isWildRoom(id) then return 'W' end return AREA[id] or 'X' end
@@ -1171,6 +1177,12 @@ def go_always_has_a_plan_on_foot():
 @test
 def go_runs_to_the_signpost_nearest_first():
     o = Oven()
+    o.lua("""local costs = sbo.gridCosts
+      sbo.gridCosts = function(...)
+        local G = costs(...)
+        G.img = G.img or {}
+        return G
+      end""")
     o.lua("""roomExists = function() return true end
       AREA = { [61834] = 'Rigel', [917755] = -1, [917745] = -1, [12000] = -1 }
       getRoomArea = function(id) id = tonumber(id) if sbo.isWildRoom(id) then return 'W' end return AREA[id] or 'X' end
@@ -2074,6 +2086,12 @@ def travel_by_ganuk():
     assert "→ Lowangen (3,625 gold)" in text and "→ room 16091 (4 steps)" in text and "balloon: " in text and "→ New Rigel (2,500 gold)" in text, text
     assert "costs 6,125 gold in all" in text, text
     # clan gohall: to the hall, out of it into the wilds, the run to Rune - and in the hall, recall list first
+    o.lua("""local costs = sbo.gridCosts
+      sbo.gridCosts = function(...)
+        local G = costs(...)
+        G.img = G.img or {}
+        return G
+      end""")
     o.lua("""CHAIN(6, { 384334 }, 'x'); CHAIN(3, { 1900988 }, 'x'); CHAIN(3, { 1500000 }, 'x'); CHAIN(1, { 10490, 10491, 10495 }, 'e')
       CHAIN(3, { 1558194 }, 'x'); EX[384334] = { { 'n', 1558194 } }
       sbo.cfg.clanHall = 384334
@@ -2083,7 +2101,8 @@ def travel_by_ganuk():
       sbo.cfg.runs = { names = { rune = {} }, ends = { rune = 10490 }, endsFixed = 1 }
       sbo.runForArea = function(id) return getRoomArea(id) == 1 and 'rune' or nil end
       sbo.signLabel = function(r) return r == 1900988 and 'signpost on the Shadow Road' or 'signpost near the hall' end
-      sbo.mapGatesCache = nil; sbo.mapRoom = 600; LOGS = {}; SENT = {}""")
+      sbo.mapGatesCache = nil; sbo.mapRoom = 600; LOGS = {}; SENT = {}
+      gmcp.room = {info = {num = "600", wilds = "false"}}""")
     o.lua("sbo.goTo(10495)")
     text = plain("\n".join(o.ev("LOGS").values()))
     for want in ["→ your clan hall", "→ the wilds outside", "run rune: ", "→ room 10495 (about 2 steps)"]:
@@ -2105,7 +2124,7 @@ def travel_by_ganuk():
       sbo.mapRoom = 1250000; LOGS = {}; SENT = {}""")
     o.lua("sbo.goTo(10495)")
     text = plain("\n".join(o.ev("LOGS").values()))
-    assert "walk the wilds: Alyria [650, 360] → signpost on the Shadow Road (about 5 rooms southeast" in text and "run rune" in text and "y to go" in text, text
+    assert "walk the wilds: Alyria [650, 360] → signpost on the Shadow Road (5 rooms southeast" in text and "run rune" in text and "y to go" in text, text
     o.lua("sbo.goAnswer('y'); runTimers()")
     assert o.ev("SENT[#SENT]") in ("se", "s"), o.ev("SENT[#SENT]")   # (5 rooms either way)
     o.lua("""gmcp.room = { info = { num = '1900988', wilds = 'true', coord = { name = 'Alyria', x = 654, y = 365 } } }
@@ -3796,6 +3815,12 @@ def ways_learned():
     # a command that moves you (not a direction): a special exit on the map; a step from the wilds into an area:
     # its way in; a move refused in the wilds: walked around after; a locked door: that exit locked on the map
     o = Oven()
+    o.lua("""local costs = sbo.gridCosts
+      sbo.gridCosts = function(...)
+        local G = costs(...)
+        G.img = G.img or {}
+        return G
+      end""")
     o.lua("""sbo.cfg.promptPattern = "<%d+hp"; SAYS = {}; sbo.log = function(m) SAYS[#SAYS+1] = m end
       MAPPED = { [100] = 1, [101] = 1, [200] = 2 }
       roomExists = function(id) return MAPPED[id] ~= nil end
@@ -7423,11 +7448,11 @@ def run_ends_worked_out():
     eq(o.ev("sbo.runEndGuess('twinmoons')"), 1003, "the name later in what it says")
     eq(o.ev("sbo.runEndGuess('sigil')"), None, "two gates, no town to go by: not guessed")
     eq(o.ev("sbo.runEndGuess('gilvery')"), None, "no signpost says it")
-    # a trip: through the wilds, a signpost passed on the way, on through the wilds - walked straight through
+    # The verified walk to the intermediate signpost stays a distinct leg.
     o.lua("""LEG = nil; sbo.legStart = function(leg) LEG = leg end; sbo.recallToAsk = function() return false end
       sbo.planTrip = function() return { legs = { { kind = 'wild', from = 1, to = 2, cost = 1 }, { kind = 'wild', from = 2, to = 3, cost = 1 }, { kind = 'run', from = 3, to = 4 } }, cost = 3 } end
       sbo.mapRoom = 1; sbo.trip = { targets = { 9 }, used = {}, legs = 0 }; sbo.tripContinue()""")
-    eq((o.ev("LEG.kind"), o.ev("LEG.to")), ("wild", 3), "to the signpost the run starts at, not the one passed")
+    eq((o.ev("LEG.kind"), o.ev("LEG.to")), ("wild", 2), "follow the verified leg to the intermediate signpost")
 
 
 @test
@@ -7618,29 +7643,53 @@ def wild_rooms_placed_by_each_maps_real_size():
 
 
 @test
-def go_prefers_a_direct_destination_signpost_then_connections_then_other_transport():
+def go_rejects_unwalkable_wild_shortcut_before_offering_route():
+    o = Oven()
+    o.lua(r"""
+      local start, vospire, tower, templeton = 3729129, 3768246, 1547405, 2309054
+      roomExists = function() return false end
+      local x = {[start] = 0, [vospire] = 21, [tower] = 4, [templeton] = 22}
+      sbo.worldPos = function(id)
+        return x[id] and {map = "Alyria", x = x[id], y = 0}
+      end
+      sbo.allGates = function() return {} end
+      sbo.signposts = function() return {} end
+      sbo.stRunRooms = function() return 300, true end
+      sbo.tripEdges = function()
+        return {{from = start, to = vospire, run = "vospire"},
+                {from = tower, to = templeton, run = "templeton"}}
+      end
+      sbo.gridCosts = function()
+        return {img = {}, w = 24, h = 1, minCost = 1, typical = 1, moves = {},
+          cost = function(i) if i ~= 2 and i ~= 8 then return 1 end end}
+      end
+      local trace = {}
+      local plan = sbo.planTrip(start, {templeton}, {}, trace)
+      assert(plan and #plan.legs == 2 and plan.legs[1].name == "vospire")
+      assert(plan.legs[2].dirs[1] == "e" and plan.legs[2].n == 1)
+      assert(table.concat(trace, "\n"):find("no traversable path found", 1, true))
+    """)
+
+
+@test
+def go_compares_connecting_runs_with_direct_runs_and_rides():
     o = Oven()
     o.lua("""
       MAPSTUB({[1] = {}, [2] = {}, [9] = {}})
       getRoomArea = function(id) return id end
-      getRoomAreaName = function(id) return id == 9 and "Towne of Rune" or "Other"
-        .. id end
-      sbo.rideLand = function() end
-      sbo.runNames = function() return {rune = true} end
+      getRoomAreaName = function(id) return "Area " .. id end
       sbo.worldPos = function() end
       sbo.tripEdges = function()
-        return {{from = 1, to = 9, run = "rune"}, {from = 1, to = 2, run = "avarice"},
-          {from = 2, to = 9, run = "rune"}, {from = 1, to = 9, link = {cost = 0}, seconds = 1}}
+        return {{from = 1, to = 9, run = "templeton"}, {from = 1, to = 2, run = "vospire"},
+          {from = 2, to = 9, run = "templeton"}, {from = 1, to = 9, link = {cost = 0}, seconds = 100}}
       end
       sbo.stRunRooms = function(from, to)
         return from == 1 and to == 9 and 600 or 12, true
       end
-      local direct = sbo.planTrip(1, {9}, {})
-      assert(#direct.legs == 1 and direct.legs[1].name == "rune")
-      local connected = sbo.planTrip(1, {9}, {["run:1:rune"] = true})
-      assert(#connected.legs == 2 and connected.legs[1].name == "avarice" and connected.legs[2].name == "rune")
-      local alternative = sbo.planTrip(1, {9}, {["interrupted run:rune"] = true})
-      assert(#alternative.legs == 1 and alternative.legs[1].kind == "ride")
+      local connected = sbo.planTrip(1, {9}, {})
+      assert(#connected.legs == 2 and connected.legs[1].name == "vospire" and connected.legs[2].name == "templeton")
+      local ride = sbo.planTrip(1, {9}, {["interrupted run:templeton"] = true})
+      assert(#ride.legs == 1 and ride.legs[1].kind == "ride")
     """)
 
 
