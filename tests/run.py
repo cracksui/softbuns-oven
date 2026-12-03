@@ -4442,14 +4442,21 @@ def skill_progress_from_use_is_decorated():
       selectSection = function(start, length) START, LENGTH = start, length; return true end
       setBgColor = function(r, g, b) BG = {r, g, b} end
       replace = function(s) DECORATED = s end
-      setFgColor = function() end
+      setFgColor = function(r, g, b) FG = {r, g, b} end
       setBold = function(on) BOLD = on end
     """)
     o.feed("You have made some progress towards improving your skill in 'cure light'!")
-    eq(o.ev("DECORATED"), "-=[cure light + progress]=-")
-    eq((o.ev("START"), o.ev("LENGTH")), (3, 10))
-    eq(list(o.ev("BG").values()), [23, 57, 79])
+    eq(o.ev("DECORATED"), "-=[cure light ++]=-")
+    eq((o.ev("START"), o.ev("LENGTH")), (3, 13))
+    assert o.ev("BG") is None
+    eq(list(o.ev("FG").values()), [255, 255, 0])
     assert o.ev("BOLD")
+    o.lua('sbo.cfg.skills = {kick = {lrnd = 87}}')
+    o.feed("You have become more learned at 'kick' (88%).")
+    eq(o.ev("DECORATED"), "-=[kick +1%]=-")
+    eq(o.ev("sbo.cfg.skills.kick.lrnd"), 88)
+    o.feed("You have become more learned at 'hook' (85%).")
+    eq(o.ev("DECORATED"), "-=[hook -> 85%]=-")
     o.lua("DECORATED = nil")
     o.feed("Using 15 practices, you have increased your knowledge of 'backstab' to 86%.")
     assert o.ev("DECORATED") is None
@@ -4474,9 +4481,9 @@ def colors_previews_live_skill_badge_and_configured_training_color():
       sbo.command("colors")
       assert(#SENT == 0)
       local preview = table.concat(OUT)
-      assert(preview:find("-=[kick + progress]=-", 1, true))
-      assert(preview:find("-=[cure light + progress]=-", 1, true))
-      assert(table.concat(BACKGROUNDS, ";") == "23,57,79;23,57,79;21,35,67")
+      assert(preview:find("-=[kick ++]=-", 1, true))
+      assert(preview:find("-=[cure light +1%]=-", 1, true))
+      assert(table.concat(BACKGROUNDS, ";") == "21,35,67")
     """)
 
 

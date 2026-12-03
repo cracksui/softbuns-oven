@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.185"
+M.version = "1.99.186"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -14870,11 +14870,9 @@ function M.scanMarked(who)
   end
 end
 do
-local function skillProgressBadge(name)
-  local prefix, suffix = "-=[", " + progress]=-"
-  local blue, gold = {159, 226, 255}, {255, 222, 107}
-  return { {blue, prefix}, {gold, name}, {blue, suffix},
-    bg = {23, 57, 79}, bgWidth = ulen(prefix .. name .. suffix), bold = true }
+local function skillProgressBadge(name, gain)
+  local white, yellow = {255, 255, 255}, {255, 255, 0}
+  return { {white, "-=["}, {yellow, name .. " " .. (gain or "++")}, {white, "]=-"}, bold = true }
 end
 
 function M.colorsDemo()
@@ -14885,7 +14883,7 @@ function M.colorsDemo()
     header("colors", "", width, "Oven colors"),
     { {C.dim, "Skill progress"} },
     skillProgressBadge("kick"),
-    skillProgressBadge("cure light"),
+    skillProgressBadge("cure light", "+1%"),
     { {C.dim, "Selected training row"} },
     { {C.item, "  kick  "}, {C.num, "72%  "}, {C.plus, "18 practices to 75%"},
       bg = M.trainingHighlight(), bgWidth = 40 },
@@ -14896,16 +14894,31 @@ end
 
 function M.skillProgressLight(l)
   if not M.cfg.enabled then return end
-  local name = l:match("^%s*You have made some progress towards improving your skill in '([^']+)'!%s*$")
+  local name, pct = l:match("^%s*You have become more learned at '([^']+)' %((%d+)%%%)%.%s*$")
+  local gain
+  if name then
+    M.cfg.skills = M.cfg.skills or {}
+    local key = name:lower()
+    local skill = M.cfg.skills[key] or {}
+    local previous = tonumber(skill.lrnd)
+    local current = tonumber(pct)
+    gain = previous and current == previous + 1 and "+1%" or ("-> " .. pct .. "%")
+    skill.lrnd = current
+    M.cfg.skills[key] = skill
+    M.saveSettings()
+    M.dataChanged()
+  else
+    name = l:match("^%s*You have made some progress towards improving your skill in '([^']+)'!%s*$")
+  end
   if not name or not selectSection(0, ulen(l)) then return end
-  local badge = skillProgressBadge(name)
-  replace(badge[1][2] .. badge[2][2] .. badge[3][2])
-  if selectSection(0, badge.bgWidth) then
-    setBgColor(unpack(badge.bg))
+  local badge = skillProgressBadge(name, gain)
+  local text = badge[1][2] .. badge[2][2] .. badge[3][2]
+  replace(text)
+  if selectSection(0, ulen(text)) then
     setFgColor(unpack(badge[1][1]))
     setBold(badge.bold)
   end
-  if selectSection(ulen(badge[1][2]), ulen(name)) then setFgColor(unpack(badge[2][1])) end
+  if selectSection(ulen(badge[1][2]), ulen(badge[2][2])) then setFgColor(unpack(badge[2][1])) end
   deselect()
   resetFormat()
 end
@@ -15002,7 +15015,9 @@ function M.onLineWork()
   pcall(M.chatGrab, line)
   local prompt = isPromptLine()
   pcall(M.recordLine, line, prompt)
-  if line:find("some progress towards improving", 1, true) then pcall(M.skillProgressLight, line) end
+  if line:find("some progress towards improving", 1, true) or line:find("You have become more learned at", 1, true) then
+    pcall(M.skillProgressLight, line)
+  end
   M.bossLine(line, prompt)
   if M.vendorSearch and M.vendorLine(line, prompt) and M.cfg.enabled then pcall(deleteLine); return end
   if prompt then
