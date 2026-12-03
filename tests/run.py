@@ -371,6 +371,36 @@ def quest_targets():
 
 
 @test
+def mob_locations_include_kills_in_unmapped_wilderness():
+    o = Oven()
+    o.lua("""
+      MAPSTUB({[100] = {}})
+      getRoomArea = function(id) return id == 100 and 1 or nil end
+      getRoomAreaName = function() return "Test area" end
+      sbo.mapRoom = 100
+      sbo.worldPos = function(id)
+        if id == 4108871 then return { map = "Alyria", x = 537, y = 1325 } end
+      end
+      sbo.dbx([[INSERT INTO kills (t, key, name, room, n, vnum, race)
+        VALUES (100, 'a quartz golem', 'A quartz golem', 4108871, 2, 1055047, 'golem')]])
+      sbo.viewOut = function(lines) RESULTS = lines end
+      sbo.goTo = function(id) DEST = id end
+      sbo.command("map mobs quartz golem")
+      assert(RESULTS[2][1][2] == "A quartz golem")
+      assert(RESULTS[4][1][2]:find("#4108871 · Alyria [537, 1325] · killed 2×", 1, true))
+      RESULTS[4][2].action()
+      assert(DEST == 4108871)
+      local targets = sbo.runTargets("quartz golem")
+      assert(#targets == 1 and targets[1].id == 4108871)
+      sbo.dbx([[INSERT INTO room_mobs (room, key, text, seen, last, ok, vnum, race)
+        VALUES (4108871, 'a quartz golem stands here', 'A quartz golem stands here.', 3, 101, 1, 1055047, 'golem')]])
+      local mobs = sbo.mobsFind("quartz golem")
+      assert(#mobs == 1 and #mobs[1].rooms == 1)
+      assert(mobs[1].seen == 3 and mobs[1].kills == 2 and mobs[1].last == 101)
+    """)
+
+
+@test
 def rooms_negatives():
     o = Oven()
     o.replay(fixture("negatives.txt"))

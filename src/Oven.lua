@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.188"
+M.version = "1.99.189"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -13744,14 +13744,35 @@ end
 -- the mobs Oven knows whose description or name has q in it: { key, text, rooms = {…}, seen, last, kills }
 function M.mobsFind(q)
   q = trim(q or ""):lower()
-  local by, order = {}, {}
-  for _, r in ipairs(M.dbRows("SELECT room, key, text, seen, last, race FROM room_mobs WHERE ok = 1 AND instr(key, %s) > 0 ORDER BY last DESC", q)) do
-    local m = by[r.key]
-    if not m then m = { key = r.key, text = r.text, rooms = {}, seen = 0, last = 0, race = r.race }; by[r.key] = m; order[#order + 1] = m end
-    m.rooms[#m.rooms + 1] = tonumber(r.room)
-    m.seen = m.seen + (tonumber(r.seen) or 0)
-    m.last = math.max(m.last, tonumber(r.last) or 0)
-    m.race = m.race or r.race
+  local by, byVnum, order = {}, {}, {}
+  local function add(r, killed)
+    local vnum = tonumber(r.vnum)
+    local m = by[r.key] or (vnum and vnum > 0 and byVnum[vnum])
+    if not m then
+      m = { key = r.key, text = r.text, rooms = {}, locations = {}, seen = 0, kills = 0, last = 0, race = r.race }
+      order[#order + 1] = m
+    end
+    by[r.key] = m
+    if vnum and vnum > 0 then byVnum[vnum] = m end
+    local room, count, last = tonumber(r.room), tonumber(r.count) or 0, tonumber(r.last) or 0
+    local kind = killed and "kills" or "seen"
+    if room then
+      local loc = m.locations[room]
+      if not loc then
+        loc = { seen = 0, kills = 0, last = 0 }
+        m.locations[room] = loc
+        m.rooms[#m.rooms + 1] = room
+      end
+      loc[kind], loc.last = loc[kind] + count, math.max(loc.last, last)
+    end
+    m[kind], m.last, m.race = m[kind] + count, math.max(m.last, last), m.race or r.race
+  end
+  for _, r in ipairs(M.dbRows("SELECT room, key, text, seen AS count, last, race, vnum FROM room_mobs WHERE ok = 1 AND instr(key, %s) > 0 ORDER BY last DESC", q)) do
+    add(r, false)
+  end
+  for _, r in ipairs(M.dbRows([[SELECT room, key, name AS text, SUM(n) AS count, MAX(t) AS last, race, vnum
+    FROM kills WHERE instr(key, %s) > 0 GROUP BY room, key, vnum, race ORDER BY last DESC]], q)) do
+    add(r, true)
   end
   return order
 end
@@ -18052,7 +18073,12 @@ function M.mapSearchRank(ids)
         if x and y then distance = math.abs(x - px) + math.abs(y - py) + math.abs((z or 0) - (pz or 0)) end
       end
     else
-      local point = roomXY[id] or areaXY[a]
+      local point = roomXY[id]
+      if origin and origin.x and origin.y and origin.x >= 0 and origin.y >= 0 and M.isWildRoom(id) then
+        local p = M.worldPos(id)
+        if p and p.map == origin.map and p.x and p.y and p.x >= 0 and p.y >= 0 then point = p end
+      end
+      point = point or areaXY[a]
       if point then band, distance = 3, math.max(math.abs(point.x - origin.x), math.abs(point.y - origin.y)) end
     end
     ranked[#ranked + 1] = { id = id, band = band, distance = distance }
@@ -18766,27 +18792,44 @@ function M.mobsShow(q)
   end
   for i, m in ipairs(list) do
     if i > 40 then out[#out + 1] = { { C.dim, string.format("… and %d more - try a longer name", #list - 40) } }; break end
-    -- its rooms, nearest first
-    local best, bestN
-    for _, id in ipairs(m.rooms) do
-      local n = steps(id)
-      if n and (not bestN or n < bestN) then best, bestN = id, n end
-    end
-    best = best or m.rooms[1]
-    local kills = M.dbRow("SELECT SUM(n) AS c FROM kills WHERE key = %s OR instr(%s, key) > 0", m.key, m.key)
-    kills = tonumber(kills and kills.c) or 0
     out[#out + 1] = M.isTarget("mob", m.key) and { { C.title, "[!] " }, { C.item, m.text } } or { { C.item, m.text } }
-    local info = { { C.dim, "    " }, { C.num, tostring(#m.rooms) }, { C.dim, #m.rooms == 1 and " room" or " rooms" },
-      { C.dim, "  ·  seen " }, { C.num, tostring(m.seen) }, { C.dim, "×, last " .. M.shortDur(os.time() - m.last) .. " ago" } }
-    if m.race then info[#info + 1] = { C.dim, "  ·  " .. m.race } end
-    if kills > 0 then info[#info + 1] = { C.dim, "  ·  killed " }; info[#info + 1] = { C.minus, tostring(kills) .. "×" } end
-    if bestN then info[#info + 1] = { C.dim, string.format("  ·  nearest %d step%s", bestN, bestN == 1 and "" or "s") }
-    elseif best and roomExists(best) then
-      local a = getRoomArea(best)
-      if a ~= hereArea then info[#info + 1] = { C.dim, "  ·  " .. (M.areaNameOf(a) or "") } end
-    end
+    local info = { { C.dim, "    " }, { C.num, tostring(#m.rooms) }, { C.dim, #m.rooms == 1 and " room" or " rooms" } }
+    if m.seen > 0 then info[#info + 1] = { C.dim, " · seen " .. m.seen .. "×" } end
+    if m.kills > 0 then info[#info + 1] = { C.dim, " · killed " .. m.kills .. "×" } end
+    info[#info + 1] = { C.dim, " · last " .. M.shortDur(os.time() - m.last) .. " ago" }
+    if m.race then info[#info + 1] = { C.dim, " · " .. m.race } end
     out[#out + 1] = info
-    if best then
+    local best
+    if q ~= "" then
+      local rooms = M.mapSearchRank(m.rooms)
+      best = rooms[1]
+      for n, room in ipairs(rooms) do
+        if n > 5 then break end
+        local loc, p = m.locations[room], M.worldPos(room)
+        local area = roomExists(room) and M.areaNameOf(getRoomArea(room))
+        local label = area and area ~= "" and area or nil
+        if not label and p and p.map and p.x and p.y and p.x >= 0 and p.y >= 0 then
+          label = string.format("%s [%d, %d]", p.map, p.x, p.y)
+        end
+        local facts = {}
+        if loc.seen > 0 then facts[#facts + 1] = "seen " .. loc.seen .. "×" end
+        if loc.kills > 0 then facts[#facts + 1] = "killed " .. loc.kills .. "×" end
+        local row = { { C.dim, "    #" .. room .. (label and (" · " .. label) or "") .. " · " .. table.concat(facts, " · ") } }
+        if roomExists(room) or (p and p.x and p.y and p.x >= 0 and p.y >= 0) then
+          row[#row + 1] = { C.slot, "  go ▸", action = function() M.mapWalkTo(room) end }
+        end
+        out[#out + 1] = row
+      end
+      if #m.rooms > 5 then out[#out + 1] = { { C.dim, "    Closest 5 of " .. #m.rooms .. " rooms" } } end
+    else
+      local bestN
+      for _, id in ipairs(m.rooms) do
+        local n = steps(id)
+        if n and (not bestN or n < bestN) then best, bestN = id, n end
+      end
+      best = best or m.rooms[1]
+    end
+    if best and roomExists(best) then
       local id, t = best, m.text
       links[#links + 1] = { "show " .. t, function() M.mapShow(id) end }
       links[#links + 1] = { "walk to " .. t, function() M.mapWalkTo(id) end }
@@ -19488,9 +19531,9 @@ function M.runTargets(q, notesOnly)
   q = trim(q or ""):lower()
   local single = q:gsub("s$", "")          -- "trainers" finds [Trainer]
   local found, order = {}, {}
-  local function add(id, why, rank)
+  local function add(id, why, rank, wildOK)
     id = tonumber(id)
-    if not id or not roomExists(id) then return end
+    if not id or (not roomExists(id) and not (wildOK and M.isWildRoom(id) and M.worldPos(id))) then return end
     local f = found[id]
     if not f then f = { id = id, why = why, rank = rank }; found[id] = f; order[#order + 1] = f
     elseif rank < f.rank then f.why, f.rank = why, rank end
@@ -19559,10 +19602,10 @@ function M.runTargets(q, notesOnly)
   end
   -- mobs seen there, and where you've killed it
   for _, r in ipairs(M.dbRows("SELECT room, text, seen FROM room_mobs WHERE ok = 1 AND instr(key, %s) > 0", q)) do
-    add(r.room, r.text .. "  (seen " .. tostring(r.seen) .. "×)", 2.2)
+    add(r.room, r.text .. "  (seen " .. tostring(r.seen) .. "×)", 2.2, true)
   end
   for _, r in ipairs(M.dbRows("SELECT room, name, SUM(n) AS c FROM kills WHERE instr(key, %s) > 0 AND room IS NOT NULL GROUP BY room, key", q)) do
-    add(r.room, "killed " .. r.name .. " here " .. tostring(r.c) .. "×", 2.3)
+    add(r.room, "killed " .. r.name .. " here " .. tostring(r.c) .. "×", 2.2, true)
   end
   -- a shop that sells it ("sbo go cheese")
   for _, r in ipairs(M.dbRows([[SELECT i.room, i.item, s.name FROM shop_items i LEFT JOIN shops s ON s.room = i.room
@@ -25628,7 +25671,7 @@ M.CMDS = {
       run = function(r) return M.placesFind(r) end },
     { name = "shops", args = "[{item}]", desc = "shops listed (by you, or when you stop in one), or who sells an item",
       run = function(r) return legacy("shops " .. r) end },
-    { name = "mobs", args = "[{name}]", desc = "mobs you've seen, where and how often (none: the ones in this area)",
+    { name = "mobs", args = "[{name}]", desc = "mob sightings and kill locations (none: the ones in this area)",
       run = function(r) return M.mobsShow(r) end },
     { name = "targets", args = "[clear]", desc = "quest targets the game marked [!]: mobs, shop items, items a mob wears",
       run = function(r) return M.targetsShow(r) end },
