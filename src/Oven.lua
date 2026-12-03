@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.192"
+M.version = "1.99.193"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -15014,6 +15014,7 @@ function M.onLineWork()
     M.wrongDir(M.walk.dirs[M.walk.step])
   end
   if M.trip and trim(line) == "You need a sailing vessel to go there." then M.sailingRefused() end
+  if line:find("The Rune Mayor's destination of choice is ", 1, true) then pcall(M.mayorDestinationLine, line) end
   if M.travel then pcall(M.travelLine, line) end
   if M.recallPending and line:find("considered cross-zone", 1, true) then pcall(M.gohallRefused) end
   if M.eqdbAt and not cap then
@@ -23079,6 +23080,40 @@ function M.stRest(need, fn, what)
   tempTimer(3, tick)
 end
 
+function M.travelBuy(T)
+  T.stage = "buying"
+  M.sendOwn("shop buy " .. T.link.no, true)
+  tempTimer(8, function()
+    if M.travel == T and T.stage == "buying" then
+      M.travel, M.trip = nil, nil
+      M.finishRoute("Stopped")
+      say("travel: the shop didn't sell the " .. T.link.kind:lower() .. " ticket - stopped")
+    end
+  end)
+end
+
+function M.stopMayorFare(reason)
+  M.travel, M.trip = nil, nil
+  M.finishRoute("Stopped", reason)
+  say("travel: " .. reason)
+end
+
+function M.mayorDestinationLine(line)
+  local dest = trim(line):match("^%+%+%+ The Rune Mayor's destination of choice is (.-)'s recall%.")
+  if not dest or dest == "" then return end
+  local T = M.travel
+  if M.cfg.mayorsDestination ~= dest then
+    M.cfg.mayorsDestination = dest
+    M.saveSettings()
+  end
+  if not T or T.stage ~= "checkingMayor" or M.currentRoom() ~= T.link.shop then return end
+  local _, areaId = M.travelAreaFor(dest)
+  if areaId ~= T.link.areaId then
+    return M.stopMayorFare("the mayor's token now goes to " .. dest .. "; run sbo go again")
+  end
+  M.travelBuy(T)
+end
+
 -- the trip: for each ride, walk to its shop, buy, board; after the last, walk on from where it lands
 function M.travelStart(plan, target, legNo)
   legNo = legNo or 1
@@ -23103,15 +23138,17 @@ function M.travelStart(plan, target, legNo)
       tempTimer(12, function() if M.travel == T then M.travelFallback(L.board[1] .. " didn't take you anywhere") end end)
       return
     end
-    T.stage = "buying"
-    M.sendOwn("shop buy " .. L.no, true)
-    tempTimer(8, function()
-      if M.travel == T and T.stage == "buying" then
-        M.travel, M.trip = nil, nil
-        M.finishRoute("Stopped")
-        say("travel: the shop didn't sell the " .. L.kind:lower() .. " ticket - stopped")
-      end
-    end)
+    if L.mayor then
+      T.stage = "checkingMayor"
+      M.sendOwn("look gan", false)
+      tempTimer(6, function()
+        if M.travel == T and T.stage == "checkingMayor" then
+          M.stopMayorFare("couldn't verify the mayor's destination")
+        end
+      end)
+      return
+    end
+    M.travelBuy(T)
   end
   if M.mapRoom == L.shop then return atShop() end
   if not M.mapRoom or not getPath(M.mapRoom, L.shop) then M.travel = nil; return say("no route on the map to " .. L.shopName) end
