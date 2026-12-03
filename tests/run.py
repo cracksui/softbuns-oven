@@ -4459,6 +4459,28 @@ def skill_progress_from_use_is_decorated():
 
 
 @test
+def colors_previews_live_skill_badge_and_configured_training_color():
+    o = Oven()
+    o.lua(r"""
+      OUT, BACKGROUNDS, SENT = {}, {}, {}
+      echo = function(_, text) OUT[#OUT + 1] = text end
+      setFgColor = function() end
+      setBgColor = function(_, r, g, b)
+        BACKGROUNDS[#BACKGROUNDS + 1] = table.concat({r, g, b}, ",")
+      end
+      setBold = function() end
+      send = function(cmd) SENT[#SENT + 1] = cmd end
+      sbo.cfg.trainingHighlight = {21, 35, 67}
+      sbo.command("colors")
+      assert(#SENT == 0)
+      local preview = table.concat(OUT)
+      assert(preview:find("-=[kick + progress]=-", 1, true))
+      assert(preview:find("-=[cure light + progress]=-", 1, true))
+      assert(table.concat(BACKGROUNDS, ";") == "23,57,79;23,57,79;21,35,67")
+    """)
+
+
+@test
 def scan_marks():
     o = Oven()
     o.lua("""SAYS = {}; sbo.log = function(m) SAYS[#SAYS+1] = m end

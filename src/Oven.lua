@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.184"
+M.version = "1.99.185"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -4809,6 +4809,7 @@ local function render(win, lines)
   for _, segs in ipairs(lines) do
     local lk = type(segs.link) == "table" and segs.link or nil
     if segs.bg then setBgColor(win, unpack(segs.bg)) end
+    if segs.bold then setBold(win, true) end
     for _, s in ipairs(segs) do
       local col = s[1]
       if type(col) == "table" then
@@ -14868,20 +14869,47 @@ function M.scanMarked(who)
     if w:find(m:lower(), 1, true) then return m end
   end
 end
+do
+local function skillProgressBadge(name)
+  local prefix, suffix = "-=[", " + progress]=-"
+  local blue, gold = {159, 226, 255}, {255, 222, 107}
+  return { {blue, prefix}, {gold, name}, {blue, suffix},
+    bg = {23, 57, 79}, bgWidth = ulen(prefix .. name .. suffix), bold = true }
+end
+
+function M.colorsDemo()
+  moveCursorEnd("main")
+  if (getCurrentLine("main") or "") ~= "" then echo("main", "\n") end
+  local width = columns("main")
+  render("main", {
+    header("colors", "", width, "Oven colors"),
+    { {C.dim, "Skill progress"} },
+    skillProgressBadge("kick"),
+    skillProgressBadge("cure light"),
+    { {C.dim, "Selected training row"} },
+    { {C.item, "  kick  "}, {C.num, "72%  "}, {C.plus, "18 practices to 75%"},
+      bg = M.trainingHighlight(), bgWidth = 40 },
+    { {C.plus, "Improvement +4 AR"}, {C.dim, "    "}, {C.minus, "Downgrade −4 AR"} },
+    { {C.dim, "Change the selected-row color with sbo training colors."} },
+  })
+end
+
 function M.skillProgressLight(l)
   if not M.cfg.enabled then return end
   local name = l:match("^%s*You have made some progress towards improving your skill in '([^']+)'!%s*$")
   if not name or not selectSection(0, ulen(l)) then return end
-  local text = "-=[" .. name .. " + progress]=-"
-  replace(text)
-  if selectSection(0, ulen(text)) then
-    setBgColor(23, 57, 79)
-    setFgColor(159, 226, 255)
-    setBold(true)
+  local badge = skillProgressBadge(name)
+  replace(badge[1][2] .. badge[2][2] .. badge[3][2])
+  if selectSection(0, badge.bgWidth) then
+    setBgColor(unpack(badge.bg))
+    setFgColor(unpack(badge[1][1]))
+    setBold(badge.bold)
   end
-  if selectSection(3, ulen(name)) then setFgColor(255, 222, 107) end
+  if selectSection(ulen(badge[1][2]), ulen(name)) then setFgColor(unpack(badge[2][1])) end
   deselect()
   resetFormat()
+end
+
 end
 
 function M.scanLight(l)
@@ -25543,6 +25571,7 @@ M.CMDS = {
         return say("sbo debug record start [minutes] · sbo debug record stop · sbo debug record save [note]")
       end },
   } },
+  { name = "colors", desc = "preview the current display colors and skill progress badges", run = M.colorsDemo },
   { name = "config", args = "[{name} {value}]", desc = "every setting with its value, grouped; or change one",
     run = function(r) return M.config(r) end },
   -- shortcuts (listed under the menu) and other names for things
