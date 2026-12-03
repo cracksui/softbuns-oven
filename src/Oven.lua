@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.187"
+M.version = "1.99.188"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -18926,7 +18926,7 @@ end
 
 function M.runNames()
   local out = {}
-  for n in pairs(M.runData().names) do out[n] = true end
+  for n in pairs(M.runData().names or {}) do out[n] = true end
   for _, row in ipairs(M.dbRows("SELECT dests FROM signposts WHERE dests != ''")) do
     for n in pairs(destsOf(row.dests)) do out[n] = true end
   end
@@ -19901,7 +19901,7 @@ function M.goToNow(targets, arrived, onNoRoute, goalName)
   end
   if stays then
     M.notifyWalk(string.format("%d step%s…", leg1.n, leg1.n == 1 and "" or "s"))
-    return M.tripStart(accepted, M.tripApproval(plan), nil, arrived, goalName)
+    return M.tripStart(accepted, M.tripApproval(plan), nil, arrived, goalName, plan)
   end
   -- more than a walk here: where recall goes from here, first (recall list), then planned again
   if M.recallToAsk({}) and not M.goRecallAsked then
@@ -19932,7 +19932,7 @@ end
 function M.askTrip(plan, targets, title, resume, arrived, goalName)
   local lines, tail = M.planLines(plan)
   M.goAsk = { id = targets, at = os.time(), started = now(), trip = true, route = M.planRoute(plan),
-              approval = M.tripApproval(plan), resume = resume, lines = lines, arrived = arrived or (resume and resume.arrived),
+              approval = M.tripApproval(plan), plan = plan, resume = resume, lines = lines, arrived = arrived or (resume and resume.arrived),
               goalName = goalName or (resume and resume.goalName) }
   if M.worldDraw then pcall(M.worldDraw) end
   M.sayPlan(title, lines, tail, "y to go, n to stay")
@@ -21391,6 +21391,7 @@ function M.roomGraph()
   local C = M.roomGraphCache
   if C and os.time() - C.at < M.ROOM_GRAPH_AGE then return C end
   local fwd, rev, locked = {}, {}, {}
+  local circles = M.worldgateCircles()
   local okR, rooms = pcall(getRooms)
   for id in pairs(okR and type(rooms) == "table" and rooms or {}) do
     id = tonumber(id)
@@ -21408,6 +21409,7 @@ function M.roomGraph()
         local okX, xl = pcall(hasSpecialExitLock, id, tonumber(to), cmd)
         -- (one learned from something typed that isn't a way - giv tok gan, y - left out)
         if tonumber(to) and not (okX and xl) and not M.deathArrival(tonumber(to))
+            and not M.worldgateWay(id, tonumber(to), cmd, circles)
             and (M.wayCommand(cmd) or M.WAY_DIRS[tostring(cmd):lower()]) then out[#out + 1] = { tonumber(to), cmd } end
       end
       fwd[id] = out
@@ -21591,13 +21593,12 @@ function M.worldgateLines(lines)
     if a then
       M.cfg.worldgates = { a = { zone = a, x = tonumber(x1), y = tonumber(y1) }, b = { zone = b, x = tonumber(x2), y = tonumber(y2) },
         at = os.time(), link = M.cfg.worldgates and M.cfg.worldgates.link }
-      M.saveSettings()
-    end
-    -- (every circle a reading names, kept: an "enter portal" from one is a worldgate, not a portal - M.worldgateCircles)
-    if a then
+      -- A learned portal next to any known circle is a moving worldgate.
+      M.roomGraphCache = nil
       M.cfg.worldgateSeen = M.cfg.worldgateSeen or {}
       M.cfg.worldgateSeen[a .. " " .. x1 .. "," .. y1] = { zone = a, x = tonumber(x1), y = tonumber(y1) }
       M.cfg.worldgateSeen[b .. " " .. x2 .. "," .. y2] = { zone = b, x = tonumber(x2), y = tonumber(y2) }
+      M.saveSettings()
     end
     local la, lb = t:match("^Worldgates link (.-) and (.-)%.?$")
     if la and M.cfg.worldgates then M.cfg.worldgates.link = la .. " and " .. lb end
@@ -21628,26 +21629,46 @@ end
 -- says nothing: the Faerie Plane's gates and some instances' use it too)
 function M.worldgateCircles(enterRows)
   local circles = {}
-  for _, r in ipairs(enterRows or M.dbRows("SELECT room, cmd, dest FROM room_enters")) do
+  enterRows = enterRows or M.dbRows("SELECT room, cmd, dest FROM room_enters")
+  for _, r in ipairs(enterRows) do
     local what = tostring(r.cmd or ""):lower():match("^enter%s+(%S+)")
     if what and what:find("^worldg") then
       if tonumber(r.room) then circles[tonumber(r.room)] = true end
       if tonumber(r.dest) then circles[tonumber(r.dest)] = true end
     end
   end
-  for _, side in pairs(M.cfg.worldgateSeen or {}) do
+  local function addCircle(side)
     local m = M.zoneMap(side.zone)
-    local cell = m and M.cellRoom(m, side.x, side.y)
-    if cell then circles[tonumber(cell)] = true end
+    if not m then return end
+    -- The command can be issued from a cell next to the coordinate printed by time.
+    for dy = -1, 1 do
+      for dx = -1, 1 do
+        local cell = M.cellRoom(m, side.x + dx, side.y + dy)
+        if cell then circles[cell] = true end
+      end
+    end
   end
+  for _, side in pairs(M.cfg.worldgateSeen or {}) do addCircle(side) end
   local G = M.cfg.worldgates
-  for _, side in ipairs(G and { G.a, G.b } or {}) do
-    local m = M.zoneMap(side.zone)
-    local cell = m and M.cellRoom(m, side.x, side.y)
-    if cell then circles[tonumber(cell)] = true end
+  for _, side in ipairs(G and { G.a, G.b } or {}) do addCircle(side) end
+  -- A portal observed from a known circle also identifies its landing as a circle.
+  local landings = {}
+  for _, r in ipairs(enterRows) do
+    local from, to = tonumber(r.room), tonumber(r.dest)
+    if from and to and circles[from] and tostring(r.cmd):lower():match("^enter%s+port") then
+      landings[to] = true
+    end
   end
+  for to in pairs(landings) do circles[to] = true end
   return circles
 end
+function M.worldgateWay(from, to, cmd, circles)
+  local what = tostring(cmd or ""):lower():match("^enter%s+(%S+)")
+  if not what then return false end
+  return what:find("^worldg") ~= nil or ((what == "gate" or what:find("^port"))
+    and (circles[from] or circles[to]))
+end
+
 -- the zone (the game's name) of a worldgate's cell
 function M.worldgateZone(cell)
   local G = M.cfg.worldgates
@@ -21750,6 +21771,7 @@ function M.planTripOnce(here, targets, used, trace)
   local function edge(from, to, cost, leg)
     if not (node(from) and node(to)) or from == to or not cost then return end
     if leg.kind == "step" and used[M.exitUseKey(from, leg.cmd)] then return end
+    if leg.kind == "gate" and used[M.exitUseKey(from, "enter gate")] then return end
     if leg.kind == "wild" and used["wild:" .. from .. ":" .. to] then return end
     adj[from] = adj[from] or {}
     leg.from, leg.to, leg.cost = from, to, math.max(cost, 0)
@@ -21776,8 +21798,21 @@ function M.planTripOnce(here, targets, used, trace)
   for _, t in ipairs(targets) do if node(t) then isTarget[tonumber(t)] = true end end
   if not next(isTarget) then return nil end
   if isTarget[here] then return { legs = {}, cost = 0, gold = 0, seconds = 0 } end
+  local destinationRuns, hereRuns, runNames = {}, {}, M.runNames()
+  local herePlace = not nodes[here].wild and M.placeKey(here)
+  local function destinationRun(id)
+    if herePlace and M.placeKey(id) == herePlace then return end
+    local name = M.runForArea(id, runNames)
+    if name then destinationRuns[name] = true end
+  end
+  for t in pairs(isTarget) do if not nodes[t].wild then destinationRun(t) end end
   -- gates (both ways), and the exits into the wilds from the room you're in (GMCP)
   for _, g in ipairs(M.allGates()) do
+    if isTarget[g.wild] then destinationRun(g.room) end
+    if here == g.wild then
+      local name = M.runForArea(g.room, runNames)
+      if name then hereRuns[name] = true end
+    end
     edge(g.wild, g.room, typical, { kind = "step", cmd = g.cmd })
     if g.out then edge(g.room, g.wild, typical, { kind = "step", cmd = g.out }) end
   end
@@ -21825,8 +21860,7 @@ function M.planTripOnce(here, targets, used, trace)
     local c = tostring(r.cmd or ""):lower()
     local what = c:match("^enter%s+(%S+)")
     if M.wayCommand(c) and r.dest and not M.deathArrival(tonumber(r.dest))
-        and not (what and (what == "gate" or what:find("^worldg")))
-        and not circles[tonumber(r.room)] and not circles[tonumber(r.dest)] then
+        and what ~= "gate" and not M.worldgateWay(tonumber(r.room), tonumber(r.dest), c, circles) then
       edge(tonumber(r.room), tonumber(r.dest), typical, { kind = "step", cmd = r.cmd })
     end
   end
@@ -21914,7 +21948,20 @@ function M.planTripOnce(here, targets, used, trace)
   -- Dijkstra; the wilds legs on the way found costed by the coarse search, and searched again until none is a guess
   local G = {}
   local stamina = M.cfg.tripRest ~= false and not M.mounted() and M.stNow() or nil
-  local function search(budget)
+  local function standardLeg(leg)
+    if leg.standard == nil then
+      local k = leg.kind
+      leg.standard = k == "run" or k == "wild" or k == "whereout"
+        or (k == "step" and M.WAY_DIRS[leg.cmd]) or false
+      if k == "walk" then
+        local dirs = M.legPath(leg)
+        leg.standard = dirs ~= nil
+        for _, d in ipairs(dirs or {}) do if not M.WAY_DIRS[d] then leg.standard = false; break end end
+      end
+    end
+    return leg.standard
+  end
+  local function search(budget, mode)
     local function better(a, b)
       if a.rank ~= b.rank then return a.rank < b.rank end
       if a.cost ~= b.cost then return a.cost < b.cost end
@@ -21924,26 +21971,31 @@ function M.planTripOnce(here, targets, used, trace)
       return not better(b, a) and (not budget or a.gold <= b.gold) and (not stamina or a.cost <= b.cost)
     end
     local first = { room = here, cost = 0, gold = 0, seconds = 0, rank = 0, fareDelay = 0 }
-    local labels, pending = { [here] = { first } }, { [first] = true }
+    local labels, afterRun, pending = { [here] = { first } }, {}, { [first] = true }
     while next(pending) do
       local at
       for p in pairs(pending) do if not at or better(p, at) then at = p end end
       pending[at] = nil
-      if isTarget[at.room] then
+      if isTarget[at.room] and (not mode or at.destinationRun) then
         local legs, step = {}, at
         while step.leg do table.insert(legs, 1, step.leg); step = step.prev end
         return legs, at.cost, at.gold, at.seconds
       end
       for _, leg in ipairs(adj[at.room] or {}) do
         local gold = at.gold + M.legFare(leg)
-        if leg.cost < math.huge and (not budget or gold <= budget) then
+        local arrivesByRun = leg.kind == "run" and destinationRuns[leg.name] or false
+        local allowed = not mode or (standardLeg(leg) and (leg.kind ~= "run"
+          or (not at.destinationRun and (mode ~= "direct" or arrivesByRun))))
+        if allowed and leg.cost < math.huge and (not budget or gold <= budget) then
           local room, cost = leg.to, at.cost + leg.cost
           local rest = stamina and (math.max(0, cost - stamina) - math.max(0, at.cost - stamina)) / M.TRIP_REST_RATE or 0
           local seconds = at.seconds + leg.seconds + rest
           local fareDelay = at.fareDelay + (leg.fareDelay or 0)
+          local destinationRun = mode and (at.destinationRun or arrivesByRun)
+          local bucket = destinationRun and afterRun or labels
           local candidate = { room = room, cost = cost, gold = gold, seconds = seconds, fareDelay = fareDelay,
-            rank = seconds + fareDelay, leg = leg, prev = at }
-          local seen = labels[room] or {}
+            rank = seconds + fareDelay, leg = leg, prev = at, destinationRun = destinationRun }
+          local seen = bucket[room] or {}
           local dominated = false
           for _, other in ipairs(seen) do
             if dominates(other, candidate) then dominated = true; break end
@@ -21956,7 +22008,7 @@ function M.planTripOnce(here, targets, used, trace)
               end
             end
             seen[#seen + 1] = candidate
-            labels[room] = seen
+            bucket[room] = seen
             pending[candidate] = true
           end
         end
@@ -21964,46 +22016,61 @@ function M.planTripOnce(here, targets, used, trace)
     end
   end
   local budget = M.goldOnHand()
+  local modes = {}
+  for name in pairs(hereRuns) do destinationRuns[name] = nil end
+  if next(destinationRuns) then
+    for _, links in pairs(adj) do
+      for _, leg in ipairs(links) do
+        if leg.kind == "run" and destinationRuns[leg.name] then modes[1], modes[2] = "direct", "connections"; break end
+      end
+      if modes[1] then break end
+    end
+  end
+  modes[#modes + 1] = "any"
   local legs, cost, gold, seconds
-  for pass = 1, 13 do
-    legs, cost, gold, seconds = search(budget)
-    if not legs and budget then legs, cost, gold, seconds = search() end
-    if not legs then
-      if trace then
-        trace[#trace + 1] = string.format("search %d, local recall %s: no connected path",
-          pass, used.recallHere and "allowed" or "off")
-      end
-      return nil
-    end
-    if pass == 13 then break end
-    local guessed = false
-    for _, leg in ipairs(legs) do
-      if leg.kind == "wild" and leg.guess then
-        guessed = true
-        local p, q = nodes[leg.from], nodes[leg.to]
-        G[p.map] = G[p.map] or M.gridCosts(p.map, used.noSailing) or false
-        local c, n
-        if G[p.map] then c, n = M.gridLegCost(p.map, p.x, p.y, q.x, q.y, G[p.map]) end
-        leg.guess = nil
-        leg.cost = c or math.huge
-        if trace and not c then
-          trace[#trace + 1] = string.format("wild leg #%d (%s,%s) -> #%d (%s,%s) on %s: %s",
-            p.id, tostring(p.x), tostring(p.y), q.id, tostring(q.x), tostring(q.y), p.map,
-            G[p.map] and "no traversable path found" or "terrain map unavailable")
+  for _, mode in ipairs(modes) do
+    for pass = 1, 13 do
+      local standard = mode ~= "any" and mode or nil
+      legs, cost, gold, seconds = search(budget, standard)
+      if not legs and budget and not standard then legs, cost, gold, seconds = search() end
+      if not legs then
+        if trace and mode == "any" then
+          trace[#trace + 1] = string.format("search %d, local recall %s: no connected path",
+            pass, used.recallHere and "allowed" or "off")
         end
-        if n then leg.n, leg.seconds = n, n * M.TRIP_WALK_SECONDS end
-      elseif leg.kind == "run" and leg.unmeasured and not leg.roadChecked then
-        leg.roadChecked = true
-        local p, q = nodes[leg.from], nodes[leg.to]
-        if p.map and p.map == q.map and p.x and p.y and q.x and q.y and leg.rooms > 0 then
+        break
+      end
+      if pass == 13 then break end
+      local guessed = false
+      for _, leg in ipairs(legs) do
+        if leg.kind == "wild" and leg.guess then
           guessed = true
-          local rooms = M.roadRooms(p.map, p.x, p.y, q.x, q.y, 64, true)
-          rooms = math.max(leg.rooms, rooms or math.ceil(leg.rooms * M.RUN_WINDING))
-          leg.rooms, leg.cost, leg.seconds = rooms, rooms * runSt, runSeconds(leg, rooms)
+          local p, q = nodes[leg.from], nodes[leg.to]
+          G[p.map] = G[p.map] or M.gridCosts(p.map, used.noSailing) or false
+          local c, n
+          if G[p.map] then c, n = M.gridLegCost(p.map, p.x, p.y, q.x, q.y, G[p.map]) end
+          leg.guess = nil
+          leg.cost = c or math.huge
+          if trace and not c then
+            trace[#trace + 1] = string.format("wild leg #%d (%s,%s) -> #%d (%s,%s) on %s: %s",
+              p.id, tostring(p.x), tostring(p.y), q.id, tostring(q.x), tostring(q.y), p.map,
+              G[p.map] and "no traversable path found" or "terrain map unavailable")
+          end
+          if n then leg.n, leg.seconds = n, n * M.TRIP_WALK_SECONDS end
+        elseif leg.kind == "run" and leg.unmeasured and not leg.roadChecked then
+          leg.roadChecked = true
+          local p, q = nodes[leg.from], nodes[leg.to]
+          if p.map and p.map == q.map and p.x and p.y and q.x and q.y and leg.rooms > 0 then
+            guessed = true
+            local rooms = M.roadRooms(p.map, p.x, p.y, q.x, q.y, 64, true)
+            rooms = math.max(leg.rooms, rooms or math.ceil(leg.rooms * M.RUN_WINDING))
+            leg.rooms, leg.cost, leg.seconds = rooms, rooms * runSt, runSeconds(leg, rooms)
+          end
         end
       end
+      if not guessed then break end
     end
-    if not guessed then break end
+    if legs and cost < math.huge then break end
   end
   if not legs or cost == math.huge then
     if trace then trace[#trace + 1] = "no finite-cost route after terrain checks" end
@@ -22265,10 +22332,13 @@ function M.drawTripPanel(T, open)
 end
 
 -- going: the first leg of the plan from where you are; when it's done, planned again from there
-function M.tripStart(targets, approval, preview, arrived, goalName)
+function M.tripStart(targets, approval, preview, arrived, goalName, plan)
   if type(targets) ~= "table" then targets = { targets } end
   M.trip = { targets = targets, target = targets[1], used = {}, legs = 0, approval = approval, route = preview, routeDone = {},
     arrived = arrived, started = now(), goalName = goalName }
+  if plan then
+    M.trip.rest = { legs = plan.legs, at = plan.legs[1] and plan.legs[1].from, cost = plan.cost, gold = plan.gold }
+  end
   M.lastRoute = { target = targets[1], route = preview or {}, done = M.trip.routeDone,
     goalName = goalName, targets = goalName and targets or nil }
   if preview then pcall(M.drawTripPanel, M.trip, true) end
@@ -22363,6 +22433,11 @@ function M.tripContinue()
   -- stopped at)
   local leg = plan.legs[1]
   local j = 2
+  if not T.used.noSailing and leg.kind == "wild" and plan.legs[2] and plan.legs[2].kind == "wild" then
+    local merged = {}
+    for k, v in pairs(leg) do merged[k] = v end
+    leg = merged
+  end
   while not T.used.noSailing and leg.kind == "wild" and plan.legs[j] and plan.legs[j].kind == "wild" do
     leg.to = plan.legs[j].to
     leg.cost = (leg.cost or 0) + (plan.legs[j].cost or 0)
@@ -22536,7 +22611,12 @@ function M.legStart(leg, T)
     return
   elseif k == "gate" then
     -- stepping in: time read right then - the trip's planned again on it (the same gate if it still links the same)
-    local _, _, age = M.worldgateCells()
+    local a, b, age = M.worldgateCells()
+    if age and age <= M.WORLDGATE_FRESH and not ((leg.from == a and leg.to == b) or (leg.from == b and leg.to == a)) then
+      T.rest = nil
+      T.legs = T.legs - 1
+      return M.tripContinue()
+    end
     if not age or age > M.WORLDGATE_FRESH then
       if not T.gateChecked then
         T.gateChecked = true
@@ -22552,7 +22632,7 @@ function M.legStart(leg, T)
       return M.tripContinue()
     end
     T.gateChecked = nil
-    return M.walkDirs({ "enter gate" }, cont)
+    return M.walkDirs({ "enter gate" }, cont, leg.to)
   elseif k == "whereout" then
     return M.quietly("where is exit", "where", function(lines)
       if M.trip ~= T then return end
@@ -23002,9 +23082,13 @@ function M.goAnswer(cmd)
       M.goAsk = nil
       if A.resume then
         A.resume.approval = A.approval
+        if A.plan then
+          local p = A.plan
+          A.resume.rest = { legs = p.legs, at = p.legs[1] and p.legs[1].from, cost = p.cost, gold = p.gold }
+        end
         M.trip = A.resume
         M.tripContinue()
-      elseif A.trip then M.tripStart(A.id, A.approval, A.lines, A.arrived, A.goalName)
+      elseif A.trip then M.tripStart(A.id, A.approval, A.lines, A.arrived, A.goalName, A.plan)
       else M.mapWalkTo(A.id) end
     end)
     return true

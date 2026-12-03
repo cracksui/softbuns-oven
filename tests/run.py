@@ -7388,7 +7388,7 @@ def worldgate_circles_by_any_word():
         (2777296, 'enter gate', 6150390, 3), (6150390, 'enter portal', 2777296, 4)]])
       sbo.zoneMap = function(z) return z end
       sbo.cellRoom = function(m, x, y) return ({ ['Alyria 1279,1053'] = 3484013, ['Great Alyrian Underground 834,499'] = 11154368 })[m .. ' ' .. x .. ',' .. y] end""")
-    eq(sorted(o.ev("sbo.worldgateCircles()").keys()), [2121759, 3484013], "from enter worldgate")
+    eq(sorted(o.ev("sbo.worldgateCircles()").keys()), [2121759, 3484013, 11154368], "from enter worldgate and its learned portal landing")
     o.lua("sbo.dbx([[DELETE FROM room_enters WHERE cmd = 'enter worldgate']])")
     eq(sorted(o.ev("sbo.worldgateCircles()").keys()), [], "enter gate alone: not a circle")
     o.lua("sbo.worldgateLines({ 'Worldgates in Alyria [1279, 1053], and Great Alyrian Underground [834, 499].' }); sbo.cfg.worldgates = nil")
@@ -7451,6 +7451,76 @@ def wild_rooms_placed_by_each_maps_real_size():
     o.lua("sbo.cfg.world.offsets.Verity = 20000000; roomExists = roomExists or function() return false end")
     for _ in range(3): o.lua("sbo.worldRoomXY = {}; sbo.worldPos(19000000)")
     eq(o.ev("OPENS"), 1, "a missing image looked for once")
+
+
+@test
+def go_prefers_a_direct_destination_signpost_then_connections_then_other_transport():
+    o = Oven()
+    o.lua("""
+      MAPSTUB({[1] = {}, [2] = {}, [9] = {}})
+      getRoomArea = function(id) return id end
+      getRoomAreaName = function(id) return id == 9 and "Towne of Rune" or "Other"
+        .. id end
+      sbo.rideLand = function() end
+      sbo.runNames = function() return {rune = true} end
+      sbo.worldPos = function() end
+      sbo.tripEdges = function()
+        return {{from = 1, to = 9, run = "rune"}, {from = 1, to = 2, run = "avarice"},
+          {from = 2, to = 9, run = "rune"}, {from = 1, to = 9, link = {cost = 0}, seconds = 1}}
+      end
+      sbo.stRunRooms = function(from, to)
+        return from == 1 and to == 9 and 600 or 12, true
+      end
+      local direct = sbo.planTrip(1, {9}, {})
+      assert(#direct.legs == 1 and direct.legs[1].name == "rune")
+      local connected = sbo.planTrip(1, {9}, {["run:1:rune"] = true})
+      assert(#connected.legs == 2 and connected.legs[1].name == "avarice" and connected.legs[2].name == "rune")
+      local alternative = sbo.planTrip(1, {9}, {["interrupted run:rune"] = true})
+      assert(#alternative.legs == 1 and alternative.legs[1].kind == "ride")
+    """)
+
+
+@test
+def go_keeps_the_first_approved_leg_when_the_estimate_changes():
+    o = Oven()
+    o.lua("""
+      MAPSTUB({[1] = {}, [2] = {}, [3] = {}, [9] = {}})
+      getRoomArea = function() return 1 end
+      getRoomAreaName = function(id) return "Area " .. id end
+      getRoomName = function(id) return "Room " .. id end
+      sbo.mapRoom = 1
+      sbo.recallToAsk = function() return false end
+      sbo.planTrip = function()
+        return {cost = 2, gold = 0, legs = {{kind = "step", from = 1, to = 2, cmd = "e"},
+          {kind = "step", from = 2, to = 9, cmd = "n"}}}
+      end
+      sbo.legStart = function(leg) STARTED = leg.cmd end
+      sbo.goToNow(9)
+      sbo.planTrip = function() error("the approved path was already planned") end
+      assert(sbo.goAnswer("y"))
+      local last = 0
+      for id in pairs(timers) do last = math.max(id, last) end
+      timers[last][2]()
+      assert(STARTED == "e")
+    """)
+
+
+@test
+def worldgate_adjacent_stale_portals_are_excluded_from_map_walks():
+    o = Oven()
+    o.lua("""
+      local stale = 2774997
+      MAPSTUB({[stale] = {["enter portal"] = 6102034, ["enter mirror"] = 10}, [10] = {}, [6102034] = {}})
+      sbo.zoneMap = function(z) return z end
+      sbo.cellRoom = function(m, x, y) return 1060834 + y * 2300 + x end
+      sbo.worldgateLines({"Worldgates in Alyria [662, 746], and Alyria [1363, 667]."})
+      sbo.dbx("INSERT INTO room_enters (room, cmd, dest) VALUES (2774997, 'enter portal', 6102034)")
+      local circles = sbo.worldgateCircles()
+      assert(circles[stale] and circles[6102034])
+      assert(sbo.worldgateWay(3933989, 6102034, "enter port", circles))
+      local graph = sbo.roomGraph()
+      assert(#graph.fwd[stale] == 1 and graph.fwd[stale][1][2] == "enter mirror")
+    """)
 
 
 @test
