@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.194"
+M.version = "1.99.195"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -19932,7 +19932,7 @@ function M.goToNow(targets, arrived, onNoRoute, goalName)
   M.goAsk = nil
   local plan, fallback
   local trace = {}
-  local gold = M.goldOnHand()
+  local gold = M.travelFunds()
   for first = 1, #targets, M.GO_CANDIDATES do
     local batch = {}
     for i = first, math.min(first + M.GO_CANDIDATES - 1, #targets) do batch[#batch + 1] = targets[i] end
@@ -20139,6 +20139,12 @@ end
 function M.goldOnHand()
   local w = M.gmcpGet and M.gmcpGet("char.worth")
   return type(w) == "table" and tonumber(w.gold) or nil, type(w) == "table" and tonumber(w.bank) or nil
+end
+
+-- Travel tickets are shop purchases, which can draw from the bank as well.
+function M.travelFunds()
+  local gold, bank = M.goldOnHand()
+  return gold and (gold + (bank or 0)) or nil
 end
 
 -- clan gohall: from (almost) anywhere to your clan hall, free - where it lands is learned when you use it
@@ -21894,7 +21900,7 @@ end
 function M.planTrip(here, targets, used, trace)
   used = used or {}
   local plan = M.planTripOnce(here, targets, used, trace)
-  local gold = M.goldOnHand()
+  local gold = M.travelFunds()
   if used.recallHere or (plan and (not gold or plan.gold <= gold)) then return plan end
   local u = { recallHere = true }
   for k, v in pairs(used) do u[k] = v end
@@ -22138,7 +22144,7 @@ function M.planTripOnce(here, targets, used, trace)
       end
     end
   end
-  local budget = M.goldOnHand()
+  local budget = M.travelFunds()
   for pass = 1, 32 do
     local legs, cost, gold, seconds = search(budget)
     if not legs and budget then legs, cost, gold, seconds = search() end
@@ -22301,7 +22307,12 @@ function M.planLines(plan, separateWalks)
   local gold, bank = M.goldOnHand()
   local tail = (plan.gold or 0) == 0 and "the trip is free" or string.format("the trip costs %s gold in all", commas(plan.gold or 0))
   if gold and gold < (plan.gold or 0) then
-    tail = tail .. string.format(" - you carry %s%s", commas(gold), bank and string.format(" (%s in the bank)", commas(bank)) or "")
+    local fromBank = (plan.gold or 0) - gold
+    if bank and bank >= fromBank then
+      tail = tail .. string.format(" - you carry %s, %s from the bank", commas(gold), commas(fromBank))
+    else
+      tail = tail .. string.format(" - you carry %s%s", commas(gold), bank and string.format(" (%s in the bank)", commas(bank)) or "")
+    end
   end
   local eta = ""
   if plan.seconds then
@@ -23124,8 +23135,8 @@ function M.travelLine(l)
       tempTimer(0.3, function() M.travelBoard() end)
     elseif t:match("^You can't afford") or t:match("^You don't have enough") or t:match("can't afford") then
       M.travel, M.trip = nil, nil
-      M.finishRoute("Stopped", "Not enough gold on hand for the " .. T.link.kind .. ".")
-      say("travel: not enough gold on hand for the " .. T.link.kind .. " - stopped")
+      M.finishRoute("Stopped", "Not enough available gold for the " .. T.link.kind .. ".")
+      say("travel: not enough available gold for the " .. T.link.kind .. " - stopped")
     end
   end
 end

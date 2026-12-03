@@ -2013,7 +2013,7 @@ def travel_by_ganuk():
     o.lua("sbo.goTo(600)")
     text = plain("\n".join(o.ev("LOGS").values()))
     assert "walk: room 1 → room 10636 (5 steps)" in text and "Iron Worm: room 10636 → Sigil (3,625 gold)" in text and "→ room 600 (about 3 steps)" in text, text
-    assert "costs 3,625 gold in all" in text and "you carry 2,000" in text and "y to go" in text, text
+    assert "costs 3,625 gold in all" in text and "1,625 from the bank" in text and "y to go" in text, text
     eq((o.ev("#SENT"), o.ev("next(SPECIAL[10636] or {})")), (0, None), "nothing sent; the map left as it was")
     eq(o.ev("sbo.goAnswer('n')"), True, "n")
     eq(o.ev("#SENT"), 0, "n: nothing")
@@ -7640,6 +7640,29 @@ def wild_rooms_placed_by_each_maps_real_size():
     o.lua("sbo.cfg.world.offsets.Verity = 20000000; roomExists = roomExists or function() return false end")
     for _ in range(3): o.lua("sbo.worldRoomXY = {}; sbo.worldPos(19000000)")
     eq(o.ev("OPENS"), 1, "a missing image looked for once")
+
+
+@test
+def go_compares_bank_funded_ganuk_fare_with_worldgate():
+    o = Oven()
+    o.lua("""
+      MAPSTUB({[1] = {}, [2] = {}, [9] = {}})
+      getRoomArea = function(id) return id end
+      getRoomAreaName = function(id) return "Area " .. id end
+      sbo.worldPos = function() end
+      sbo.worldgateCells = function() return 2, 9, 0 end
+      sbo.tripEdges = function()
+        return {{from = 1, to = 2, run = "xaventry"},
+                {from = 1, to = 9, link = {cost = 3625, kind = "Iron Worm", dest = "Templeton"}, seconds = 10}}
+      end
+      sbo.stRunRooms = function() return 200, true end
+      gmcp.char = {worth = {gold = 0, bank = 3625}}
+      local plan = sbo.planTrip(1, {9}, {})
+      assert(#plan.legs == 1 and plan.legs[1].kind == "ride" and plan.gold == 3625)
+      gmcp.char.worth.bank = 3624
+      plan = sbo.planTrip(1, {9}, {})
+      assert(#plan.legs == 2 and plan.legs[2].kind == "gate" and plan.gold == 0)
+    """)
 
 
 @test
