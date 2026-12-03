@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.183"
+M.version = "1.99.184"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -14872,13 +14872,14 @@ function M.skillProgressLight(l)
   if not M.cfg.enabled then return end
   local name = l:match("^%s*You have made some progress towards improving your skill in '([^']+)'!%s*$")
   if not name or not selectSection(0, ulen(l)) then return end
-  local text = "✦ " .. trim(l) .. " ✦"
+  local text = "-=[" .. name .. " + progress]=-"
   replace(text)
-  if selectSection(0, ulen(text)) then setFgColor(M.roleRGB("plus")) end
-  if selectString("'" .. name .. "'", 1) > -1 then
-    setFgColor(M.roleRGB("rare"))
+  if selectSection(0, ulen(text)) then
+    setBgColor(23, 57, 79)
+    setFgColor(159, 226, 255)
     setBold(true)
   end
+  if selectSection(3, ulen(name)) then setFgColor(255, 222, 107) end
   deselect()
   resetFormat()
 end

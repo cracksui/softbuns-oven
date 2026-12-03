@@ -4439,15 +4439,16 @@ def map_town_by_name():
 def skill_progress_from_use_is_decorated():
     o = Oven()
     o.lua("""
-      selectSection = function() return true end
-      selectString = function(s) SKILL = s; return 0 end
+      selectSection = function(start, length) START, LENGTH = start, length; return true end
+      setBgColor = function(r, g, b) BG = {r, g, b} end
       replace = function(s) DECORATED = s end
       setFgColor = function() end
       setBold = function(on) BOLD = on end
     """)
     o.feed("You have made some progress towards improving your skill in 'cure light'!")
-    eq(o.ev("DECORATED"), "✦ You have made some progress towards improving your skill in 'cure light'! ✦")
-    eq(o.ev("SKILL"), "'cure light'")
+    eq(o.ev("DECORATED"), "-=[cure light + progress]=-")
+    eq((o.ev("START"), o.ev("LENGTH")), (3, 10))
+    eq(list(o.ev("BG").values()), [23, 57, 79])
     assert o.ev("BOLD")
     o.lua("DECORATED = nil")
     o.feed("Using 15 practices, you have increased your knowledge of 'backstab' to 86%.")
