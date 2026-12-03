@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.181"
+M.version = "1.99.183"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -14868,6 +14868,21 @@ function M.scanMarked(who)
     if w:find(m:lower(), 1, true) then return m end
   end
 end
+function M.skillProgressLight(l)
+  if not M.cfg.enabled then return end
+  local name = l:match("^%s*You have made some progress towards improving your skill in '([^']+)'!%s*$")
+  if not name or not selectSection(0, ulen(l)) then return end
+  local text = "✦ " .. trim(l) .. " ✦"
+  replace(text)
+  if selectSection(0, ulen(text)) then setFgColor(M.roleRGB("plus")) end
+  if selectString("'" .. name .. "'", 1) > -1 then
+    setFgColor(M.roleRGB("rare"))
+    setBold(true)
+  end
+  deselect()
+  resetFormat()
+end
+
 function M.scanLight(l)
   if not M.cfg.enabled then return end
   if not (M.cfg.scanMarks and M.cfg.scanMarks[1]) then return end
@@ -14958,6 +14973,7 @@ function M.onLineWork()
   pcall(M.chatGrab, line)
   local prompt = isPromptLine()
   pcall(M.recordLine, line, prompt)
+  if line:find("some progress towards improving", 1, true) then pcall(M.skillProgressLight, line) end
   M.bossLine(line, prompt)
   if M.vendorSearch and M.vendorLine(line, prompt) and M.cfg.enabled then pcall(deleteLine); return end
   if prompt then

@@ -4436,6 +4436,28 @@ def map_town_by_name():
 
 
 @test
+def skill_progress_from_use_is_decorated():
+    o = Oven()
+    o.lua("""
+      selectSection = function() return true end
+      selectString = function(s) SKILL = s; return 0 end
+      replace = function(s) DECORATED = s end
+      setFgColor = function() end
+      setBold = function(on) BOLD = on end
+    """)
+    o.feed("You have made some progress towards improving your skill in 'cure light'!")
+    eq(o.ev("DECORATED"), "✦ You have made some progress towards improving your skill in 'cure light'! ✦")
+    eq(o.ev("SKILL"), "'cure light'")
+    assert o.ev("BOLD")
+    o.lua("DECORATED = nil")
+    o.feed("Using 15 practices, you have increased your knowledge of 'backstab' to 86%.")
+    assert o.ev("DECORATED") is None
+    o.lua("sbo.cfg.enabled = false")
+    o.feed("You have made some progress towards improving your skill in 'kick'!")
+    assert o.ev("DECORATED") is None
+
+
+@test
 def scan_marks():
     o = Oven()
     o.lua("""SAYS = {}; sbo.log = function(m) SAYS[#SAYS+1] = m end
