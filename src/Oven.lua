@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.186"
+M.version = "1.99.187"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -14989,6 +14989,7 @@ function M.onLineWork()
   if line:match("^You dismount from ") or line:match("^You hitch ") or line:match("^You mount .-, and start riding") then pcall(M.mountLine, line) end
   if M.wayAttempt then pcall(M.wayResponse, line) end
   if line:match("^You attempt to open the %a+ %a+, but it is locked%.") then pcall(M.doorLocked, line) end
+  if M.trip and trim(line) == "You need a sailing vessel to go there." then M.sailingRefused() end
   if M.travel then pcall(M.travelLine, line) end
   if M.recallPending and line:find("considered cross-zone", 1, true) then pcall(M.gohallRefused) end
   if M.eqdbAt and not cap then
@@ -15779,9 +15780,19 @@ function M.onRoom()
       M.dirWalk = nil
       return
     end
+    local info = M.gmcpGet and M.gmcpGet("room.info")
+    local T, back = M.trip, M.DIR_OPP[W.dirs[W.i - 1]]
+    if T and not T.used.noSailing and W.wildOnly and back and type(info) == "table" then
+      if M.sailingTerrain(info.terrain) then
+        local trail = T.sailingTrail
+        if not trail or trail.to ~= W.at then trail = {}; T.sailingTrail = trail end
+        trail[#trail + 1], trail.to = back, id
+      else
+        T.sailingTrail = nil
+      end
+    end
     W.at = id
     if W.i > 1 then W.confirmed = (W.confirmed or 0) + 1 end
-    local info = M.gmcpGet and M.gmcpGet("room.info")
     if W.wildOnly and type(info) == "table" and tostring(info.wilds) ~= "true" then
       M.dirWalk = nil
       if W.done then pcall(W.done) end
@@ -21006,6 +21017,26 @@ end
 -- the game refused a move (GMCP room.wrongdir): in the wilds, that room and direction are kept - the cell it
 -- led to is left out of the wilds walks; and its colour counted (a colour refused again and again, never stood
 -- on, is left out everywhere)
+function M.sailingTerrain(terrain)
+  return terrain == "salt water" or terrain == "deep water" or (terrain and terrain:find("ocean", 1, true))
+end
+
+function M.sailingRefused()
+  local T = M.trip
+  if not T or not M.isWildRoom(M.mapRoom) or T.used.noSailing then return end
+  T.used.noSailing = true
+  T.rest = nil
+  local trail = T.sailingTrail
+  if trail and trail.to == M.mapRoom then T.sailingRetreat = trail end
+  T.sailingTrail = nil
+  M.notifyWalk("this crossing needs a sailing vessel - planning a route without it")
+  -- GMCP wrongdir normally clears the walk first and schedules the replan.
+  if M.dirWalk and M.dirWalk.wildOnly then
+    M.dirWalk = nil
+    tempTimer(0.5, function() if M.trip == T then M.tripContinue() end end)
+  end
+end
+
 function M.wrongDir(dir)
   local d = tostring(dir or ""):lower()
   d = M.DIR_SHORT[d] or d
@@ -21040,6 +21071,7 @@ function M.wrongDir(dir)
   if M.dirWalk and M.trip then
     M.dirWalk = nil
     local T = M.trip
+    T.rest = nil
     tempTimer(0.5, function() if M.trip == T then M.tripContinue() end end)
   end
 end
@@ -21092,7 +21124,7 @@ end
 -- a map's cells as costs: cost(i) for cell i (= y × width + x) - stamina, or nil where it's left out. Without the
 -- map's picture (not downloaded yet: the world map's view fetches it) every cell costs the typical step
 M.WORLD_SIZE = { w = 2300, h = 1500 }
-function M.gridCosts(mapName)
+function M.gridCosts(mapName, noSailing)
   local img = M.worldImage(mapName, true)
   if not img then
     local a0, b0 = M.terrainCosts()
@@ -21119,13 +21151,15 @@ function M.gridCosts(mapName)
     if c == nil then
       local hex = string.format("%02x%02x%02x", rr, gg, bb)
       local t = terr[hex]
-      if not t and (refused[hex] or 0) >= 2 then c = false
+      local needsVessel = noSailing and (M.sailingTerrain(t)
+        or (M.worldEdges or {})[hex] == "sea" or (not t and M.worldUsualSym(hex) == "~"))
+      if needsVessel or (not t and (refused[hex] or 0) >= 2) then c = false
       else c = M.terrainCost(t, a, b, typical) end
       byColour[k] = c
     end
     return c or nil
   end
-  return { cost = cost, w = w, h = h, img = img, minCost = minCost, typical = typical, moves = moves }
+  return { cost = cost, w = w, h = h, img = img, minCost = minCost, typical = typical, moves = moves, noSailing = noSailing }
 end
 -- moves that can't be made (wild_blocked: a room and a direction - refused, or no exit that way): keyed
 -- cell × 8 + the direction's place in M.GRID_DX / M.GRID_DY
@@ -21225,7 +21259,7 @@ function M.gridCoarse(mapName, G)
   -- (whole stamina points: a cost that moves a little as it's learned doesn't rebuild it)
   for k, v in pairs(M.cfg.stTerrain or {}) do for name, e in pairs(v) do if (e.n or 0) >= 2 then sig[#sig + 1] = k .. name .. string.format("%.0f", e.avg) end end end
   table.sort(sig)
-  local key = table.concat(sig, ",")
+  local key = (G.noSailing and "no sailing:" or "") .. table.concat(sig, ",")
   M.gridCoarseCache = M.gridCoarseCache or {}
   local C = M.gridCoarseCache[mapName]
   if C and C.key == key then return C end
@@ -21262,6 +21296,7 @@ function M.gridLegCost(mapName, x0, y0, x1, y1, G)
   local a = math.floor(y0 / B) * C.w + math.floor(x0 / B)
   local b = math.floor(y1 / B) * C.w + math.floor(x1 / B)
   local direct = math.max(math.abs(x1 - x0), math.abs(y1 - y0))
+  if G.noSailing and not G.cost(y1 * G.w + x1) then return nil end
   if a == b then return direct * G.typical, direct end
   local cells = C.cells
   local _, way = M.astar(C.w, C.h, function(i) return M.gridTravelWeight(cells[i]) end, a, b, 1, 200000)
@@ -21275,8 +21310,8 @@ function M.gridLegCost(mapName, x0, y0, x1, y1, G)
 end
 -- Search cell by cell within a corridor around the coarse path, widening it if needed.
 -- Trip walks use step count first. The default minimizes stamina.
-function M.gridLegDirs(mapName, x0, y0, x1, y1, maxDirs, quick)
-  local G = M.gridCosts(mapName)
+function M.gridLegDirs(mapName, x0, y0, x1, y1, maxDirs, quick, noSailing)
+  local G = M.gridCosts(mapName, noSailing)
   if not G then return nil end
   local C = M.gridCoarse(mapName, G)
   local B, w = M.GRID_BLOCK, G.w
@@ -21715,6 +21750,7 @@ function M.planTripOnce(here, targets, used, trace)
   local function edge(from, to, cost, leg)
     if not (node(from) and node(to)) or from == to or not cost then return end
     if leg.kind == "step" and used[M.exitUseKey(from, leg.cmd)] then return end
+    if leg.kind == "wild" and used["wild:" .. from .. ":" .. to] then return end
     adj[from] = adj[from] or {}
     leg.from, leg.to, leg.cost = from, to, math.max(cost, 0)
     leg.seconds = leg.seconds or M.TRIP_SECONDS[leg.kind] or (leg.n or 1) * M.TRIP_WALK_SECONDS
@@ -21945,7 +21981,7 @@ function M.planTripOnce(here, targets, used, trace)
       if leg.kind == "wild" and leg.guess then
         guessed = true
         local p, q = nodes[leg.from], nodes[leg.to]
-        G[p.map] = G[p.map] or M.gridCosts(p.map) or false
+        G[p.map] = G[p.map] or M.gridCosts(p.map, used.noSailing) or false
         local c, n
         if G[p.map] then c, n = M.gridLegCost(p.map, p.x, p.y, q.x, q.y, G[p.map]) end
         leg.guess = nil
@@ -22241,6 +22277,12 @@ end
 function M.tripContinue()
   local T = M.trip
   if not T then return end
+  if T.sailingRetreat then
+    local dirs = {}
+    for i = #T.sailingRetreat, 1, -1 do dirs[#dirs + 1] = T.sailingRetreat[i] end
+    T.sailingRetreat = nil
+    return M.walkDirs(dirs, function() if M.trip == T then M.tripContinue() end end)
+  end
   local here = M.mapRoom
   for _, t in ipairs(T.targets) do
     if tonumber(t) == here then
@@ -22277,7 +22319,15 @@ function M.tripContinue()
     -- (more than a walk in the place you're in: where recall goes from here, first - recall list - then planned again)
     local only = plan and #plan.legs == 1 and plan.legs[1].kind == "walk" and M.placeKey(here) == M.placeKey(plan.legs[1].to)
     local pk = M.placeKey(here) or here
+    if M.isWildRoom(here) then
+      local p = M.worldPos(here)
+      pk = "wilderness:" .. (p and p.map or "unknown")
+    end
     T.recallAsked = T.recallAsked or {}
+    local reading = M.recallReading
+    if reading and reading.room == here and os.time() - reading.at <= M.RECALL_READ_FRESH then
+      T.recallAsked[pk] = true
+    end
     if not only and M.recallToAsk(T.used) and not T.recallAsked[pk] then
       T.recallAsked[pk] = true
       T.legs = T.legs - 1
@@ -22313,7 +22363,7 @@ function M.tripContinue()
   -- stopped at)
   local leg = plan.legs[1]
   local j = 2
-  while leg.kind == "wild" and plan.legs[j] and plan.legs[j].kind == "wild" do
+  while not T.used.noSailing and leg.kind == "wild" and plan.legs[j] and plan.legs[j].kind == "wild" do
     leg.to = plan.legs[j].to
     leg.cost = (leg.cost or 0) + (plan.legs[j].cost or 0)
     j = j + 1
@@ -22452,8 +22502,16 @@ function M.legStart(leg, T)
     end
     T.stOk = nil
     local p, q = M.worldPos(M.mapRoom), M.worldPos(leg.to)
-    local dirs = p and q and p.map == q.map and M.gridLegDirs(p.map, p.x, p.y, q.x, q.y, M.GRID_LEG_MAX, true)
-    if not dirs or #dirs == 0 then M.trip = nil; return M.notifyWalk("stopped: no way through the wilds from here") end
+    local dirs = p and q and p.map == q.map and M.gridLegDirs(p.map, p.x, p.y, q.x, q.y, M.GRID_LEG_MAX, true, T.used.noSailing)
+    if not dirs or #dirs == 0 then
+      if T.used.noSailing then
+        T.used["wild:" .. tostring(leg.from) .. ":" .. tostring(leg.to)] = true
+        T.rest = nil
+        return tempTimer(0, cont)
+      end
+      M.trip = nil
+      return M.notifyWalk("stopped: no way through the wilds from here")
+    end
     M.walkDirs(dirs, cont)
     if M.dirWalk then M.dirWalk.wildOnly = true end   -- (stepped into a place on the way: planned on from there)
     return

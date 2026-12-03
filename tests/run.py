@@ -4155,6 +4155,61 @@ def ways_require_a_confirmed_response():
 
 
 @test
+def trip_avoids_deep_water_after_sailing_refusal_and_reuses_recall_check():
+    o = Oven()
+    o.lua("""
+      sbo.mapRoom = 2532016
+      sbo.trip = {targets = {10490}, used = {}, rest = {}, legs = 0}
+      sbo.dirWalk = {wildOnly = true}
+      sbo.worldImage = function()
+        return {data = string.char(255, 0, 0, 0, 255, 0, 0, 0), w = 2, h = 1, off = 0, row = 8}
+      end
+      sbo.gridBlocked = function() return {} end
+      sbo.cfg.world = {terrain = {["0000ff"] = "salt water", ["00ff00"] = "plain"}}
+      assert(sbo.gridCosts("Alyria").cost(0))
+      CONTINUE = sbo.tripContinue
+      sbo.tripContinue = function()
+        assert(sbo.trip.used.noSailing and not sbo.trip.rest)
+        REPLANS = (REPLANS or 0) + 1
+      end
+    """)
+    o.feed("You need a sailing vessel to go there.")
+    o.lua("""
+      runTimers()
+      assert(REPLANS == 1 and not sbo.dirWalk)
+      local G = sbo.gridCosts("Alyria", sbo.trip.used.noSailing)
+      assert(not G.cost(0) and G.cost(1))
+      assert(not sbo.gridLegCost("Alyria", 1, 0, 0, 0, G))
+    """)
+    o.lua("""
+      sbo.placeKey = function() end
+      sbo.worldPos = function() return {map = "Alyria", x = 1, y = 0} end
+      sbo.recallToAsk = function() return true end
+      sbo.recallRefresh = function(fn)
+        ASKED = (ASKED or 0) + 1
+        fn()
+      end
+      sbo.planTrip = function(here)
+        return {legs = {{kind = "run", name = "rune", from = here, to = 10490}}, cost = 1, gold = 0}
+      end
+      sbo.legStart = function() end
+    """)
+    o.lua("""
+      local walk = sbo.walkDirs
+      sbo.walkDirs = function(dirs)
+        assert(table.concat(dirs, ",") == "se,e")
+        RETREATED = true
+      end
+      sbo.trip.sailingRetreat = {"e", "se"}
+      CONTINUE()
+      assert(RETREATED)
+      sbo.walkDirs = walk
+    """)
+    o.lua("sbo.tripContinue = CONTINUE")
+    o.lua("sbo.tripContinue(); sbo.mapRoom = 2529715; sbo.tripContinue(); assert(ASKED == 1)")
+
+
+@test
 def trip_replans_after_a_special_exit_fails():
     o = Oven()
     o.lua("""
