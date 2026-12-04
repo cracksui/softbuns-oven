@@ -7,6 +7,8 @@ use std::{
     io::{self, BufRead, Write},
 };
 
+mod planner;
+
 const DIRECTIONS: [(isize, isize); 8] = [
     (0, -1), (0, 1), (1, 0), (-1, 0), (1, -1), (-1, -1), (1, 1), (-1, 1),
 ];
@@ -301,7 +303,11 @@ fn live_worker() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let file = env::args_os().nth(1).ok_or("usage: astar GRID or --worker")?;
+    let file = env::args_os().nth(1).ok_or("usage: astar GRID, --worker, or --snapshot-plan FILE")?;
+    if file == "--snapshot-plan" {
+        let path = env::args_os().nth(2).ok_or("missing map and travel snapshot")?;
+        return planner::run(std::path::Path::new(&path));
+    }
     if file == "--worker" {
         return live_worker();
     }

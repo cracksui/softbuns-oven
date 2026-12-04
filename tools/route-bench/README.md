@@ -42,3 +42,30 @@ The worker loads each bitmap once. Oven supplies the current terrain costs
 and blocked exits for each wilderness search. If the worker is missing or
 fails, Oven uses Lua. The worker is off by default and the package contains
 no native executable.
+
+## Snapshot planner prototype
+
+```sh
+python3 tools/route-bench/snapshot_bench.py "/path/to/Materia Magica"
+rustc --edition=2021 --test tools/route-bench/astar.rs -o /tmp/oven-route-tests
+/tmp/oven-route-tests
+```
+
+The benchmark expects the Oven database, settings, an exported Mudlet map
+(`oven_map.json`), and the Alyria bitmap in that profile. It reads an offline
+copy of the database and builds a temporary snapshot from room and exit
+records, known entrances, signpost listings and arrivals, and travel services.
+Oven's Lua code supplies learned terrain costs and decodes recorded services.
+The snapshot contains no candidate walking routes or rank order.
+
+Rust builds and retains the room graph, builds the travel candidates from
+those facts, verifies selected wilderness legs, and ranks by time, fare, and
+stamina. Each request can supply current stamina, budget, and live travel
+options. The benchmark checks the selected legs and costs against Lua, and
+reports snapshot creation and loading separately from request time.
+
+This is an offline comparison mode. It currently loads Alyria terrain, uses
+the exported map's exit records, and returns route summaries. The Mudlet worker
+continues to handle wilderness A* only. Live snapshot invalidation and the
+execution details for every leg type still need parity checks before Mudlet
+can use the new planner.

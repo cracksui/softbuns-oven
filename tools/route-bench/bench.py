@@ -32,11 +32,18 @@ def grid_from_bitmap(oven, bitmap, snapshot):
       G = sbo.gridCosts("Alyria", true)
       assert(G.img)
     """)
+    return export_grid(oven, bitmap, snapshot, block_probe=True)
+
+
+def export_grid(oven, bitmap, snapshot, block_probe=False, road_file=None):
     w, h, stride, offset = (oven.ev(f"G.img.{key}") for key in ("w", "h", "row", "off"))
     raw = bitmap.read_bytes()
     cost_at = oven.ev("G.cost")
     palette = {}
     costs = array.array("d")
+    road_palette = {}
+    road_bytes = bytearray()
+    is_road = oven.ev("function(color) return sbo.isRoadTerrain((sbo.cfg.world.terrain or {})[color]) end")
     for y in range(h):
         row = offset + (h - 1 - y) * stride
         for x in range(w):
@@ -44,6 +51,12 @@ def grid_from_bitmap(oven, bitmap, snapshot):
             if pixel not in palette:
                 palette[pixel] = cost_at(y * w + x) or 0
             costs.append(palette[pixel])
+            if road_file:
+                if pixel not in road_palette:
+                    road_palette[pixel] = int(is_road(pixel[::-1].hex()))
+                road_bytes.append(road_palette[pixel])
+    if road_file:
+        road_file.write_bytes(road_bytes)
     blocked = bytearray(w * h)
     for key, value in oven.ev("G.moves").items():
         if value:
@@ -51,7 +64,7 @@ def grid_from_bitmap(oven, bitmap, snapshot):
             blocked[cell] |= 1 << direction
     # Exercise a learned, one-way refusal on a traversable cell near Rune.
     probe = 440 * w + 600
-    if w == 2300 and h == 1500 and costs[probe] and costs[probe + 1]:
+    if block_probe and w == 2300 and h == 1500 and costs[probe] and costs[probe + 1]:
         blocked[probe] |= 1 << 2
         oven.lua(f"G.moves[{probe * 8 + 2}] = true")
     with snapshot.open("wb") as f:
