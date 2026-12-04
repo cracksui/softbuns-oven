@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.206"
+M.version = "1.99.207"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -3136,11 +3136,31 @@ function M.questLookupUrl(name)
   return "https://annwn.info/quest/search/?search=quest&keyword=" .. q .. "&sort=questname"
 end
 
+M.questAnnwnPages = {
+  ["851"] = {
+    name = "A World Without Melody", url = "https://annwn.info/quest/1914",
+    phases = {
+      { item = "small banjo", area = "Pirate's Cove", shop = "Bard's Music Shop" },
+      { item = "enchanted silver flute", area = "Sigil", mob = "Garan" },
+      { item = "seashell castanets", area = "Tellerium", shop = "Yelman" },
+      { item = "snare drum", area = "Pirate's Cove", shop = "Bard's Music Shop" },
+      { item = "music theory workbook", area = "Towne of Decara", shop = "The Yodelin' Ogre" },
+      { item = "magic mandolin", area = "Lowangen", mob = "the traveling bard" },
+    },
+  },
+}
+
+function M.questAnnwnPage(id, name)
+  local page = M.questAnnwnPages[tostring(id)]
+  if page and name == page.name then return page end
+end
+
 -- under a quest's details in the main window: the link to look it up
 function M.questLookupOffer(plain)
   for _, l in ipairs(plain or {}) do
-    local name = trim(l):match("^This quest %[%d+%] is called '(.*)'[,%.]?%s*$")
-    local url = name and M.questLookupUrl(name)
+    local id, name = trim(l):match("^This quest %[(%d+)%] is called '(.*)'[,%.]?%s*$")
+    local page = M.questAnnwnPage(id, name)
+    local url = name and (page and page.url or M.questLookupUrl(name))
     if url then
       cecho("main", "<oven_dim>[<oven_flag>sbo<oven_dim>]<reset> ")
       cechoLink("main", "<oven_key>[look it up on annwn.info]", function() openUrl(url) end, "search annwn.info for '" .. name .. "'", true)
@@ -3492,15 +3512,18 @@ local function questCardHtml(id, Q, wrap)
   local headW = 2 + math.max(ulen(idTxt) + 1, 6)
   if Q.total then head = head .. bar .. "&nbsp;&nbsp;"; headW = headW + 8 + math.max(6, ulen(string.format(" %d/%d", finished and Q.total or (Q.done or 0), Q.total))) + 2 end
   if finished then head = head .. span(C.plus, "✓ "); headW = headW + 2 end
-  local nameLines = hudWrap(name, wrap - headW, 0)
+  local annwn = M.questAnnwnPage(id, Q.name)
+  local annwnUrl = annwn and annwn.url or M.questLookupUrl(Q.name)
+  local annwnWidth = annwnUrl and 8 or 0
+  local nameLines = hudWrap(name, math.max(8, wrap - headW - annwnWidth), 0)
   local lastW = headW + ulen(nameLines[#nameLines] or "")
-  local together = timeHtml and lastW + 3 + timeW <= wrap
+  local together = timeHtml and lastW + 3 + timeW <= wrap - annwnWidth
   for i, nl in ipairs(nameLines) do
     local h = (i == 1) and head or string.rep("&nbsp;", headW)
     h = h .. span(finished and C.dim or C.item, nl)
     if i == #nameLines and together then h = h .. "&nbsp;&nbsp;&nbsp;" .. timeHtml end
     add(h, headW + ulen(nl) + ((i == #nameLines and together) and (3 + timeW) or 0))
-    acts[#html] = { id = id, fold = true }
+    acts[#html] = { id = id, fold = true, annwnUrl = i == 1 and annwnUrl or nil }
   end
   if timeHtml and not together then add(string.rep("&nbsp;", headW) .. timeHtml, timeW + headW) end
   -- folded: the title (with its progress and time) is all
@@ -3549,6 +3572,18 @@ local function questCardHtml(id, Q, wrap)
             destination(span(C.dim, "→ ") .. span(C.plus, nm)
               .. "&nbsp;&nbsp;" .. span(C.dim, "quest room"), ulen(nm) + 15, { id = id, n = ph.n })
           end
+          local hint = M.questAnnwnHint(annwn, ph)
+          if hint then
+            local text = (hint.mob or hint.shop or hint.area) .. ((hint.mob or hint.shop) and (" · " .. hint.area) or "")
+            local action = hint.mob and #M.mobsFind(hint.mob, hint.area) > 0
+            if action then
+              text = text .. " · Sightings"
+            end
+            for _, line in ipairs(hudWrap(text, wrap - 3, 0)) do
+              add("   " .. (action and ("<u>" .. span(C.slot, line) .. "</u>") or span(C.flag, line)), ulen(line) + 3)
+              if action then acts[#html] = { id = id, sightings = hint.mob, area = hint.area } end
+            end
+          end
           -- a delivery: where to get it and where to take it, each its own link
           local okD, dRoom, _, getRoom, _, carrying, itemArea, source = pcall(M.questDeliverTarget, ph, id)
           if okD and ph.text:match("deliver .- to ") then
@@ -3560,9 +3595,9 @@ local function questCardHtml(id, Q, wrap)
               local label = (carrying and "get another · " or "get it · ") .. source
               destination(span(C.dim, "→ ") .. span(C.flag, nm)
                 .. "&nbsp;&nbsp;" .. span(C.dim, label), ulen(nm) + ulen(label) + 4, { id = id, n = ph.n, get = true })
-            else
-              local hint = itemArea and ("Look for it in " .. itemArea) or "Pickup location unknown"
-              add("   " .. span(C.dim, hint), ulen(hint) + 3)
+            elseif not hint then
+              local text = itemArea and ("Look for it in " .. itemArea) or "Pickup location unknown"
+              add("   " .. span(C.dim, text), ulen(text) + 3)
             end
             local who = ph.text:match("deliver .- to ([^,%[]+)") or "?"
             who = trim(who)
@@ -3930,16 +3965,19 @@ function M.drawQuestTracker()
       hudCallbacks(lab, id, act)
       local lineHtml = string.format("<div style=\"white-space: pre; font-family: '%s', monospace; font-size: %dpt;\">%%s</div>", font, size)
       lab:rawEcho(lineHtml:format(h))
-      lab.questMarkWidth = act and act.canMark and cw or nil
+      lab.questMarkWidth = act and (act.canMark or act.annwnUrl) and cw or nil
+      lab.questAnnwnLink = act and act.annwnUrl or nil
       if lab.questMarkWidth then
         if not lab.questMark then
           lab.questMark = Geyser.Label:new({ name = "ovenQuestMark" .. i .. "_" .. j, x = 0, y = 0, width = 32, height = 16 })
           lab.questMark:setStyleSheet("background-color: transparent; padding: 0px; qproperty-alignment: 'AlignVCenter | AlignHCenter';")
         end
-        local mark = { markOnly = true }
-        for k, v in pairs(act) do mark[k] = v end
-        hudCallbacks(lab.questMark, id, mark)
-        lab.questMark:rawEcho(lineHtml:format("<u>" .. span(C.slot, "mark") .. "</u>"))
+        local accessory = { markOnly = true }
+        for k, v in pairs(act) do accessory[k] = v end
+        local text = "mark"
+        if act.annwnUrl then accessory, text = { id = id, url = act.annwnUrl }, "Annwn" end
+        hudCallbacks(lab.questMark, id, accessory)
+        lab.questMark:rawEcho(lineHtml:format("<u>" .. span(C.slot, text) .. "</u>"))
       elseif lab.questMark then lab.questMark:hide() end
     end
     for j = #html + 1, #labs do M.hideQuestLine(labs[j]) end
@@ -4046,6 +4084,8 @@ end
 -- a link on a card line: fold, a step (done ones too), go ▸, back to the questmaster, turn in
 function M.questAct(a)
   if not a or a.drag then return end
+  if a.url then return M.questOpenAnnwn(a.id, a.url) end
+  if a.sightings then return M.mobsShow(a.sightings, a.area) end
   if a.mark then
     local id = "mark:" .. a.mark
     if a.unpin then return M.markUnpin(a.mark) end
@@ -4190,8 +4230,10 @@ function M.layoutQuestHud()
             lab:move(x + 1, math.floor(ly)); lab:resize(w - 2, math.ceil(lh)); lab:show()
             local cw = lab.questMarkWidth
             if cw then
-              lab.questMark:move(x + 9 + math.floor(8 * cw), math.floor(ly))
-              lab.questMark:resize(math.ceil(6 * cw), math.ceil(lh))
+              local linkWidth = math.ceil(6 * cw)
+              local linkX = lab.questAnnwnLink and (x + w - 9 - linkWidth) or (x + 9 + math.floor(8 * cw))
+              lab.questMark:move(linkX, math.floor(ly))
+              lab.questMark:resize(linkWidth, math.ceil(lh))
               lab.questMark:show()
             end
           else M.hideQuestLine(lab) end
@@ -4325,6 +4367,36 @@ local function stepItem(text)
   return trim(it:gsub("%s*%[.-%]%s*", " "))
 end
 local function bare(n) return (trim(n or ""):lower():gsub("^an? ", ""):gsub("^the ", "")) end
+
+function M.questAnnwnHint(page, ph)
+  local item = stepItem(ph.text)
+  if not item then return end
+  local entry = page and page.phases[ph.n]
+  if entry and entry.item == bare(item)
+      and (not ph.area or ph.area:lower() == entry.area:lower()) then return entry end
+  local cached = M.cachedAnnwnSource(item)
+  for _, source in ipairs(cached and cached.sources or {}) do
+    local area, name = source:match("^(.-) · drops from (.+)$")
+    local kind = "mob"
+    if not area then
+      area, name = source:match("^(.-) · sold by (.+)$")
+      kind = "shop"
+    end
+    if area and (not ph.area or ph.area:lower() == area:lower()) then return { area = area, [kind] = name } end
+  end
+end
+
+function M.questOpenAnnwn(id, url)
+  openUrl(url)
+  local Q = M.quests[tostring(id)]
+  local ph = Q and nextPhase(Q)
+  local item = ph and stepItem(ph.text)
+  if item and not M.questAnnwnHint(M.questAnnwnPage(id, Q.name), ph) and not M.cachedAnnwnSource(item) then
+    M.lookupItemSource(item, function(saved)
+      if saved and saved.sources and #saved.sources > 0 then M.drawQuestTracker() end
+    end)
+  end
+end
 
 -- a shop Oven has listed whose stock is exactly that item (not "white wine" for "Sepharian white wine"),
 -- or one of the same name whose stock it hasn't listed yet (shops of a kind - "local butcher shop" -
@@ -13777,10 +13849,17 @@ function M.mobConfirm(name, vnum, race)
 end
 
 -- the mobs Oven knows whose description or name has q in it: { key, text, rooms = {…}, seen, last, kills }
-function M.mobsFind(q)
+function M.mobsFind(q, area)
   q = trim(q or ""):lower()
+  local function key(s) return trim(s):lower():gsub("^an? ", ""):gsub("^the ", "") end
+  if area then q = key(q) end
   local by, byVnum, order = {}, {}, {}
   local function add(r, killed)
+    if area then
+      local room = tonumber(r.room)
+      local name = room and roomExists(room) and M.areaNameOf(getRoomArea(room))
+      if not name or key(name) ~= key(area) or key(r.key) ~= q then return end
+    end
     local vnum = tonumber(r.vnum)
     local m = by[r.key] or (vnum and vnum > 0 and byVnum[vnum])
     if not m then
@@ -18987,11 +19066,11 @@ end
 
 -- map search: rooms whose name contains the text (rooms in your current area first)
 -- sbo map mobs [name]: the mobs Oven has seen, each with its rooms (nearest first), how often, kills
-function M.mobsShow(q)
+function M.mobsShow(q, area)
   q = trim(q or "")
   local here = M.mapRoom and roomExists(M.mapRoom) and M.mapRoom
   local hereArea = here and getRoomArea(here)
-  local list = M.mobsFind(q)
+  local list = M.mobsFind(q, area)
   if q == "" then
     -- this area's
     local kept = {}
@@ -19004,7 +19083,7 @@ function M.mobsShow(q)
   end
   local width = M.cfg.window and M.viewCols() or 80
   local areaName = hereArea and M.areaNameOf(hereArea) or "?"
-  local title = q == "" and ("Mobs seen in " .. areaName) or ("Mobs: " .. q)
+  local title = q == "" and ("Mobs seen in " .. areaName) or ("Mobs: " .. q .. (area and (" · " .. area) or ""))
   local out = { header("map", "", width, string.format("%s  (%d)", title, #list)) }
   local links = {}
   if #list == 0 then
@@ -19058,7 +19137,7 @@ function M.mobsShow(q)
       local id, t = best, m.text
       links[#links + 1] = { "show " .. t, function() M.mapShow(id) end }
       links[#links + 1] = { "walk to " .. t, function() M.mapWalkTo(id) end }
-      links[#links + 1] = { "light up every room with " .. t, function() M.mapHighlightAll(m.key) end }
+      if not area then links[#links + 1] = { "light up every room with " .. t, function() M.mapHighlightAll(m.key) end } end
     end
   end
   M.viewOut(out, links)

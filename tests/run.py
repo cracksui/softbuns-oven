@@ -4270,6 +4270,54 @@ def travel_uses_configured_ganuk_mayor_destination():
 
 
 @test
+def quest_annwn_source_keeps_game_waypoint_and_filters_sightings():
+    o = Oven()
+    o.lua("""
+      MAPSTUB({[16101] = {}, [16102] = {}, [99999] = {}})
+      getRoomArea = function(id) return id == 99999 and 2 or 1 end
+      sbo.areaNameOf = function(area) return area == 1 and "Lowangen" or "Town of Rune" end
+      getRoomName = function() return "Junction of Keep Street and Boron Street" end
+      local ph = {n = 6, text = "Recover and Keep a magic mandolin", area = "Lowangen"}
+      local q = {name = "A World Without Melody", phases = {ph}, gameRooms = {[6] = 16101}}
+      sbo.quests["851"] = q
+      local html, _, acts = sbo.questCardHtml("851", q)
+      assert(acts[1].annwnUrl == "https://annwn.info/quest/1914")
+      assert(table.concat(html):find("the traveling bard · Lowangen", 1, true))
+      assert(not table.concat(html):find("Sightings", 1, true))
+      openUrl = function(url) OPENED = url end
+      sbo.questAct({id = "851", url = acts[1].annwnUrl})
+      assert(OPENED == "https://annwn.info/quest/1914")
+      sbo.dbx("INSERT INTO room_mobs (room,key,text,seen,last,ok) VALUES (99999,'the traveling bard','A bard.',1,1,1)")
+      sbo.dbx("INSERT INTO kills(t,key,name,room,n) VALUES (1,'traveling bard','The traveling bard',16102,1)")
+      html, _, acts = sbo.questCardHtml("851", q)
+      assert(table.concat(html):find("Sightings", 1, true))
+      local mobs = sbo.mobsFind("the traveling bard", "Lowangen")
+      assert(#mobs == 1 and #mobs[1].rooms == 1 and mobs[1].rooms[1] == 16102)
+      sbo.mobsShow = function(mob, area) assert(mob == "the traveling bard" and area == "Lowangen"); SIGHTINGS = true end
+      sbo.goTo = function(room) assert(room == 16101); WENT = true end
+      sbo.mapShow = function(room) assert(room == 16101); MARKED = true end
+      for _, act in pairs(acts) do if act.sightings then sbo.questAct(act) end end
+      sbo.questGoStep("851", 6)
+      sbo.questGoStep("851", 6, nil, true)
+      assert(SIGHTINGS and WENT and MARKED)
+      ph.text = "Recover and Keep a lyre"
+      html = sbo.questCardHtml("851", q)
+      assert(not table.concat(html):find("traveling bard", 1, true))
+      local lookup
+      sbo.lookupItemSource = function(item, ready) lookup = ready; assert(item == "a lyre") end
+      sbo.questAct({id = "851", url = acts[1].annwnUrl})
+      assert(lookup)
+      sbo.drawQuestTracker = function() REFRESHED = true end
+      local saved = {at = os.time(), sources = {"Lowangen · sold by A music merchant"}}
+      sbo.dbSet("annwn:item:a lyre", saved)
+      lookup(saved)
+      assert(REFRESHED)
+      html = sbo.questCardHtml("851", q)
+      assert(table.concat(html):find("A music merchant · Lowangen", 1, true))
+    """)
+
+
+@test
 def quest_mark_reveals_local_room_from_world_map():
     o = Oven()
     o.lua("""
