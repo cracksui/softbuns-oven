@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.202"
+M.version = "1.99.203"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -11946,6 +11946,8 @@ function M.onCombatRound()
   local r = G("char.combat_mxp")
   if type(r) ~= "table" or not r.opponent_name then return end
   local n = function(k) return tonumber(r[k]) or 0 end
+  local guard = (M.walk or M.dirWalk) and (M.trip or (M.walk and M.walk.clicked and M.walk))
+  if guard and n("opponent_hits") > 0 then guard.hitOnWalk = true end
   -- one fight per opponent: a round against someone else doesn't end this one
   M.fights = M.fights or {}
   local key = r.opponent_name:lower()
@@ -15795,6 +15797,66 @@ function M.liveMapRoom()
   return M.currentRoom()
 end
 
+function M.walkVitals()
+  local v = M.gmcpGet and M.gmcpGet("char.vitals")
+  return type(v) == "table" and tonumber(v.hp) or nil
+end
+
+function M.walkArrival(owner, room, nextRoom, advance)
+  local trip = M.trip
+  if not (trip or owner.clicked) or not M.lastStatusPrompt or not M.inGame(M.lastStatusPrompt) then
+    return advance()
+  end
+  if M.walkCheck and M.walkCheck.owner == owner and M.walkCheck.room == room then return end
+  local arrival = {owner = owner, trip = trip, room = room, nextRoom = nextRoom, advance = advance}
+  M.walkCheck = arrival
+  tempTimer(5, function()
+    if M.walkCheck == arrival then M.finishWalkArrival(arrival) end
+  end)
+end
+
+function M.finishWalkArrival(check, view)
+  if M.walkCheck ~= check then return end
+  M.walkCheck = nil
+  local trip, owner = check.trip, check.owner
+  if M.mapRoom ~= check.room or (trip and M.trip ~= trip)
+      or (M.walk ~= owner and M.dirWalk ~= owner) then return end
+  local state = trip or owner
+  local hp = M.walkVitals()
+  if hp and state.legHP and hp < state.legHP then state.hitOnWalk = true end
+  local aggressive, occupied = false, false
+  if view then
+    for i, line in ipairs(view.here) do
+      local lower = line:lower()
+      local attack = lower:match("^%s*%*") and (lower:find(" lunges at you", 1, true)
+        or lower:find(" attacks you", 1, true))
+      if attack then state.hitOnWalk = true end
+      aggressive = aggressive or attack ~= nil or lower:find("[aggressive]", 1, true) ~= nil
+      occupied = occupied or M.npcTags(line) ~= nil
+        or M.mobLine(line, view.hereFg and view.hereFg[i]) ~= nil
+    end
+    state.walkRooms = state.walkRooms or {}
+    state.walkRooms[check.room] = not occupied and not aggressive and not M.fighting()
+  end
+  if state.hitOnWalk and view and not aggressive and not M.fighting()
+      and not (occupied and state.walkRooms[check.nextRoom]) then
+    if not trip then
+      M.lastRoute = {target = owner.clicked, route = {}, done = {}}
+    end
+    M.walk, M.dirWalk, M.trip = nil, nil, nil
+    return M.notifyWalk("stopped to heal · sbo go resume to continue")
+  end
+  return check.advance()
+end
+
+M.addBlockReader("walk_arrival", "*", function(b, kinds)
+  local check = M.walkCheck
+  if not check or not b.prompt or M.liveMapRoom() ~= check.room or b.room ~= M.currentRoom() then return end
+  local view = kinds.room
+  if view and view.room ~= b.room then view = nil end
+  tempTimer(0, function() M.finishWalkArrival(check, view) end)
+end)
+
 function M.onRoom()
   local id = M.mapRoomId()
   if not id then return end
@@ -15819,16 +15881,18 @@ function M.onRoom()
   -- walking: arrived where the next step should take us?
   if w then
     if id == w.path[w.step] then
-      w.step = w.step + 1
-      if w.step > #w.dirs then
-        M.walk = nil
-        if w.thenRun then M.runStart(w.thenRun, w.target)
-        elseif w.thenDo then tempTimer(0.3, w.thenDo)
-        elseif M.whereAfterWalk then local q = M.whereAfterWalk; M.whereAfterWalk = nil; tempTimer(0.5, function() pcall(M.whereGo, q) end)
-        else M.notifyWalk("arrived") end
-      else
-        M.signThen(id, M.walkStep)   -- (a signpost here not read yet: read on the way)
-      end
+      M.walkArrival(w, id, w.path[w.step + 1], function()
+        w.step = w.step + 1
+        if w.step > #w.dirs then
+          M.walk = nil
+          if w.thenRun then M.runStart(w.thenRun, w.target)
+          elseif w.thenDo then tempTimer(0.3, w.thenDo)
+          elseif M.whereAfterWalk then local q = M.whereAfterWalk; M.whereAfterWalk = nil; tempTimer(0.5, function() pcall(M.whereGo, q) end)
+          else M.notifyWalk("arrived") end
+        else
+          M.signThen(id, M.walkStep)   -- (a signpost here not read yet: read on the way)
+        end
+      end)
     elseif id ~= w.from then
       M.walk = nil
       if M.rejectTripExit(w.from, w.dirs[w.step], w.path[w.step], id) then return end
@@ -15868,10 +15932,13 @@ function M.onRoom()
     end
     W.at = id
     if W.i > 1 then W.confirmed = (W.confirmed or 0) + 1 end
-    if W.wildOnly and type(info) == "table" and tostring(info.wilds) ~= "true" then
-      M.dirWalk = nil
-      if W.done then pcall(W.done) end
-    elseif W.i > 1 then M.signThen(id, M.dirWalkStep) end
+    local nextRoom = type(info) == "table" and type(info.exits) == "table" and tonumber(info.exits[W.dirs[W.i]])
+    M.walkArrival(W, id, nextRoom, function()
+      if W.wildOnly and type(info) == "table" and tostring(info.wilds) ~= "true" then
+        M.dirWalk = nil
+        if W.done then pcall(W.done) end
+      elseif W.i > 1 then M.signThen(id, M.dirWalkStep) end
+    end)
   end
   pcall(M.shopOnArrive, id)
   if M.travel then pcall(M.travelOnRoom, id) end
@@ -16088,12 +16155,13 @@ function M.dirWalkStep()
     return M.stopOceanWalk("sbo go", M.mapRoom, W.expected, d, M.trip.targets)
   end
   W.i = W.i + 1
-  local mine, i = W, W.i
+  local mine, i, from = W, W.i, W.at
   local exits = type(info) == "table" and tonumber(info.num) == M.mapRoom and info.exits
   M.traceRouteStep(d, W.expected or (type(exits) == "table" and tonumber(exits[d]) or nil))
+  if M.trip then M.trip.legHP = M.walkVitals() end
   M.sendOwn(d, false)
   tempTimer(6, function()
-    if M.dirWalk ~= mine or mine.i ~= i then return end
+    if M.dirWalk ~= mine or mine.i ~= i or mine.at ~= from then return end
     M.dirWalk = nil
     if M.rejectTripExit(W.at, d, W.expected) then return end
     M.trip = nil
@@ -16130,15 +16198,17 @@ function M.walkStep()
   if not w then return end
   if M.mapMode == "world" and M.worldDraw then M.worldDraw() end
   w.from = M.mapRoom
-  local mine, step = w, w.step
+  local mine, step, from = w, w.step, w.from
   if M.trip and M.roomOpenOcean(w.path[w.step]) then
     return M.stopOceanWalk("sbo go", M.mapRoom, w.path[w.step], w.dirs[w.step], M.trip.targets)
   end
   M.traceRouteStep(w.dirs[w.step], w.path[w.step])
+  local guard = M.trip or (w.clicked and w)
+  if guard then guard.legHP = M.walkVitals() end
   M.sendOwn(w.dirs[w.step], false)
   -- no arrival within a few seconds (door, blocked, exhausted…): stop
   tempTimer(6, function()
-    if M.walk == mine and mine.step == step then
+    if M.walk == mine and mine.step == step and M.mapRoom == from then
       M.walk = nil
       if M.rejectTripExit(w.from, w.dirs[step], w.path[step]) then return end
       M.trip = nil
@@ -18365,7 +18435,7 @@ function M.centerMapOnPlayer()
   end
 end
 
-function M.centerOn(id, search)
+function M.centerOn(id, search, preview)
   if not id or not roomExists(id) then return end
   local here = M.liveMapRoom()
   if id == here then
@@ -18374,12 +18444,17 @@ function M.centerOn(id, search)
     local previous = getPlayerRoom and getPlayerRoom() or here
     local ok, shown = pcall(centerview, id, false)
     local moved = getPlayerRoom and tonumber(getPlayerRoom()) ~= tonumber(previous)
-    if moved then
-      local restore = here and roomExists(here) and here or tonumber(previous)
-      if restore and roomExists(restore) then centerview(restore) end
+    if moved or not ok or not shown then
+      if preview and here and roomExists(here) then
+        if not moved then centerview(id) end
+      else
+        if moved then
+          local restore = here and roomExists(here) and here or tonumber(previous)
+          if restore and roomExists(restore) then centerview(restore) end
+        end
+        return
+      end
     end
-    -- Older builds may ignore the pan-only argument. Keep the actual room pointed at the player.
-    if moved or not ok or not shown then return end
   end
   M.mapCenter, M.mapSearchFocus = id, search and id ~= here and id or nil
   if M.mapSearchFollow then M.mapSearchFollow() end
@@ -18953,16 +19028,9 @@ function M.mapShow(id)
   pcall(highlightRoom, id, 64, 224, 208, 64, 224, 208, 1.5, 200, 60)
   M.mapHighlight = id
   pcall(M.targetLightSoon)
-  if M.centerOn(id, true) then return end
-  M.mapSearchFocus = nil
-  if M.worldLabel and M.worldPos(id) then
-    M.worldFound = {id}
-    M.mapSetMode("world", true)
-    M.worldFit(M.worldFound)
-    local name = getRoomName and getRoomName(id)
-    return say("marked " .. (name and name .. " " or "") .. "#" .. id .. " on the world map")
+  if not M.centerOn(id, true, true) then
+    say("marked room #" .. id .. ", but Mudlet couldn't center the view there")
   end
-  say("marked room #" .. id .. ", but Mudlet couldn't center the view there")
 end
 
 -- walk to a room the way a double-click on the map does

@@ -4193,8 +4193,57 @@ def quest_mark_reveals_local_room_from_world_map():
       sbo.worldPos = function() return {map = "Alyria", x = 130, y = 40} end
       sbo.worldFit = function(ids) WORLD_MARK = ids[1] end
       sbo.questAct({id = "42", n = 1, markOnly = true})
-      assert(PLAYER == 100 and sbo.mapMode == "world" and WORLD_MARK == 44150)
+      assert(PLAYER == 44150 and sbo.mapMode == "local" and not WORLD_MARK)
+      sbo.centerMapOnPlayer()
+      assert(PLAYER == 100 and sbo.mapRoom == 100)
     """)
+
+
+@test
+def walk_pauses_for_healing_in_the_clear_and_can_resume():
+    for clicked in (False, True):
+        o = Oven()
+        o.lua(r"""
+          MAPSTUB({[1] = {e = 2}, [2] = {e = 3}, [3] = {e = 4}, [4] = {}})
+          gmcp = {room = {info = {num = "1"}}, char = {vitals = {hp = 100}}}
+          sbo.mapRoom = 1
+          sbo.lastStatusPrompt = "<100hp 50sp 50st>"
+          centerview = function() end
+          sbo.inGame = function() return true end
+          sbo.signThen = function(_, fn) fn() end
+          SENT = {}
+          sbo.sendOwn = function(cmd) SENT[#SENT + 1] = cmd end
+          sbo.walk = {dirs = {"e", "e", "e"}, path = {2, 3, 4}, step = 1}
+          function ARRIVE(id, occupants)
+            gmcp.room.info = {num = tostring(id), name = "Room " .. id}
+            sbo.onRoom()
+            assert(#SENT == id - 1 and sbo.walkCheck)
+            local lines = {"Room " .. id, "(----------------)", "", "  A stone room.  "}
+            for _, line in ipairs(occupants) do lines[#lines + 1] = line end
+            lines[#lines + 1] = sbo.lastStatusPrompt
+            sbo.onBlock({room = id, prompt = true, lines = lines, cmds = {}})
+            for id, timer in pairs(timers) do
+              if timer[1] == 0 then timers[id] = nil; timer[2]() end
+            end
+          end
+        """)
+        if clicked:
+            o.lua('sbo.walk.clicked = 4')
+        else:
+            o.lua('sbo.trip = {targets = {4}}; sbo.lastRoute = {target = 4, route = {}, done = {}}')
+        o.lua(r"""
+          sbo.walkStep()
+          gmcp.char.vitals.hp = 80
+          ARRIVE(2, {"*An arachnid lunges at you from the shadows."})
+          assert(#SENT == 2 and sbo.walk)
+          ARRIVE(3, {})
+          assert(#SENT == 2 and not sbo.walk and not sbo.trip)
+          assert(sbo.lastRoute.status == "Stopped" and sbo.lastRoute.target == 4)
+          sbo.busyWhy = function() end
+          sbo.goTo = function(id) assert(id == 4 and sbo.mapRoom == 3); RESUMED = true end
+          sbo.goResume()
+          assert(RESUMED)
+        """)
 
 
 @test
