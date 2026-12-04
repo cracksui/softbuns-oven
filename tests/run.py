@@ -4170,6 +4170,24 @@ def travel_uses_configured_ganuk_mayor_destination():
 
 
 @test
+def quest_mark_reveals_local_room_from_world_map():
+    o = Oven()
+    o.lua("""
+      MAPSTUB({[100] = {}, [44150] = {}})
+      gmcp.room = {info = {num = "100"}}
+      sbo.mapRoom, sbo.mapMode = 100, "world"
+      sbo.quests["42"] = {phases = {{n = 1, text = "Journey to Kolvir's Grand Armory."}}}
+      sbo.gmcpQuestRoom = function() return 44150 end
+      sbo.goTo = function() error("Mark started a walk") end
+      centerview = function(id, move) assert(move == false); SHOWN = id; return true end
+      highlightRoom = function(id) HIGHLIGHTED = id end
+      sbo.questAct({id = "42", n = 1, markOnly = true})
+      assert(sbo.mapMode == "local" and sbo.mapRoom == 100)
+      assert(sbo.mapSearchFocus == 44150 and SHOWN == 44150 and HIGHLIGHTED == 44150)
+    """)
+
+
+@test
 def go_centers_map_on_the_player():
     o = Oven()
     o.lua("""

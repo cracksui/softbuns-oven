@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.200"
+M.version = "1.99.201"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -18946,12 +18946,13 @@ end
 -- centre the map on a room and highlight it (the previous highlight is cleared)
 function M.mapShow(id)
   if not roomExists(id) then return say("room #" .. id .. " isn't on the map") end
+  if M.mapMode == "world" and not M.isWildRoom(id) then M.mapSetMode("local", true) end
+  if M.mapPanel and M.cfg.mapPanel then M.showMapPanel(true) end
   if M.mapHighlight then pcall(unHighlightRoom, M.mapHighlight) end
   pcall(highlightRoom, id, 64, 224, 208, 64, 224, 208, 1.5, 200, 60)
   M.mapHighlight = id
   pcall(M.targetLightSoon)
-  if M.mapPanel and M.cfg.mapPanel then M.showMapPanel(true) end   -- (this centres on you...)
-  M.centerOn(id)                                                    -- ...so centre on the room after
+  M.centerOn(id, true)
 end
 
 -- walk to a room the way a double-click on the map does
