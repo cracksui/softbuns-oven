@@ -1775,6 +1775,33 @@ def world_map():
       sbo.worldPaint = function(rows, w, x, y, sz, col) if col == string.char(200, 140, 255) then PAINTS[#PAINTS+1] = x .. ',' .. y end return paint(rows, w, x, y, sz, col) end
       sbo.worldDrawNow()""")
     eq(list(o.ev("PAINTS").values()), ["2,1"], "only the place the map doesn't show")
+    # The current leg is drawn in green alongside the existing route. It vanishes when the trip stops.
+    o.lua("""
+      local paint = sbo.worldPaint
+      sbo.worldPaint = function(rows, w, x, y, sz, col)
+        if col == string.char(145, 255, 100) then LEG = x .. ',' .. y end
+        if col == string.char(30, 230, 255) then ROUTE = x .. ',' .. y end
+        return paint(rows, w, x, y, sz, col)
+      end
+      local worldPos, worldRoute = sbo.worldPos, sbo.worldRoute
+      sbo.worldPos = function(id)
+        if id == 6001 then return {map = 'Alyria', x = 7, y = 2} end
+        if id == 6002 then return {map = 'Alyria', x = 8, y = 3} end
+        return worldPos(id)
+      end
+      sbo.worldRoute = function() return {{walk = {6002}}} end
+      local here, view = sbo.worldHere, sbo.worldV
+      sbo.worldHere = {map = "Alyria", x = 2, y = 1}
+      sbo.worldV = {map = "Alyria", zoomI = view.zoomI, follow = true}
+      sbo.trip = {routeTo = 6001}; sbo.worldDrawNow()
+      assert(LEG == '7,2' and ROUTE == '8,3')
+      sbo.trip.routeTo = 6002; sbo.worldDrawNow()
+      assert(LEG == '8,3')
+      sbo.trip, LEG = nil, nil; sbo.worldDrawNow()
+      assert(not LEG)
+      sbo.worldPos, sbo.worldRoute = worldPos, worldRoute
+      sbo.worldHere, sbo.worldV = here, view
+    """)
     # zoom and drag
     o.lua("sbo.worldZoom(1)")
     eq(o.ev("sbo.worldV.zoomI"), 6, "zoomed in")

@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.203"
+M.version = "1.99.204"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -17431,6 +17431,7 @@ local function bgr(r, g, b) return string.char(b, g, r) end
 local RGB = { black = "\0\0\0" }
 RGB.you, RGB.youIn = bgr(255, 255, 255), bgr(230, 40, 40)
 RGB.friend, RGB.route, RGB.run = bgr(60, 230, 240), bgr(255, 230, 30), bgr(255, 160, 30)
+RGB.leg = bgr(100, 255, 145)
 -- (signposts: violet, outlined in black - no terrain is that colour, and white is you and the snow)
 RGB.found, RGB.sign = bgr(255, 60, 200), bgr(170, 90, 255)
 RGB.under = bgr(60, 150, 255)   -- a route's part on the layer below (or above)
@@ -17582,9 +17583,10 @@ function M.worldDrawNow()
   v.cx, v.cy = v.cx or math.floor(img.w / 2), v.cy or math.floor(img.h / 2)
   v.map = mapName
   local route = M.worldRoute()
+  local legRoom = M.trip and M.trip.routeTo
   -- (the game's own loud colours are dimmed under a route or search hits so they stand out; the natural ones
   -- don't need it)
-  local mute = M.worldColourMode() == "game" and ((M.worldFound and #M.worldFound > 0) or #route > 0)
+  local mute = M.worldColourMode() == "game" and ((M.worldFound and #M.worldFound > 0) or #route > 0 or legRoom ~= nil)
   local rows = M.worldCut(img, v.cx, v.cy, zoom, outW, outH, mute)
   local dot = math.max(zoom, 3)
   -- a room on this map, or on a map above / below it (the same place, drawn in another colour)
@@ -17667,6 +17669,18 @@ function M.worldDrawNow()
         end)
       end
     end
+  end
+  -- Current leg: dashed so the route beneath it stays visible.
+  local endpoint = legRoom and at(legRoom)
+  if endpoint and here and here.map == mapName and (endpoint.x ~= here.x or endpoint.y ~= here.y) then
+    local step = 0
+    local dash = math.max(1, math.ceil(6 / zoom))
+    local width = math.max(2, zoom)
+    line(here.x, here.y, endpoint.x, endpoint.y, function(x, y)
+      if step % (2 * dash) < dash then M.worldPaint(rows, outW, x, y, width, RGB.leg) end
+      step = step + 1
+    end)
+    M.worldPaint(rows, outW, endpoint.x, endpoint.y, dot + 2, RGB.leg)
   end
   -- friends Oven has asked about (the last hour)
   for _, f in pairs(M.friendSeen or {}) do
@@ -22566,6 +22580,7 @@ function M.finishRoute(status, reason)
 end
 
 function M.drawTripPanel(T, open)
+  if M.mapMode == "world" then M.worldDraw() end
   if T and T.route then
     M.lastRoute = { target = T.target, route = T.route, done = T.routeDone, to = T.routeTo,
       goalName = T.goalName, targets = T.goalName and T.targets or nil, trace = M.lastRoute and M.lastRoute.trace }
