@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.198"
+M.version = "1.99.199"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -1516,14 +1516,6 @@ function M.formatters.eq(raw, width)
   if M.cfg.eqStats then M.eqTable(out, rows, width) else renderSlots(out, rows, width, false) end
 
   if #ar > 0 then
-    -- damage reduction per AR point, measured from this eq (0.75% at the moment)
-    local sumAR, sumPct = 0, 0
-    for _, a in ipairs(ar) do
-      if tonumber(a[2]) and tonumber(a[3]) and tonumber(a[2]) > 0 then
-        sumAR = sumAR + tonumber(a[2]); sumPct = sumPct + tonumber(a[3])
-      end
-    end
-    if sumAR > 0 then M.cfg.arRate = sumPct / sumAR end
     M.cfg.arLoc = {}
     for _, a in ipairs(ar) do M.cfg.arLoc[a[1]:lower()] = tonumber(a[2]) end
     -- body-location totals as a small table (each is the sum of everything protecting that location)
@@ -1946,15 +1938,7 @@ function M.renderItem(it, width, auction)
   add("Align", it.align and numSegs(it.align))
   add("Weight", it.weight and { { C.num, it.weight[1] }, { C.text, " st " }, { C.num, it.weight[2] }, { C.text, " pb" } })
   add("Value", it.value and { { C.num, it.value }, { C.text, " gold" } })
-  if it.ar then
-    local segs = numSegs(it.ar)
-    local rate = M.cfg.arRate
-    if rate and tonumber(it.ar) then
-      local loc = M.arLocationFor(it.worn)
-      segs[#segs + 1] = { C.dim, string.format("  %%-%.2f dmg%s", tonumber(it.ar) * rate, loc and (" " .. loc) or "") }
-    end
-    add("Armor", segs)
-  end
+  add("Armor", it.ar and numSegs(it.ar))
   add("Repairs", it.repairs and { { C.num, it.repairs }, { C.text, " left" } })
   add("Category", it.cat and { { C.num, it.cat } })
   add("Slots", it.slots and { { C.num, it.slots } })
@@ -6055,12 +6039,6 @@ function M.compareRows(a, b)
   textRow("Worn", a.worn, b.worn, true)
   numRow("Level", a.level, b.level)
   numRow("Armor", a.ar, b.ar, "high")
-  if M.cfg.arRate and (a.ar or b.ar) then
-    local d = (tonumber(b.ar) or 0) - (tonumber(a.ar) or 0)
-    if d ~= 0 then
-      rows[#rows + 1] = { "  damage", "", "", string.format("%+.2f%%", -d * M.cfg.arRate), d > 0 and 1 or -1 }
-    end
-  end
   if a.weight or b.weight then
     local aw, bw = pebbles(a), pebbles(b)
     local fmt = function(it) return it.weight and (it.weight[1] .. "st " .. it.weight[2] .. "pb") or "—" end
@@ -6523,9 +6501,11 @@ do -- (its own scope: the main chunk is near Lua's 200-local limit)
 
 -- eq's "Equipped weapon damage" block and crit resistance: kept as the model's starting point
 function M.noteCombat(raw)
-  local c = {}
+  local c, ar = {}, {}
   for _, l in ipairs(raw) do
     local t = trim(l)
+    local loc, value = t:match("^%((%a[%a ]-)%s*%)%s+(%-?%d+)")
+    if loc then ar[loc:lower()] = tonumber(value) end
     local v, label, rest = t:match("^(%-?%d+)%%? ([%a ]-):%s*(.*)$")
     if v then
       local parts = {}
@@ -6553,6 +6533,7 @@ function M.noteCombat(raw)
       c.wpn = { dmgLevel = ws.dmgLevel, accuracy = ws.accuracy, critChance = ws.critChance }
     end
   end
+  if next(ar) then M.cfg.arLoc = ar end
   if c.damage or c.accuracy then
     pcall(M.strDmgNote, c)
     M.cfg.char = M.cfg.char or {}
@@ -6788,18 +6769,25 @@ function M.regenTick(tot, vit, san, hasted)
   return hp, sp
 end
 -- what you wear, added up (for regen: totals of the regen stats, and whether something hastes you)
-function M.wornTotals()
+local function wornCombatTotals()
   local tot, hasted = {}, false
+  local A = M.affNow()
+  local flatDamage = A and (A.mods.damage or 0) or 0
   for _, nm in ipairs(M.eqNames or {}) do
     local it = M.items[nm]
     if it then
       for k, v in pairs(modelStats(it)) do tot[k] = (tot[k] or 0) + v end
+      if A then flatDamage = flatDamage + (modelStats(it, true).damage or 0) end
       if (M.itemEffects(it))["spell:haste"] then hasted = true end
     end
   end
   -- (aff, when read: hasted by anything - gear, a potion, a friend - or not at all)
-  local A = M.affNow()
-  if A then hasted = A.spells.haste == true end
+  if A then hasted = A.spells.haste == true else flatDamage = tot.damage end
+  return tot, hasted, flatDamage
+end
+
+function M.wornTotals()
+  local tot, hasted = wornCombatTotals()
   return tot, hasted
 end
 
@@ -6861,12 +6849,15 @@ end
 -- reading aff: "Spell:      haste   - Level 122, modifies attack-speed by 12." (Racial lines are your race's:
 -- kept elsewhere, from GMCP)
 function M.noteAff(lines)
-  local A = { at = os.time(), mods = {}, spells = {} }
+  local A = { at = os.time(), mods = {}, spells = {}, saves = {} }
   local any = false
   for _, l in ipairs(lines or {}) do
     local t = trim(l)
     local src, name, what, by = t:match("^(%a[%a ]-):%s+(.-)%s+%-%s+Level%s+%d+,%s+modifies%s+(%S+)%s+by%s+(%-?%d+)")
-    if t:match("^You are affected by the following") or t:match("^You are not affected") then any = true end
+    if t:match("^You are affected by the following") or t:match("^You are not affected")
+        or t == "Displaying all affects and modifiers." then any = true end
+    local label, raw, adjusted, save = M.affExtraModifier(t)
+    if save and adjusted then A.saves[label] = {raw = tonumber(raw), adjusted = tonumber(adjusted)} end
     if src then
       any = true
       if src:lower() ~= "racial" then
@@ -6969,6 +6960,24 @@ function M.modelStatsSwap(it, elsewhere)
   return st
 end
 
+-- HELP STATUS (2115). Truncate each bonus tier as in the game's examples.
+function M.effectiveDamageBonus(raw)
+  local amount = math.abs(raw)
+  local mid = math.max(0, math.min(amount, 80) - 40)
+  local high = math.max(0, amount - 80)
+  local effective = math.min(amount, 40) + math.floor(mid^0.96) + math.floor(high^0.80)
+  return raw < 0 and -effective or effective
+end
+
+function M.armorReduction(ar)
+  return math.min(1, (math.min(ar, 100) + math.max(0, ar - 100)^0.66214) * 0.0075)
+end
+
+local function effectiveSave(raw)
+  local value = math.floor(math.abs(raw)^0.92)
+  return raw < 0 and -value or value
+end
+
 function M.combatModel(old, new)
   local c = (M.cfg.char or {}).combat
   if not c or not c.damage or not c.accuracy then return nil, "type eq once: Oven starts from the numbers it shows" end
@@ -6984,7 +6993,10 @@ function M.combatModel(old, new)
   local dmg2, acc2, crit2 = dmg, acc, crit
   -- flat damage and damage-prcnt (help 1920: "your melee damage, as a percentage of your base damage")
   local base = (c.dmgParts or {})["weapon"] or dmg
-  dmg2 = dmg2 + d("damage") + base * d("damage-prcnt") / 100
+  local tot1, h1, flatDamage = wornCombatTotals()
+  local rawDamage = flatDamage or a.damage or 0
+  dmg2 = dmg2 + M.effectiveDamageBonus(rawDamage + d("damage")) - M.effectiveDamageBonus(rawDamage)
+    + base * d("damage-prcnt") / 100
   -- strength's damage, once learned from your eq reads (M.strDmgNote)
   local kStr = M.cfg.strDmg and M.cfg.strDmg.k
   if kStr and d("strength") ~= 0 then
@@ -7111,7 +7123,6 @@ function M.combatModel(old, new)
 
   -- defense ---------------------------------------------------------------
   local locs = M.cfg.arLoc or {}
-  local rate = (M.cfg.arRate or 0.75) / 100
   local hp = tonumber((M.cfg.maxes or {}).hp) or 0
   local hp2 = hp + d("hp")
   -- each location weighed by the damage a blow there does (help 1085: head 120%… tail 50%);
@@ -7124,7 +7135,7 @@ function M.combatModel(old, new)
     local delta = math.max(0, ar2) - math.max(0, ar)
     res.armorGain = res.armorGain + math.max(0, delta)
     if delta < 0 then res.armorLoss = true end
-    local before, after = math.max(0, 1 - ar * rate), math.max(0, 1 - ar2 * rate)
+    local before, after = 1 - M.armorReduction(ar), 1 - M.armorReduction(ar2)
     n = n + mod
     m1, m2 = m1 + mod * before, m2 + mod * after
     if delta ~= 0 then
@@ -7150,7 +7161,6 @@ function M.combatModel(old, new)
   end
 
   -- regeneration (help 2334) -------------------------------------------------
-  local tot1, h1 = M.wornTotals()
   local tot2 = {}
   for k, v in pairs(tot1) do tot2[k] = v end
   for k in pairs(a) do tot2[k] = (tot2[k] or 0) - (a[k] or 0) end
@@ -7179,6 +7189,22 @@ function M.combatModel(old, new)
     local sp2 = sp + d("spell-points")
     local pool = (sp2 / sp - 1) * 100
     res.casting = { pct = pool, now = sp, after = sp2, pool = pool }
+  end
+
+  local aff = M.affNow()
+  res.saves = {}
+  for _, entry in ipairs({
+    {"Spells save", "saving-spell"}, {"Paralysis save", "saving-paralysis"},
+    {"Magic devices save", "saving-rod"}, {"Petrification save", "saving-petri"},
+    {"Breath Weapons save", "saving-breath"},
+  }) do
+    local label, stat = entry[1], entry[2]
+    local read = aff and aff.saves and aff.saves[label]
+    if read then
+      local raw = read.raw + d(stat)
+      local adjusted = read.adjusted + effectiveSave(raw) - effectiveSave(read.raw)
+      res.saves[#res.saves + 1] = {label = label, raw = read.raw, rawAfter = raw, now = read.adjusted, after = adjusted}
+    end
   end
 
   -- what has no formula yet: listed, and scored with the weights (marked ~ where shown)
@@ -7291,6 +7317,9 @@ function M.swapCategories(m)
     end
   end
   if #armor > 0 then out[#out + 1] = { "Armor", armor } end
+  local saves = {}
+  for _, save in ipairs(m.saves or {}) do arrow(saves, save.label, save.now, save.after) end
+  if #saves > 0 then out[#out + 1] = { "Effective saves", saves } end
   local r = {}
   -- each with its own change (not the two averaged)
   local function regen(label, R)
@@ -10177,16 +10206,20 @@ function M.buildLines(width)
     local hp = tonumber((M.cfg.maxes or {}).hp) or 0
     row("effective hp", string.format("%.0f", base.defense.now), string.format("hp ÷ %.1f%% of a hit getting through", base.defense.through[1] * 100), C.plus)
     row("hit points", tostring(hp))
-    local rate = M.cfg.arRate or 0.75
     local locs = {}
     for loc, ar in pairs(M.cfg.arLoc or {}) do locs[#locs + 1] = { loc, ar } end
     table.sort(locs, function(x, y) return (M.BODY_DAMAGE[x[1]] or 1) > (M.BODY_DAMAGE[y[1]] or 1) end)
     for _, l in ipairs(locs) do
-      row("AR " .. l[1], tostring(l[2]), string.format("−%.1f%% · a hit there does %d%%", l[2] * rate, (M.BODY_DAMAGE[l[1]] or 1) * 100))
+      row("AR " .. l[1], tostring(l[2]), string.format("−%.1f%% · a hit there does %d%%", M.armorReduction(l[2]) * 100, (M.BODY_DAMAGE[l[1]] or 1) * 100))
     end
     local tot = M.wornTotals()
     if (tot.resilience or 0) ~= 0 then row("resilience", tostring(tot.resilience), "off every hit") end
     if cb.critResist then row("crit resist", cb.critResist .. "%") end
+  end
+
+  if #base.saves > 0 then
+    head("Saving throws")
+    for _, save in ipairs(base.saves) do row(save.label, tostring(save.now), save.raw .. " raw") end
   end
 
   -- recovery
@@ -10326,7 +10359,7 @@ function M.buildCommand(b)
         if not plain then return M.charLive("build", M.buildLines) end
         tempTimer(0.1, function()   -- (once eq's own reply is done with)
           if M.cap or M.quietNext then return M.charLive("build", M.buildLines) end
-          M.quietly("aff", "affects", function(lines)
+          M.quietly("aff all", "affects", function(lines)
             if lines then pcall(M.noteAff, lines) end
             M.charLive("build", M.buildLines)
           end)

@@ -2401,6 +2401,31 @@ def eq_wielded_weapon_block():
 
 
 @test
+def equipment_model_uses_game_status_curves():
+    o = Oven()
+    o.lua(r"""
+      sbo.cfg.char = {combat = {damage = 100, accuracy = 75}}
+      sbo.cfg.maxes = {hp = 1000, sp = 1000}
+      sbo.cfg.arLoc = {torso = 100}
+      sbo.cfg.arRate = 0.55
+      sbo.eqNames = {"old"}
+      local old = {name = "old", affects = {{"damage", "80"}}}
+      sbo.items.old = old
+      local new = {affects = {{"damage", "85"}, {"ar-torso", "50"}, {"saving-spell", "15"}}}
+      sbo.noteAff({"Displaying all affects and modifiers.",
+        "Saving against Spells and Most Spell Effects (help Saves):    30   After modifications: 22"})
+      local m = sbo.combatModel(old, new)
+      assert(sbo.effectiveDamageBonus(-45) == -44 and sbo.effectiveDamageBonus(85) == 77)
+      assert(m.offense.parts.damage[2] == 103)
+      assert(math.abs(m.defense.through[1] - 0.25) < 0.0001)
+      assert(math.abs(m.defense.through[2] - 0.15) < 0.001)
+      assert(m.armorHits[1].ar == 50)
+      assert(m.saves[1].now == 22 and m.saves[1].after == 33)
+      assert(m.saves[1].raw == 30 and m.saves[1].rawAfter == 45)
+    """)
+
+
+@test
 def eq_reads_eq_first():
     o = Oven()
     o.lua("""SENT = {}; send = function(c) SENT[#SENT+1] = c; sbo.onSend(nil, c) end
@@ -2430,7 +2455,7 @@ def eq_reads_eq_first():
     assert "a holy symbol of Dira" in list(o.ev("sbo.eqNames").values()), list(o.ev("sbo.eqNames").values())
     eq(o.ev("SENT[#SENT]"), "eq", "aff waits for eq")
     o.lua("sbo.quietNext = nil; sbo.cap = nil; runTimers()")
-    eq(o.ev("SENT[#SENT]"), "aff", "then aff, quietly")
+    eq(o.ev("SENT[#SENT]"), "aff all", "then read the save totals quietly")
     v0 = o.ev("VIEWS")
     o.lua("""sbo.items['a holy symbol of Dira'] = { name = 'a holy symbol of Dira', extra = { { 'Casts', { { 'x', "'haste'" }, { 'x', '  level 122' } } } } }
       sbo.items['a cloak'] = { name = 'a cloak', affects = { { 'attack-speed', '18' } } }
