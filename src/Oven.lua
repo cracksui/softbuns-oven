@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.205"
+M.version = "1.99.206"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -16498,7 +16498,7 @@ function M.worldImage(mapName, noFetch)
   if #data < 54 or data:sub(1, 2) ~= "BM" then os.remove(path); return nil, "the map file was damaged - fetching it again" end
   local w, h, bpp = le(data, 19, 4), le(data, 23, 4), le(data, 29, 2)
   if bpp ~= 24 then return nil, "the map isn't a 24-bit bitmap" end
-  img = { data = data, w = w, h = h, row = math.ceil(w * 3 / 4) * 4, off = le(data, 11, 4), name = mapName }
+  img = { data = data, w = w, h = h, row = math.ceil(w * 3 / 4) * 4, off = le(data, 11, 4), name = mapName, path = path }
   M.worldImages[e.file] = img
   M.worldSignPositions = nil
   M.worldNb = nil
@@ -20063,8 +20063,12 @@ M.GO_ASK_STEPS = 30   -- a walk from the wilds longer than this is shown and ask
 -- one sbo go asks the map for the same routes several times over (the trip's plan, its runs, the question,
 -- the walk): while it's working each is looked up once (getPath searches the whole map every time)
 function M.withPathMemo(fn, ...)
+  return M.withRoutePathMemo({}, fn, ...)
+end
+
+function M.withRoutePathMemo(memo, fn, ...)
   if M.pathMemoOn then return fn(...) end
-  local real, memo = getPath, {}
+  local real = getPath
   M.pathReal = real
   getPath = function(a, b)
     local k = tostring(a) .. ">" .. tostring(b)
@@ -20085,19 +20089,171 @@ function M.withPathMemo(fn, ...)
     speedWalkDir, speedWalkPath = d, p
     return true
   end
-  M.pathMemoOn = true
+  M.pathMemoOn, M.pathMemoCache = true, memo
   local res = { pcall(fn, ...) }
-  getPath, M.pathMemoOn, M.pathReal = real, nil, nil
+  getPath, M.pathMemoOn, M.pathReal, M.pathMemoCache = real, nil, nil, nil
   if not res[1] then error(res[2], 0) end
   return unpack(res, 2)
 end
 
 -- sbo go, the go ▸ links, a double-click on the map: the plan to the cheapest of the targets (a room, or a list);
 -- a walk inside the place you're in just goes, anything more is shown and asked first ("y" goes, "n" stays)
+-- The experimental Linux worker is installed separately in the profile directory.
+function M.routeWorkerRequest(request, done)
+  local W = M.routeWorker
+  if not W then
+    W = {}
+    local executable = getMudletHomeDir() .. "/oven-route-worker"
+    if type(spawn) ~= "function" or not io.exists(executable) then return done() end
+    local ok, process = pcall(spawn, function(chunk)
+      if M.routeWorker ~= W or type(chunk) ~= "string" then return end
+      local finish = W.reply
+      W.reply = nil
+      if finish then finish(chunk:gsub("[\r\n]+$", "")) end
+    end, executable, "--worker")
+    if not ok or not process then return done() end
+    W.process, W.maps = process, {}
+    M.routeWorker = W
+  end
+  if W.reply then return done() end
+  local timer
+  local function fail()
+    if M.routeWorker ~= W or not W.reply then return end
+    W.reply, M.routeWorker = nil, nil
+    pcall(W.process.close)
+    done()
+  end
+  W.reply = function(line)
+    killTimer(timer)
+    done(line, W)
+  end
+  timer = tempTimer(3, fail)
+  local ok = pcall(W.process.send, request .. "\n")
+  if not ok then killTimer(timer); fail() end
+end
+
+function M.routeWorkerSearch(q, done)
+  local path, G = q.path, q.grid
+  local function request(samples)
+    local costs, blocked = {}, {}
+    for _, i in ipairs(samples) do costs[#costs + 1] = string.format("%.17g", G.cost(i) or 0) end
+    for k, v in pairs(G.moves or {}) do
+      if v and k >= 0 and k < G.w * G.h * 8 then blocked[#blocked + 1] = k end
+    end
+    local parameters = table.concat({q.start, q.goal, 1, (q.limit + 1)^2, 1, q.limit}, " ")
+    M.routeWorkerRequest(path .. "|" .. parameters .. "|" .. table.concat(costs, " ")
+      .. "|" .. table.concat(blocked, " "), function(line)
+      if not line then return done(false) end
+      local expanded, score, cells = line:match("^(%d+) (%S+)%s*(.*)$")
+      if score == "none" and cells == "" then return done(true, nil, tonumber(expanded)) end
+      if not tonumber(score) then return done(false) end
+      local route = {}
+      for cell in cells:gmatch("%S+") do
+        cell = tonumber(cell)
+        if not cell or cell ~= math.floor(cell) or cell < 0 or cell >= G.w * G.h then return done(false) end
+        route[#route + 1] = cell
+      end
+      if route[1] ~= q.start or route[#route] ~= q.goal then return done(false) end
+      for i = 2, #route do
+        local a, b = route[i - 1], route[i]
+        local dx, dy = b % G.w - a % G.w, math.floor(b / G.w) - math.floor(a / G.w)
+        local direction
+        for d = 1, 8 do
+          if M.GRID_DX[d] == dx and M.GRID_DY[d] == dy then direction = d; break end
+        end
+        if not direction or (G.moves and G.moves[a * 8 + direction - 1]) or not G.cost(b) then return done(false) end
+      end
+      done(true, route, tonumber(expanded))
+    end)
+  end
+  local cached = M.routeWorker and M.routeWorker.maps[path]
+  if cached then return request(cached) end
+  M.routeWorkerRequest(path .. "|palette", function(line, W)
+    if not line then return done(false) end
+    local width, height, indices = line:match("^palette (%d+) (%d+) (.+)$")
+    if tonumber(width) ~= G.w or tonumber(height) ~= G.h then return done(false) end
+    local samples = {}
+    for i in indices:gmatch("%S+") do
+      i = tonumber(i)
+      if not i or i ~= math.floor(i) or i < 0 or i >= G.w * G.h then return done(false) end
+      samples[#samples + 1] = i
+    end
+    W.maps[path] = samples
+    request(samples)
+  end)
+end
+
+function M.runRouteJob(fn, ...)
+  if M.routeJob and coroutine.running() == M.routeJob.thread then return fn(...) end
+  if not M.cfg.routeWorker then
+    M.routeJob = nil
+    return fn(...)
+  end
+  local job = { thread = coroutine.create(fn), origin = M.liveMapRoom() or M.mapRoom, trip = M.trip,
+    memo = M.pathMemoCache or {} }
+  M.routeJob = job
+  local function resume(...)
+    if M.routeJob ~= job then return end
+    if job.origin ~= (M.liveMapRoom() or M.mapRoom) then
+      M.routeJob = nil
+      if job.trip and M.trip == job.trip then
+        M.trip = nil
+        return M.notifyWalk("stopped: you moved during planning · sbo go resume to continue")
+      end
+      return say("route planning stopped because you moved")
+    end
+    local ok, request = M.withRoutePathMemo(job.memo, coroutine.resume, job.thread, ...)
+    if not ok or coroutine.status(job.thread) == "dead" then
+      if M.routeJob == job then M.routeJob = nil end
+      if not ok then
+        if job.trip and M.trip == job.trip then
+          M.trip = nil
+          M.notifyWalk("stopped: " .. tostring(request))
+        else
+          say("couldn't plan the trip: " .. tostring(request))
+        end
+      end
+      return request
+    end
+    M.routeWorkerSearch(request, function(worked, ...)
+      if not worked then job.workerFailed = true end
+      resume(worked, ...)
+    end)
+  end
+  return resume(...)
+end
+
+function M.callTripPlanner(here, targets, used, trace)
+  local stats = M.cfg.routeTrace and { started = now(), calls = 0, expanded = 0, search = 0, native = 0, roads = 0, legs = {} }
+  local thread = coroutine.running()
+  local job = M.routeJob
+  local async = job and job.thread == thread
+  local ok, plan
+  if async then
+    plan = M.planTrip(here, targets, used, trace, stats)
+    ok = true
+  else
+    ok, plan = pcall(M.planTrip, here, targets, used, trace, stats)
+  end
+  if stats then
+    local detail = string.format("planner %.1f ms · %d A* (%d Rust), %d expanded, %.1f ms · roads %.1f ms",
+      (now() - stats.started) * 1000, stats.calls, stats.native, stats.expanded, stats.search * 1000, stats.roads * 1000)
+    say(detail)
+    table.insert(stats.legs, 1, detail)
+    M.recordRouteFailure(here, targets, stats.legs)
+  end
+  return ok, plan
+end
+
 function M.goTo(id, arrived, onNoRoute, goalName, preferNearbyWalk)
   return M.withPathMemo(M.goToNow, id, arrived, onNoRoute, goalName, preferNearbyWalk)
 end
-function M.goToNow(targets, arrived, onNoRoute, goalName, preferNearbyWalk)
+function M.goToNow(...)
+  return M.runRouteJob(M.goToInner, ...)
+end
+
+function M.goToInner(targets, arrived, onNoRoute, goalName, preferNearbyWalk)
+  local noGates, gateChecked, recallAsked = M.goNoGates, M.goGateChecked, M.goRecallAsked
   if type(targets) ~= "table" then targets = { targets } end
   local here = M.mapRoom or M.currentRoom()
   if not here then
@@ -20115,7 +20271,7 @@ function M.goToNow(targets, arrived, onNoRoute, goalName, preferNearbyWalk)
     for first = 1, #targets, M.GO_CANDIDATES do
       local batch = {}
       for i = first, math.min(first + M.GO_CANDIDATES - 1, #targets) do batch[#batch + 1] = targets[i] end
-      local ok, result = pcall(M.planTrip, here, batch, M.goNoGates and { noGates = true } or {}, trace)
+      local ok, result = M.callTripPlanner(here, batch, noGates and { noGates = true } or {}, trace)
       if not ok then
         trace[#trace + 1] = "planner error: " .. tostring(result)
         M.recordRouteFailure(here, targets, trace)
@@ -20131,7 +20287,7 @@ function M.goToNow(targets, arrived, onNoRoute, goalName, preferNearbyWalk)
   plan = plan or fallback
   local function nm(id) return (roomExists(id) and getRoomName(id)) or ("#" .. tostring(id)) end
   -- (no way, or more than a walk here - below: where recall goes from here, first)
-  if not plan and M.recallToAsk({}) and not M.goRecallAsked then
+  if not plan and M.recallToAsk({}) and not recallAsked then
     M.goRecallAsked = true
     return M.recallRefresh(function() M.goToNow(targets, arrived, onNoRoute, goalName); M.goRecallAsked = nil end)
   end
@@ -20139,7 +20295,7 @@ function M.goToNow(targets, arrived, onNoRoute, goalName, preferNearbyWalk)
   -- (no way - and no other target left to try - and no worldgate reading to plan one through: where they are now -
   -- time - then planned again)
   local _, _, gateAge = M.worldgateCells()
-  if not plan and not onNoRoute and not M.goNoGates and (not gateAge or gateAge > M.WORLDGATE_FRESH) and not M.goGateChecked then
+  if not plan and not onNoRoute and not noGates and (not gateAge or gateAge > M.WORLDGATE_FRESH) and not gateChecked then
     M.goGateChecked = true
     say("no way known yet - checking where the worldgates are (time)")
     return M.worldgateRefresh(function() M.goToNow(targets, arrived, onNoRoute, goalName); M.goGateChecked = nil end)
@@ -20186,13 +20342,13 @@ function M.goToNow(targets, arrived, onNoRoute, goalName, preferNearbyWalk)
     return M.tripStart(accepted, M.tripApproval(plan), nil, arrived, goalName, plan)
   end
   -- more than a walk here: where recall goes from here, first (recall list), then planned again
-  if M.recallToAsk({}) and not M.goRecallAsked then
+  if M.recallToAsk({}) and not recallAsked then
     M.goRecallAsked = true
     return M.recallRefresh(function() M.goToNow(targets, arrived, onNoRoute, goalName); M.goRecallAsked = nil end)
   end
   for _, leg in ipairs(plan.legs) do
     if leg.kind == "gate" and (leg.age or 0) > M.WORLDGATE_FRESH then
-      if not M.goGateChecked then
+      if not gateChecked then
         M.goGateChecked = true
         say("the plan goes through a worldgate - checking where they are now (time)")
         return M.worldgateRefresh(function() M.goToNow(targets, arrived, onNoRoute, goalName); M.goGateChecked = nil end)
@@ -21554,12 +21710,12 @@ function M.astar(w, h, cost, from, to, minCost, maxNodes, moves)
     if cur == to then
       local cells, k = {}, cur
       while k do table.insert(cells, 1, k); k = came[k] end
-      return g[cur], cells
+      return g[cur], cells, n
     end
     if not closed[cur] then
       closed[cur] = true
       n = n + 1
-      if n > maxNodes then return nil end
+      if n > maxNodes then return nil, nil, n end
       local x = cur % w
       local y = (cur - x) / w
       for d = 1, 8 do
@@ -21586,7 +21742,7 @@ function M.astar(w, h, cost, from, to, minCost, maxNodes, moves)
       end
     end
   end
-  return nil
+  return nil, nil, n
 end
 
 -- the coarse grid of a map (blocks of 8×8: a block costs its cells' average × 8 to cross; one mostly left out is
@@ -21707,7 +21863,7 @@ function M.gridLegDirs(mapName, x0, y0, x1, y1, maxDirs, quick, noSailing)
 end
 
 M.TRIP_WILD_STEPS = 120
-local function shortWildPath(G, x0, y0, x1, y1)
+local function shortWildPath(G, x0, y0, x1, y1, stats)
   local w, h, limit = G.w, G.h, M.TRIP_WILD_STEPS
   if x0 < 0 or x0 >= w or y0 < 0 or y0 >= h or x1 < 0 or x1 >= w or y1 < 0 or y1 >= h then return end
   local from, to = y0 * w + x0, y1 * w + x1
@@ -21720,7 +21876,25 @@ local function shortWildPath(G, x0, y0, x1, y1)
     local after = math.max(math.abs(x - x1), math.abs(y - y1))
     if before + after <= limit then return M.gridTravelWeight(G.cost(i)) end
   end
-  local _, seg = M.astar(w, h, cost, from, to, 1, (limit + 1)^2, G.moves)
+  local started = stats and now()
+  local worked, seg, expanded
+  local job = M.routeJob
+  local path = G.img and G.img.path
+  if job and not job.workerFailed and job.thread == coroutine.running() and path and not path:find("[|\r\n]") then
+    worked, seg, expanded = coroutine.yield({path = path, grid = G, start = from, goal = to, limit = limit})
+  end
+  if not worked then
+    local score
+    score, seg, expanded = M.astar(w, h, cost, from, to, 1, (limit + 1)^2, G.moves)
+  end
+  if stats then
+    stats.calls, stats.expanded = stats.calls + 1, stats.expanded + (expanded or 0)
+    local elapsed = now() - started
+    stats.search = stats.search + elapsed
+    if worked then stats.native = stats.native + 1 end
+    stats.legs[#stats.legs + 1] = string.format("A* %d,%d -> %d,%d · %s · %d expanded · %.1f ms",
+      x0, y0, x1, y1, worked and "Rust" or "Lua", expanded or 0, elapsed * 1000)
+  end
   if seg and #seg - 1 <= limit then return gridDirections(G, seg) end
 end
 
@@ -22104,14 +22278,14 @@ end
 
 -- the plan from `here` to the nearest (cheapest) of `targets`: { legs = { … }, cost, gold } or nil when none
 -- of them can be placed. A leg: { kind = walk | wild | step | run | ride | whereout, from, to, cost, … }
-function M.planTrip(here, targets, used, trace)
+function M.planTrip(here, targets, used, trace, stats)
   used = used or {}
-  local plan = M.planTripOnce(here, targets, used, trace)
+  local plan = M.planTripOnce(here, targets, used, trace, stats)
   local gold = M.travelFunds()
   if used.recallHere or (plan and (not gold or plan.gold <= gold)) then return plan end
   local u = { recallHere = true }
   for k, v in pairs(used) do u[k] = v end
-  local fallback = M.planTripOnce(here, targets, u, trace)
+  local fallback = M.planTripOnce(here, targets, u, trace, stats)
   if fallback and (not plan or fallback.gold <= gold) then return fallback end
   return plan
 end
@@ -22151,7 +22325,7 @@ local function teleportKey(from, to)
   return "teleport:" .. from .. ":" .. to
 end
 
-function M.planTripOnce(here, targets, used, trace)
+function M.planTripOnce(here, targets, used, trace, stats)
   here = tonumber(here)
   if not here then return nil end
   local a, b = M.terrainCosts()
@@ -22413,7 +22587,7 @@ function M.planTripOnce(here, targets, used, trace)
         G[p.map] = G[p.map] or M.gridCosts(p.map, used.noSailing) or false
         local dirs, st
         if G[p.map] and G[p.map].img then
-          dirs, st = shortWildPath(G[p.map], p.x, p.y, q.x, q.y)
+          dirs, st = shortWildPath(G[p.map], p.x, p.y, q.x, q.y, stats)
         end
         leg.guess = nil
         if dirs and #dirs > 0 then
@@ -22432,7 +22606,9 @@ function M.planTripOnce(here, targets, used, trace)
         local p, q = nodes[leg.from], nodes[leg.to]
         if p.map and p.map == q.map and p.x and p.y and q.x and q.y and leg.rooms > 0 then
           changed = true
+          local started = stats and now()
           local rooms = M.roadRooms(p.map, p.x, p.y, q.x, q.y, 64, true)
+          if stats then stats.roads = stats.roads + now() - started end
           rooms = math.max(leg.rooms, rooms or math.ceil(leg.rooms * M.RUN_WINDING))
           leg.rooms, leg.cost, leg.seconds = rooms, rooms * runSt, runSeconds(leg, rooms)
         end
@@ -22717,6 +22893,10 @@ function M.tripStart(targets, approval, preview, arrived, goalName, plan)
   M.tripContinue()
 end
 function M.tripContinue()
+  return M.runRouteJob(M.tripContinueInner)
+end
+
+function M.tripContinueInner()
   local T = M.trip
   if not T then return end
   if T.sailingRetreat then
@@ -22755,7 +22935,7 @@ function M.tripContinue()
   if reused then
     plan = kept
   else
-    local okP, planned = pcall(M.planTrip, here, T.targets, T.used)
+    local okP, planned = M.callTripPlanner(here, T.targets, T.used)
     if not okP then M.trip = nil; return M.notifyWalk("stopped: " .. tostring(planned)) end
     plan = planned
     -- (more than a walk in the place you're in: where recall goes from here, first - recall list - then planned again)
@@ -26656,6 +26836,7 @@ function M.stopAll()
   end
   local function units(n, unit) return n .. " " .. unit .. (n == 1 and "" or "s") end
 
+  if M.routeJob then M.routeJob = nil; report("Planner") end
   if M.bossStop() then report("BOSS") end
   if M.vendorStop("Bazaar search stopped.") then stopped = true end
   if M.stopCorpseLoot("stopped") then stopped = true end
@@ -27001,6 +27182,10 @@ M.SETTINGS = {
   { "quest.side", "Quest panel", { "left", "right" }, function() return M.cfg.questHudSide or "right" end, function(v) legacy("quest hud " .. v) end },
   { "quest.opacity", "Quest panel", "number", function() return tostring(M.cfg.questHudOpacity or 100) end, function(v) legacy("quest hud opacity " .. v) end },
   { "map", "Map panel", BOOL, function() return onoff(M.cfg.map) end, function(v) legacy("map " .. v) end },
+  { "go.trace", "Travel", BOOL, function() return onoff(M.cfg.routeTrace) end,
+    function(v) M.cfg.routeTrace = v == "on"; M.saveSettings() end, "record planner and search timings" },
+  { "go.worker", "Travel", BOOL, function() return onoff(M.cfg.routeWorker) end,
+    function(v) M.cfg.routeWorker = v == "on"; M.saveSettings() end, "use the experimental Rust planner worker" },
   { "go.rest", "Travel", BOOL, function() return onoff(M.cfg.tripRest ~= false) end,
     function(v) M.cfg.tripRest = (v == "on"); M.saveSettings()
       say("sbo go " .. (v == "on" and "rests when your stamina won't last the next run or walk" or "doesn't rest for stamina (a run cut short by exhaustion: it plans on from there)")) end,

@@ -1082,6 +1082,55 @@ def go_plans_the_world():
 
 
 @test
+def optional_route_worker_preserves_wild_route_and_falls_back():
+    import struct
+    o = Oven()
+    home = Path(o.home)
+    maps = home / "oven_maps"
+    maps.mkdir(exist_ok=True)
+    pixels = (bytes([0, 160, 0]) * 12) * 12
+    bitmap = b"BM" + struct.pack("<IHHI", 54 + len(pixels), 0, 0, 54)
+    bitmap += struct.pack("<IiiHHIIiiII", 40, 12, 12, 1, 24, 0, len(pixels), 2835, 2835, 0, 0)
+    (maps / "alyria.bmp").write_bytes(bitmap + pixels)
+    (home / "oven-route-worker").touch()
+    o.lua(r"""
+      roomExists = function() return false end
+      getPath = function() return false end
+      sbo.cfg.world = {offsets = {Alyria = 1000000}, terrain = {["00a000"] = "plain"}}
+      sbo.mapRoom = 1000013
+      sbo.signposts = function() return {} end
+      sbo.recallReady = function() return false end
+      sbo.recallToAsk = function() return false end
+      function PLAN()
+        RESULT = nil
+        local ok, p = sbo.callTripPlanner(sbo.mapRoom, {1000015}, {}, {})
+        assert(ok and p)
+        RESULT = table.concat(p.legs[1].dirs, ",")
+      end
+      PLAN()
+      BASE = RESULT
+      sbo.cfg.routeWorker = true
+      spawn = function(read)
+        REPLY = read
+        return {send = function(request) REQUEST = request end, close = function() end}
+      end
+      sbo.runRouteJob(PLAN)
+      assert(not RESULT and REQUEST:find("|palette", 1, true))
+      REPLY("palette 12 12 0\n")
+      assert(not RESULT and REQUEST:find("|13 15 1 14641 1 120|", 1, true))
+      REPLY("3 2.000002 13 14 15\n")
+      assert(RESULT == BASE and not sbo.routeJob)
+      sbo.runRouteJob(PLAN)
+      REPLY("3 2.000002 13 99 15\n")
+      assert(RESULT == BASE and not sbo.routeJob)
+      sbo.runRouteJob(PLAN)
+      sbo.command("stop")
+      REPLY("3 2.000002 13 14 15\n")
+      assert(not RESULT and not sbo.routeJob)
+    """)
+
+
+@test
 def go_always_has_a_plan_on_foot():
     o = Oven()
     o.lua("""local costs = sbo.gridCosts
