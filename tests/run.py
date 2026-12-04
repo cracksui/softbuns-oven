@@ -1802,6 +1802,30 @@ def world_map():
       sbo.worldPos, sbo.worldRoute = worldPos, worldRoute
       sbo.worldHere, sbo.worldV = here, view
     """)
+    o.lua("""
+      local worldPos = sbo.worldPos
+      sbo.worldPos = function(room)
+        if tonumber(room) == 6001 then return {map = 'Alyria', x = 7, y = 2} end
+        if tonumber(room) == 6002 then return {map = 'Alyria', x = 999, y = 999} end
+        return worldPos(room)
+      end
+      local paint = sbo.worldPaint
+      SIGNS = {}
+      sbo.worldPaint = function(rows, w, x, y, sz, col)
+        if col == string.char(255, 90, 170) then SIGNS[#SIGNS + 1] = x end
+        return paint(rows, w, x, y, sz, col)
+      end
+      sbo.worldDrawNow()
+      sbo.signSave(6001, "a signpost", {rune = "east"})
+      sbo.signSave(6002, "a signpost", {rune = "east"})
+      sbo.worldDrawNow()
+      assert(#SIGNS == 1 and SIGNS[1] == 7)
+      SIGNS = {}
+      local previous = sbo.worldSignPositions
+      sbo.worldDrawNow()
+      assert(sbo.worldSignPositions == previous and #SIGNS == 1 and SIGNS[1] == 7)
+      sbo.worldPaint, sbo.worldPos = paint, worldPos
+    """)
     # zoom and drag
     o.lua("sbo.worldZoom(1)")
     eq(o.ev("sbo.worldV.zoomI"), 6, "zoomed in")

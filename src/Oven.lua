@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.204"
+M.version = "1.99.205"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -16500,6 +16500,7 @@ function M.worldImage(mapName, noFetch)
   if bpp ~= 24 then return nil, "the map isn't a 24-bit bitmap" end
   img = { data = data, w = w, h = h, row = math.ceil(w * 3 / 4) * 4, off = le(data, 11, 4), name = mapName }
   M.worldImages[e.file] = img
+  M.worldSignPositions = nil
   M.worldNb = nil
   M.worldEdgeCheck(img, mapName)
   return img
@@ -16546,6 +16547,7 @@ function M.worldNote(info)
     local off = num - (y * width + x)
     if w.offsets[name] ~= off then
       w.offsets[name] = off
+      M.worldSignPositions = nil
       -- (the same map under the name worked out from Mudlet's map: GMCP's name for it from now on)
       for other, o in pairs(w.offsets) do if other ~= name and o == off then w.offsets[other] = nil end end
       M.worldRoomXY, M.worldAreaXY, M.worldXYByArea = nil, nil, nil
@@ -16571,7 +16573,7 @@ function M.worldNote(info)
       M.worldRoomXY[num] = { map = name, x = x, y = y, zone = zone }
       M.roomXYZone()
       M.dbx("INSERT OR REPLACE INTO room_xy (room, map, x, y, zone) VALUES (%s, %s, %s, %s, %s)", num, name, x, y, zone)
-      M.worldTownList, M.worldAreaXY, M.worldXYByArea = nil, nil, nil
+      M.worldTownList, M.worldAreaXY, M.worldXYByArea, M.worldSignPositions = nil, nil, nil, nil
     end
   end
 end
@@ -17589,6 +17591,17 @@ function M.worldDrawNow()
   local mute = M.worldColourMode() == "game" and ((M.worldFound and #M.worldFound > 0) or #route > 0 or legRoom ~= nil)
   local rows = M.worldCut(img, v.cx, v.cy, zoom, outW, outH, mute)
   local dot = math.max(zoom, 3)
+  local view = M.worldView
+  local margin = math.ceil((dot + 13) / zoom)
+  local left, top = view.x0 - margin, view.y0 - margin
+  local right, bottom = view.x0 + outW / zoom + margin, view.y0 + outH / zoom + margin
+  local function visible(x, y)
+    return x >= left and x <= right and y >= top and y <= bottom
+  end
+  local function crossesView(x1, y1, x2, y2)
+    return math.max(x1, x2) >= left and math.min(x1, x2) <= right
+      and math.max(y1, y2) >= top and math.min(y1, y2) <= bottom
+  end
   -- a room on this map, or on a map above / below it (the same place, drawn in another colour)
   local function at(room)
     local p = M.worldPos(room)
@@ -17603,11 +17616,18 @@ function M.worldDrawNow()
         local sz = math.max(zoom, 2)
         for seg in pairs(t.segs or {}) do
           local x1, y1, x2, y2 = seg:match("^(%d+),(%d+)>(%d+),(%d+)$")
-          if x1 then line(tonumber(x1), tonumber(y1), tonumber(x2), tonumber(y2), function(x, y) M.worldPaint(rows, outW, x, y, sz, RGB.water) end) end
+          if x1 then
+            x1, y1, x2, y2 = tonumber(x1), tonumber(y1), tonumber(x2), tonumber(y2)
+            if crossesView(x1, y1, x2, y2) then
+              line(x1, y1, x2, y2, function(x, y) M.worldPaint(rows, outW, x, y, sz, RGB.water) end)
+            end
+          end
         end
         for k in pairs(t.pts or {}) do
           local x, y = k:match("^(%d+),(%d+)$")
-          if x then M.worldPaint(rows, outW, tonumber(x), tonumber(y), sz, RGB.water) end
+          if x and visible(tonumber(x), tonumber(y)) then
+            M.worldPaint(rows, outW, tonumber(x), tonumber(y), sz, RGB.water)
+          end
         end
       end
     end
@@ -17622,7 +17642,7 @@ function M.worldDrawNow()
   local drawn = {}
   for _, t in ipairs(M.worldTowns()) do
     local k = t.x .. "," .. t.y
-    if t.map == mapName and not t.entry and not drawn[k] then
+    if t.map == mapName and not t.entry and not drawn[k] and visible(t.x, t.y) then
       drawn[k] = true
       local c, plain = px(t.x, t.y), true
       for dy = -1, 1 do for dx = -1, 1 do
@@ -17637,9 +17657,19 @@ function M.worldDrawNow()
     end
   end
   -- signposts you've read - this map's own (the map above or below has its own: Alyria's aren't the underworld's)
-  for _, sp in ipairs(M.signposts()) do
-    local p = at(sp.room)
-    if p and not p.other then
+  if not M.worldSignPositions then
+    local byMap = {}
+    for _, row in ipairs(M.dbRows("SELECT room FROM signposts WHERE exact = 1 AND dests != ''")) do
+      local p = M.worldPos(row.room)
+      if p then
+        byMap[p.map] = byMap[p.map] or {}
+        byMap[p.map][#byMap[p.map] + 1] = p
+      end
+    end
+    M.worldSignPositions = byMap
+  end
+  for _, p in ipairs(M.worldSignPositions[mapName] or {}) do
+    if visible(p.x, p.y) then
       local sz = math.max(zoom, 2)
       M.worldPaint(rows, outW, p.x, p.y, sz + 2, RGB.black)
       M.worldPaint(rows, outW, p.x, p.y, sz, RGB.sign)
@@ -17659,7 +17689,7 @@ function M.worldDrawNow()
       end
     elseif seg.run then
       local a, b = at(seg.run[1]), at(seg.run[2])
-      if a and b then
+      if a and b and crossesView(a.x, a.y, b.x, b.y) then
         local k = 0
         line(a.x, a.y, b.x, b.y, function(x, y)
           k = k + 1
@@ -17672,7 +17702,8 @@ function M.worldDrawNow()
   end
   -- Current leg: dashed so the route beneath it stays visible.
   local endpoint = legRoom and at(legRoom)
-  if endpoint and here and here.map == mapName and (endpoint.x ~= here.x or endpoint.y ~= here.y) then
+  if endpoint and here and here.map == mapName and (endpoint.x ~= here.x or endpoint.y ~= here.y)
+      and crossesView(here.x, here.y, endpoint.x, endpoint.y) then
     local step = 0
     local dash = math.max(1, math.ceil(6 / zoom))
     local width = math.max(2, zoom)
@@ -17764,7 +17795,10 @@ function M.worldOffsetsFromMap()
       end
     end
   end
-  if n > 0 then M.worldRoomXY, M.worldAreaXY, M.worldXYByArea = nil, nil, nil; M.saveSettings() end
+  if n > 0 then
+    M.worldRoomXY, M.worldAreaXY, M.worldXYByArea, M.worldSignPositions = nil, nil, nil, nil
+    M.saveSettings()
+  end
   return n
 end
 function M.worldLayer()
@@ -17904,7 +17938,7 @@ function M.worldZoneImport()
   end
   M.cfg.worldZones1 = true
   M.saveSettings()
-  M.worldTownList, M.worldRoomXY = nil, nil
+  M.worldTownList, M.worldRoomXY, M.worldSignPositions = nil, nil, nil
   if M.mapMode == "world" then M.worldDraw() end
   return n
 end
@@ -18038,7 +18072,10 @@ function M.worldOnRoom()
     local v = V()
     v.map, v.follow = onMap, true
   end
-  if onMap then M.worldLastMap = onMap end
+  if onMap and onMap ~= M.worldLastMap then
+    M.worldSignPositions = nil
+    M.worldLastMap = onMap
+  end
   if M.cfg.mapWorldAuto ~= false and M.worldWasWild ~= nil and wild ~= M.worldWasWild then
     M.mapSetMode(wild and "world" or "local", true)
   end
@@ -19126,11 +19163,13 @@ function M.signSave(room, sign, dests)
   local old = M.signAt(room)
   M.dbx("INSERT OR REPLACE INTO signposts (room, sign, dests, exact, last) VALUES (%s, %s, %s, 1, %s)",
     room, sign or (old and old.sign), dests and destsStr(dests) or (old and destsStr(old.dests)) or "", os.time())
+  M.worldSignPositions = nil
   M.goSuggestSoon()
 end
 
 -- before 0.49 "You take note of the directions on a signpost…" (said while running) was logged as loot
 function M.signMigrate()
+  M.worldSignPositions = nil
   M.dbx("DELETE FROM loot WHERE item LIKE 'note of the directions on %%'")
   M.dbx("DELETE FROM signposts WHERE exact = 0")   -- 0.49.0 kept those as "near a signpost": no use for running
 end
