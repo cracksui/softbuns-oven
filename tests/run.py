@@ -8045,6 +8045,48 @@ def nearby_quest_go_skips_world_planning():
 
 
 @test
+def go_verifies_a_bounded_connector_to_a_disconnected_destination():
+    o = Oven()
+    o.lua("""
+      local start, gate, goal = 1000000, 1000150, 167020
+      MAPSTUB({[goal] = {}})
+      getRoomArea = function() return 1 end
+      getRoomName = function() return "Test room" end
+      getRoomAreaName = function() return "Test place" end
+      sbo.worldPos = function(id)
+        if id == start or id == gate then return {map = "Alyria", x = id - start, y = 0} end
+        if id == goal then return {map = "Alyria", x = gate - start, y = 0} end
+      end
+      sbo.isWildRoom = function(id) return id == start or id == gate end
+      sbo.allGates = function() return {{wild = gate, room = goal, cmd = "s"}} end
+      sbo.signposts = function() return {} end
+      sbo.tripEdges = function() return {} end
+      sbo.worldgateCells = function() end
+      sbo.gridCosts = function(_, dry)
+        return {w = 160, h = 1, img = {}, cost = function(i)
+          if i == 75 and (dry or OCEAN) then return nil end
+          return 1
+        end}
+      end
+      local memo = {}
+      local search = sbo.mapSteps
+      local count = 0
+      sbo.mapSteps = function(...) count = count + 1; return search(...) end
+      local plan = sbo.planTrip(start, {goal}, {}, {}, nil, memo)
+      assert(plan and #plan.legs == 2)
+      assert(plan.legs[1].n == 150 and plan.legs[1].vessel and plan.legs[2].cmd == "s")
+      local lines = sbo.planLines(plan)
+      assert(lines[1]:find("sailing vessel required", 1, true))
+      local first = count
+      assert(first > 0 and sbo.planTrip(start, {goal}, {noGates = true}, {}, nil, memo))
+      assert(count == first)
+      assert(not sbo.planTrip(start, {goal}, {noSailing = true}))
+      OCEAN = true
+      assert(not sbo.planTrip(start, {goal}, {}))
+    """)
+
+
+@test
 def go_does_not_search_long_wilderness_shortcuts():
     o = Oven()
     o.lua("""

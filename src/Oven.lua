@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.208"
+M.version = "1.99.209"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -20302,22 +20302,25 @@ function M.runRouteJob(fn, ...)
   return resume(...)
 end
 
-function M.callTripPlanner(here, targets, used, trace)
-  local stats = M.cfg.routeTrace and { started = now(), calls = 0, expanded = 0, search = 0, native = 0, roads = 0, legs = {} }
+function M.callTripPlanner(here, targets, used, trace, memo)
+  local stats = M.cfg.routeTrace and { started = now(), calls = 0, expanded = 0, search = 0, native = 0, roads = 0, graph = 0, walks = 0, walkCalls = 0, ranking = 0, legs = {} }
   local thread = coroutine.running()
   local job = M.routeJob
   local async = job and job.thread == thread
   local ok, plan
   if async then
-    plan = M.planTrip(here, targets, used, trace, stats)
+    plan = M.planTrip(here, targets, used, trace, stats, memo)
     ok = true
   else
-    ok, plan = pcall(M.planTrip, here, targets, used, trace, stats)
+    ok, plan = pcall(M.planTrip, here, targets, used, trace, stats, memo)
   end
   if stats then
     local detail = string.format("planner %.1f ms · %d A* (%d Rust), %d expanded, %.1f ms · roads %.1f ms",
       (now() - stats.started) * 1000, stats.calls, stats.native, stats.expanded, stats.search * 1000, stats.roads * 1000)
-    say(detail)
+    local localTime = string.format("map graph %.1f ms · %d local searches %.1f ms · route ranking %.1f ms",
+      stats.graph * 1000, stats.walkCalls, stats.walks * 1000, stats.ranking * 1000)
+    say(detail .. " · " .. localTime)
+    table.insert(stats.legs, 1, localTime)
     table.insert(stats.legs, 1, detail)
     M.recordRouteFailure(here, targets, stats.legs)
   end
@@ -20331,7 +20334,7 @@ function M.goToNow(...)
   return M.runRouteJob(M.goToInner, ...)
 end
 
-function M.goToInner(targets, arrived, onNoRoute, goalName, preferNearbyWalk)
+function M.goToInner(targets, arrived, onNoRoute, goalName, preferNearbyWalk, memo)
   local noGates, gateChecked, recallAsked = M.goNoGates, M.goGateChecked, M.goRecallAsked
   if type(targets) ~= "table" then targets = { targets } end
   local here = M.mapRoom or M.currentRoom()
@@ -20340,6 +20343,7 @@ function M.goToInner(targets, arrived, onNoRoute, goalName, preferNearbyWalk)
     if arrived then arrived() end
     return say("Oven doesn't know where you are yet - move one room first")
   end
+  if not memo or memo.here ~= here then memo = {here = here} end
   if M.goAsk and M.goAsk.resume then M.finishRoute("Stopped") end
   M.goAsk = nil
   local plan, fallback
@@ -20350,7 +20354,7 @@ function M.goToInner(targets, arrived, onNoRoute, goalName, preferNearbyWalk)
     for first = 1, #targets, M.GO_CANDIDATES do
       local batch = {}
       for i = first, math.min(first + M.GO_CANDIDATES - 1, #targets) do batch[#batch + 1] = targets[i] end
-      local ok, result = M.callTripPlanner(here, batch, noGates and { noGates = true } or {}, trace)
+      local ok, result = M.callTripPlanner(here, batch, noGates and { noGates = true } or {}, trace, memo)
       if not ok then
         trace[#trace + 1] = "planner error: " .. tostring(result)
         M.recordRouteFailure(here, targets, trace)
@@ -20368,7 +20372,7 @@ function M.goToInner(targets, arrived, onNoRoute, goalName, preferNearbyWalk)
   -- (no way, or more than a walk here - below: where recall goes from here, first)
   if not plan and M.recallToAsk({}) and not recallAsked then
     M.goRecallAsked = true
-    return M.recallRefresh(function() M.goToNow(targets, arrived, onNoRoute, goalName); M.goRecallAsked = nil end)
+    return M.recallRefresh(function() M.goToNow(targets, arrived, onNoRoute, goalName, preferNearbyWalk, memo); M.goRecallAsked = nil end)
   end
   M.goRecallAsked = nil
   -- (no way - and no other target left to try - and no worldgate reading to plan one through: where they are now -
@@ -20377,7 +20381,7 @@ function M.goToInner(targets, arrived, onNoRoute, goalName, preferNearbyWalk)
   if not plan and not onNoRoute and not noGates and (not gateAge or gateAge > M.WORLDGATE_FRESH) and not gateChecked then
     M.goGateChecked = true
     say("no way known yet - checking where the worldgates are (time)")
-    return M.worldgateRefresh(function() M.goToNow(targets, arrived, onNoRoute, goalName); M.goGateChecked = nil end)
+    return M.worldgateRefresh(function() M.goToNow(targets, arrived, onNoRoute, goalName, preferNearbyWalk, memo); M.goGateChecked = nil end)
   end
   if not plan then
     M.recordRouteFailure(here, targets, trace)
@@ -20423,19 +20427,19 @@ function M.goToInner(targets, arrived, onNoRoute, goalName, preferNearbyWalk)
   -- more than a walk here: where recall goes from here, first (recall list), then planned again
   if M.recallToAsk({}) and not recallAsked then
     M.goRecallAsked = true
-    return M.recallRefresh(function() M.goToNow(targets, arrived, onNoRoute, goalName); M.goRecallAsked = nil end)
+    return M.recallRefresh(function() M.goToNow(targets, arrived, onNoRoute, goalName, preferNearbyWalk, memo); M.goRecallAsked = nil end)
   end
   for _, leg in ipairs(plan.legs) do
     if leg.kind == "gate" and (leg.age or 0) > M.WORLDGATE_FRESH then
       if not gateChecked then
         M.goGateChecked = true
         say("the plan goes through a worldgate - checking where they are now (time)")
-        return M.worldgateRefresh(function() M.goToNow(targets, arrived, onNoRoute, goalName); M.goGateChecked = nil end)
+        return M.worldgateRefresh(function() M.goToNow(targets, arrived, onNoRoute, goalName, preferNearbyWalk, memo); M.goGateChecked = nil end)
       end
       -- (time didn't answer: never on the old reading - planned without worldgates)
       say("couldn't read where the worldgates are - planning without them")
       M.goNoGates = true
-      pcall(M.goToNow, targets, arrived, onNoRoute, goalName)
+      pcall(M.goToNow, targets, arrived, onNoRoute, goalName, preferNearbyWalk, memo)
       M.goNoGates = nil
       return
     end
@@ -21942,8 +21946,11 @@ function M.gridLegDirs(mapName, x0, y0, x1, y1, maxDirs, quick, noSailing)
 end
 
 M.TRIP_WILD_STEPS = 120
-local function shortWildPath(G, x0, y0, x1, y1, stats)
-  local w, h, limit = G.w, G.h, M.TRIP_WILD_STEPS
+M.TRIP_BRIDGE_STEPS = 280
+M.TRIP_BRIDGE_ATTEMPTS = 6
+local function shortWildPath(G, x0, y0, x1, y1, stats, limit)
+  local w, h = G.w, G.h
+  limit = limit or M.TRIP_WILD_STEPS
   if x0 < 0 or x0 >= w or y0 < 0 or y0 >= h or x1 < 0 or x1 >= w or y1 < 0 or y1 >= h then return end
   local from, to = y0 * w + x0, y1 * w + x1
   if not G.cost(to) then return end
@@ -21974,7 +21981,10 @@ local function shortWildPath(G, x0, y0, x1, y1, stats)
     stats.legs[#stats.legs + 1] = string.format("A* %d,%d -> %d,%d · %s · %d expanded · %.1f ms",
       x0, y0, x1, y1, worked and "Rust" or "Lua", expanded or 0, elapsed * 1000)
   end
-  if seg and #seg - 1 <= limit then return gridDirections(G, seg) end
+  if seg and #seg - 1 <= limit then
+    local dirs, stamina = gridDirections(G, seg)
+    return dirs, stamina, seg
+  end
 end
 
 
@@ -22043,8 +22053,8 @@ end
 -- the wilds' own legs; their rooms are reached, not gone on from - unless the world map can't place them), nor
 -- through a locked room; `area`: only within that area. Returns the steps, and the way: tree[room] = { room
 -- before it (back: after it), the command between }
-function M.mapSteps(from, back, area, used)
-  local Gr = M.roomGraph()
+function M.mapSteps(from, back, area, used, graph)
+  local Gr = graph or M.roomGraph()
   local adj = back and Gr.rev or Gr.fwd
   local locked = Gr.locked or {}
   local dist, tree, q, head = { [from] = 0 }, {}, { from }, 1
@@ -22355,19 +22365,6 @@ function M.cellRoom(mapName, x, y)
   return off + y * (img and img.w or M.WORLD_SIZE.w) + x
 end
 
--- the plan from `here` to the nearest (cheapest) of `targets`: { legs = { … }, cost, gold } or nil when none
--- of them can be placed. A leg: { kind = walk | wild | step | run | ride | whereout, from, to, cost, … }
-function M.planTrip(here, targets, used, trace, stats)
-  used = used or {}
-  local plan = M.planTripOnce(here, targets, used, trace, stats)
-  local gold = M.travelFunds()
-  if used.recallHere or (plan and (not gold or plan.gold <= gold)) then return plan end
-  local u = { recallHere = true }
-  for k, v in pairs(used) do u[k] = v end
-  local fallback = M.planTripOnce(here, targets, u, trace, stats)
-  if fallback and (not plan or fallback.gold <= gold) then return fallback end
-  return plan
-end
 function M.nearbyMappedWalk(here, target)
   target = tonumber(target)
   if not target or here == target or M.isWildRoom(here) or M.isWildRoom(target)
@@ -22404,7 +22401,9 @@ local function teleportKey(from, to)
   return "teleport:" .. from .. ":" .. to
 end
 
-function M.planTripOnce(here, targets, used, trace, stats)
+-- Find and verify the cheapest route to one of the targets.
+function M.planTrip(here, targets, used, trace, stats, memo)
+  used = used or {}
   here = tonumber(here)
   if not here then return nil end
   local a, b = M.terrainCosts()
@@ -22465,8 +22464,7 @@ function M.planTripOnce(here, targets, used, trace, stats)
       if M.DIR_OPP[d] and type(v) ~= "table" and M.isWildRoom(tonumber(v)) then edge(here, tonumber(v), typical, { kind = "step", cmd = d }) end
     end
   end
-  -- runs, rides, recall, clan gohall (recall from a room of a place - where it lands is that place's own point -
-  -- only when nothing else gets there: used.recallHere, the second search below)
+  -- Runs, rides, recall, and clan gohall.
   local okE, edges = pcall(M.tripEdges, here, targets[1], used)
   for _, e in ipairs(okE and edges or {}) do
     -- (a run the game wouldn't start from there a moment ago: left out for M.RUN_REFUSED_FOR seconds)
@@ -22556,6 +22554,26 @@ function M.planTripOnce(here, targets, used, trace, stats)
   -- search of the map from here, and one back from each target)
   local rooms = {}
   for id, n in pairs(nodes) do if n.onMap and (not n.wild or id == here or isTarget[id]) then rooms[#rooms + 1] = id end end
+  local graph
+  local function mapWalks(from, back, area)
+    if not graph then
+      local start = stats and now()
+      graph = M.roomGraph()
+      if stats then stats.graph = stats.graph + now() - start end
+      if memo and memo.graph ~= graph then memo.graph, memo.walks = graph, {} end
+    end
+    local key = tostring(from) .. ":" .. tostring(back) .. ":" .. tostring(area)
+    local cached = memo and memo.walks[key]
+    if cached then return cached[1], cached[2] end
+    local start = stats and now()
+    local dist, tree = M.mapSteps(from, back, area, used, graph)
+    if stats then
+      stats.walkCalls = stats.walkCalls + 1
+      stats.walks = stats.walks + now() - start
+    end
+    if memo then memo.walks[key] = {dist, tree} end
+    return dist, tree
+  end
   local function walks(from, dist, back, tree)
     for _, r in ipairs(rooms) do
       local k = dist[r]
@@ -22565,8 +22583,8 @@ function M.planTripOnce(here, targets, used, trace, stats)
       end
     end
   end
-  if nodes[here].onMap then local d, t = M.mapSteps(here, false, nil, used); walks(here, d, false, t) end
-  for t in pairs(isTarget) do if nodes[t].onMap then local d, tr = M.mapSteps(t, true, nil, used); walks(t, d, true, tr) end end
+  if nodes[here].onMap then local d, t = mapWalks(here, false); walks(here, d, false, t) end
+  for t in pairs(isTarget) do if nodes[t].onMap then local d, tr = mapWalks(t, true); walks(t, d, true, tr) end end
   -- inside a place, between a ride's shop or landing (or a run's ends, when they're rooms of a place) and the
   -- place's other key rooms, both ways (from a gate in to the shop, from where a ride lands out to a gate). (Gate to gate of one place isn't searched: crossing a
   -- town to leave it again is never the way. Rooms of the wilds that are on the map too: walked to and from
@@ -22581,8 +22599,8 @@ function M.planTripOnce(here, targets, used, trace, stats)
   for r1 in pairs(hub) do
     if place[r1] ~= nil and nodes[r1].onMap then
       local a1 = getRoomArea(r1)
-      if r1 ~= here then local d, t = M.mapSteps(r1, false, a1, used); walks(r1, d, false, t) end
-      if not isTarget[r1] then local d, t = M.mapSteps(r1, true, a1, used); walks(r1, d, true, t) end
+      if r1 ~= here then local d, t = mapWalks(r1, false, a1); walks(r1, d, false, t) end
+      if not isTarget[r1] then local d, t = mapWalks(r1, true, a1); walks(r1, d, true, t) end
     end
   end
   -- Short wilderness connectors on the same map, checked only on candidate routes.
@@ -22599,9 +22617,10 @@ function M.planTripOnce(here, targets, used, trace, stats)
     end
   end
   -- Verify the walks on the best candidate and rerank it with measured steps and terrain costs.
-  local G = {}
+  local G, dry = {}, {}
   local stamina = M.cfg.tripRest ~= false and not M.mounted() and M.stNow() or nil
   local function search(budget)
+    local started = stats and now()
     local function better(a, b)
       if a.rank ~= b.rank then return a.rank < b.rank end
       if a.cost ~= b.cost then return a.cost < b.cost end
@@ -22619,6 +22638,7 @@ function M.planTripOnce(here, targets, used, trace, stats)
       if isTarget[at.room] then
         local legs, step = {}, at
         while step.leg do table.insert(legs, 1, step.leg); step = step.prev end
+        if stats then stats.ranking = stats.ranking + now() - started end
         return legs, at.cost, at.gold, at.seconds
       end
       for _, leg in ipairs(adj[at.room] or {}) do
@@ -22649,11 +22669,95 @@ function M.planTripOnce(here, targets, used, trace, stats)
         end
       end
     end
+    if stats then stats.ranking = stats.ranking + now() - started end
+    return nil
   end
   local budget = M.travelFunds()
+  local triedBridge
+  local function routeReachable()
+    local seen, queue = {[here] = true}, {here}
+    local i = 1
+    while queue[i] do
+      local room = queue[i]
+      if isTarget[room] then return true end
+      for _, leg in ipairs(adj[room] or {}) do
+        if leg.cost < math.huge and not seen[leg.to] then
+          seen[leg.to] = true
+          queue[#queue + 1] = leg.to
+        end
+      end
+      i = i + 1
+    end
+    return false, seen
+  end
   for pass = 1, 32 do
-    local legs, cost, gold, seconds = search(budget)
-    if not legs and budget then legs, cost, gold, seconds = search() end
+    local legs, cost, gold, seconds, reachable
+    local connected = true
+    if not triedBridge then connected, reachable = routeReachable() end
+    if connected then
+      legs, cost, gold, seconds = search(budget)
+      if not legs and budget then legs, cost, gold, seconds = search() end
+    end
+    if not connected then
+      triedBridge = true
+      local reverse, toward, queue = {}, {}, {}
+      for from, edges in pairs(adj) do
+        for _, leg in ipairs(edges) do
+          if leg.cost < math.huge then
+            reverse[leg.to] = reverse[leg.to] or {}
+            reverse[leg.to][#reverse[leg.to] + 1] = from
+          end
+        end
+      end
+      for id in pairs(isTarget) do toward[id] = true; queue[#queue + 1] = id end
+      local i = 1
+      while queue[i] do
+        for _, from in ipairs(reverse[queue[i]] or {}) do
+          if not toward[from] then toward[from] = true; queue[#queue + 1] = from end
+        end
+        i = i + 1
+      end
+      local bridges = {}
+      for _, p in ipairs(wilds) do
+        if reachable[p.id] then
+          for _, q in ipairs(wilds) do
+            if toward[q.id] and p.map == q.map and not used["wild:" .. p.id .. ":" .. q.id] then
+              local n = math.max(math.abs(p.x - q.x), math.abs(p.y - q.y))
+              if n <= M.TRIP_BRIDGE_STEPS and n > 0 then
+                bridges[#bridges + 1] = {p = p, q = q, n = n}
+              end
+            end
+          end
+        end
+      end
+      table.sort(bridges, function(a, b)
+        if a.n ~= b.n then return a.n < b.n end
+        if a.p.id ~= b.p.id then return a.p.id < b.p.id end
+        return a.q.id < b.q.id
+      end)
+      for i2 = 1, math.min(#bridges, M.TRIP_BRIDGE_ATTEMPTS) do
+        local p, q = bridges[i2].p, bridges[i2].q
+        G[p.map] = G[p.map] or M.gridCosts(p.map, used.noSailing) or false
+        local grid = G[p.map]
+        if grid and grid.img then
+          local dirs, stamina, cells = shortWildPath(grid, p.x, p.y, q.x, q.y, stats, M.TRIP_BRIDGE_STEPS)
+          if dirs and #dirs > 0 then
+            local vessel = false
+            if not used.noSailing then
+              dry[p.map] = dry[p.map] or M.gridCosts(p.map, true)
+              for j = 2, #cells do
+                if not dry[p.map].cost(cells[j]) then vessel = true; break end
+              end
+            end
+            edge(p.id, q.id, stamina, {kind = "wild", map = p.map, dirs = dirs,
+              n = #dirs, seconds = #dirs * M.TRIP_WALK_SECONDS, vessel = vessel})
+            if trace then trace[#trace + 1] = string.format("verified longer wilderness connector #%d -> #%d (%d rooms)", p.id, q.id, #dirs) end
+          end
+        end
+      end
+      legs, cost, gold, seconds = search(budget)
+      if not legs and budget then legs, cost, gold, seconds = search() end
+    end
     if not legs then
       if trace then trace[#trace + 1] = "no connected route after checking " .. (pass - 1) .. " candidates" end
       return nil
@@ -22769,7 +22873,8 @@ function M.planLines(plan, separateWalks)
       end
     elseif k == "wild" and not separateWalks and plan.legs[i + 1] and plan.legs[i + 1].kind == "wild" then
       -- (on through the wilds: said with the next one)
-      via = { cost = (via and via.cost or 0) + leg.cost, n = (via and via.n or 0) + leg.n, from = via and via.from or leg.from }
+      via = { cost = (via and via.cost or 0) + leg.cost, n = (via and via.n or 0) + leg.n, from = via and via.from or leg.from,
+        vessel = leg.vessel or (via and via.vessel) }
     elseif k == "wild" then
       local from = via and via.from or leg.from
       local p, q = M.worldPos(from), M.worldPos(leg.to)
@@ -22780,7 +22885,8 @@ function M.planLines(plan, separateWalks)
           and ("outside " .. M.placeLabel(nxt.to)))
         or (lbl and lbl:match("^signpost") and lbl) or name(leg.to)
       line("walk the wilds", name(from), where, string.format("%d room%s %s, ~%d stamina", d, pl(d),
-        (p and q and M.COMPASS_WORD[M.compassTo(p.x, p.y, q.x, q.y)]) or "on", math.floor(leg.cost + (via and via.cost or 0) + 0.5)))
+        (p and q and M.COMPASS_WORD[M.compassTo(p.x, p.y, q.x, q.y)]) or "on", math.floor(leg.cost + (via and via.cost or 0) + 0.5))
+        .. ((leg.vessel or (via and via.vessel)) and " · sailing vessel required" or ""))
       via = nil
     elseif k == "step" and not M.DIR_OPP[leg.cmd] then
       -- a command that takes you somewhere (enter portal): to that place, or that map
