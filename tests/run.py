@@ -4179,11 +4179,21 @@ def quest_mark_reveals_local_room_from_world_map():
       sbo.quests["42"] = {phases = {{n = 1, text = "Journey to Kolvir's Grand Armory."}}}
       sbo.gmcpQuestRoom = function() return 44150 end
       sbo.goTo = function() error("Mark started a walk") end
+      sbo.mapPanel, sbo.cfg.mapPanel = {}, true
+      sbo.showMapPanel = function(on, keepView) assert(on and keepView) end
       centerview = function(id, move) assert(move == false); SHOWN = id; return true end
       highlightRoom = function(id) HIGHLIGHTED = id end
       sbo.questAct({id = "42", n = 1, markOnly = true})
       assert(sbo.mapMode == "local" and sbo.mapRoom == 100)
       assert(sbo.mapSearchFocus == 44150 and SHOWN == 44150 and HIGHLIGHTED == 44150)
+      PLAYER = 100
+      getPlayerRoom = function() return PLAYER end
+      centerview = function(id) PLAYER = id end
+      sbo.worldLabel = {show = function() end, hide = function() end}
+      sbo.worldPos = function() return {map = "Alyria", x = 130, y = 40} end
+      sbo.worldFit = function(ids) WORLD_MARK = ids[1] end
+      sbo.questAct({id = "42", n = 1, markOnly = true})
+      assert(PLAYER == 100 and sbo.mapMode == "world" and WORLD_MARK == 44150)
     """)
 
 

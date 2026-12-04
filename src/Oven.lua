@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.201"
+M.version = "1.99.202"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -18384,6 +18384,7 @@ function M.centerOn(id, search)
   M.mapCenter, M.mapSearchFocus = id, search and id ~= here and id or nil
   if M.mapSearchFollow then M.mapSearchFollow() end
   pcall(M.drawMapHeader)
+  return true
 end
 
 -- the room you're in, for the kill / loot / death records
@@ -18800,13 +18801,13 @@ function M.mapInfoRestore()
   M.saveSettings()
 end
 
-function M.showMapPanel(on)
+function M.showMapPanel(on, keepView)
   if on then
     M.createMapPanel()
     pcall(M.mapInfoOff)
     M.mapPanel:show()
     M.drawMapHeader()
-    M.centerOn(M.mapRoom)
+    if not keepView then M.centerOn(M.mapRoom) end
     M.startMapSelect()
     if M.raiseQuestHud then M.raiseQuestHud() end
   elseif M.mapPanel then
@@ -18947,12 +18948,21 @@ end
 function M.mapShow(id)
   if not roomExists(id) then return say("room #" .. id .. " isn't on the map") end
   if M.mapMode == "world" and not M.isWildRoom(id) then M.mapSetMode("local", true) end
-  if M.mapPanel and M.cfg.mapPanel then M.showMapPanel(true) end
+  if M.mapPanel and M.cfg.mapPanel then M.showMapPanel(true, true) end
   if M.mapHighlight then pcall(unHighlightRoom, M.mapHighlight) end
   pcall(highlightRoom, id, 64, 224, 208, 64, 224, 208, 1.5, 200, 60)
   M.mapHighlight = id
   pcall(M.targetLightSoon)
-  M.centerOn(id, true)
+  if M.centerOn(id, true) then return end
+  M.mapSearchFocus = nil
+  if M.worldLabel and M.worldPos(id) then
+    M.worldFound = {id}
+    M.mapSetMode("world", true)
+    M.worldFit(M.worldFound)
+    local name = getRoomName and getRoomName(id)
+    return say("marked " .. (name and name .. " " or "") .. "#" .. id .. " on the world map")
+  end
+  say("marked room #" .. id .. ", but Mudlet couldn't center the view there")
 end
 
 -- walk to a room the way a double-click on the map does
