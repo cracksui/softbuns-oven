@@ -7666,6 +7666,57 @@ def go_compares_bank_funded_ganuk_fare_with_worldgate():
 
 
 @test
+def deceit_route_waits_for_recorded_teleport_landings():
+    o = Oven()
+    o.lua(r"""
+      MAPSTUB({[17138] = {}, [17144] = {s = 17212}, [17212] = {}, [17218] = {e = 17221},
+        [17221] = {}, [17266] = {s = 17263}, [17263] = {}, [17261] = {e = 17254},
+        [17254] = {}, [17253] = {w = 17250}, [17250] = {}, [17246] = {}})
+      getRoomArea = function() return 1 end
+      getRoomAreaName = function() return "Dungeon Deceit" end
+      getRoomName = function(id) return "Room " .. id end
+      sbo.worldPos = function() end
+      sbo.worldgateCells = function() end
+      sbo.signposts = function() return {} end
+      sbo.mapRoom = 17138
+      local plan = assert(sbo.planTrip(17138, {17246}, {}))
+      local destinations = {}
+      for _, leg in ipairs(plan.legs) do
+        if leg.kind == "teleport" then destinations[#destinations + 1] = leg.to end
+      end
+      assert(table.concat(destinations, ",") == "17144,17218,17266,17261,17253,17246")
+      assert(not sbo.planTrip(17144, {17138}, {}))
+      sbo.sendOwn = function() error("waiting for a teleport sent a command") end
+      local timers = {}
+      tempTimer = function(delay, fn) timers[delay] = fn end
+      sbo.tripContinue = function() CONTINUED = (CONTINUED or 0) + 1 end
+      sbo.recordRouteFailure = function(_, _, reasons) FAILURE = reasons[1] end
+      sbo.mapRoomId = function() return ARRIVAL end
+      centerview = function() return true end
+      sbo.trip = {targets = {17246}, used = {}, rest = {}}
+      sbo.legStart(plan.legs[1], sbo.trip)
+      ARRIVAL = 17138
+      sbo.onRoom()
+      assert(sbo.trip.teleport and not CONTINUED)
+      ARRIVAL = 17144
+      sbo.onRoom()
+      assert(not sbo.trip.teleport and sbo.trip.rest)
+      timers[0.3]()
+      timers[30]()
+      assert(CONTINUED == 1 and not FAILURE)
+      sbo.legStart(plan.legs[1], sbo.trip)
+      ARRIVAL = 17218
+      sbo.onRoom()
+      assert(not sbo.trip.rest and FAILURE:find("#17218", 1, true))
+      timers[0.3]()
+      assert(CONTINUED == 2)
+      sbo.legStart(plan.legs[1], sbo.trip)
+      timers[30]()
+      assert(not sbo.trip.teleport and CONTINUED == 3 and FAILURE:find("did not fire", 1, true))
+    """)
+
+
+@test
 def nearby_quest_go_skips_world_planning():
     o = Oven()
     o.lua(r"""

@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.197"
+M.version = "1.99.198"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -15782,6 +15782,7 @@ function M.onRoom()
     return M.stopOceanWalk(T and "sbo go" or "map double-click", previous, id, dir,
       T and T.targets or {w.clicked})
   end
+  if T and T.teleport then M.tripTeleportArrival(id) end
   -- walking: arrived where the next step should take us?
   if w then
     if id == w.path[w.step] then
@@ -21961,6 +21962,21 @@ function M.nearbyMappedWalk(here, target)
     cost = cost, seconds = seconds, gold = 0}
 end
 
+-- Timed relocations observed in Dungeon Deceit. Several landing rooms also
+-- have their own triggers, which do not necessarily return to the previous room.
+local DECEIT_TELEPORTS = {
+  {17138, 17144},
+  {17212, 17218},
+  {17221, 17266},
+  {17263, 17261},
+  {17254, 17253},
+  {17250, 17246},
+}
+
+local function teleportKey(from, to)
+  return "teleport:" .. from .. ":" .. to
+end
+
 function M.planTripOnce(here, targets, used, trace)
   here = tonumber(here)
   if not here then return nil end
@@ -22064,6 +22080,12 @@ function M.planTripOnce(here, targets, used, trace)
       edge(tonumber(r.room), tonumber(r.dest), typical, { kind = "step", cmd = r.cmd })
     end
   end
+  for _, pair in ipairs(DECEIT_TELEPORTS) do
+    local from, to = pair[1], pair[2]
+    if roomExists(from) and roomExists(to) and not used[teleportKey(from, to)] then
+      edge(from, to, 0, {kind = "teleport", seconds = 12})
+    end
+  end
   -- the worldgates, both ways
   local ga, gb, gAge = M.worldgateCells()
   if ga and not used.noGates then
@@ -22125,7 +22147,9 @@ function M.planTripOnce(here, targets, used, trace)
   local place, hub = {}, {}
   for _, r in ipairs(rooms) do if not nodes[r].wild then place[r] = M.placeOf(r) end end
   for _, legs0 in pairs(adj) do
-    for _, leg in ipairs(legs0) do if leg.kind == "ride" or leg.kind == "run" then hub[leg.from], hub[leg.to] = true, true end end
+    for _, leg in ipairs(legs0) do if leg.kind == "ride" or leg.kind == "run" or leg.kind == "teleport" then
+        hub[leg.from], hub[leg.to] = true, true
+      end end
   end
   for r1 in pairs(hub) do
     if place[r1] ~= nil and nodes[r1].onMap then
@@ -22347,6 +22371,8 @@ function M.planLines(plan, separateWalks)
       line("recall", name(leg.from), tostring(leg.name), "recall list: from here")
     elseif k == "clan" then
       line("clan gohall", name(leg.from), "your clan hall")
+    elseif k == "teleport" then
+      line("wait for teleport", name(leg.from) .. " #" .. leg.from, name(leg.to) .. " #" .. leg.to)
     elseif k == "gate" then
       local q = M.worldPos(leg.to)
       line("enter gate", name(leg.from), (M.worldgateZone(leg.to) or "?") .. (q and string.format(" [%d, %d]", q.x, q.y) or ""), "the worldgate")
@@ -22699,6 +22725,19 @@ function M.rejectTripExit(from, cmd, expected, actual)
   return true
 end
 
+function M.tripTeleportArrival(id)
+  local T = M.trip
+  local wait = T and T.teleport
+  if not wait or id == wait.from then return end
+  T.teleport = nil
+  if id ~= wait.to then
+    T.used[teleportKey(wait.from, wait.to)] = true
+    T.rest = nil
+    M.recordRouteFailure(wait.from, T.targets, {"timed teleport landed in #" .. id .. ", expected #" .. wait.to})
+  end
+  tempTimer(0.3, wait.continue)
+end
+
 function M.legStart(leg, T)
   T.leg = (T.leg or 0) + 1
   local mine = T.leg
@@ -22743,6 +22782,19 @@ function M.legStart(leg, T)
     end
     M.walkDirs(dirs, cont)
     if M.dirWalk then M.dirWalk.wildOnly = true end   -- (stepped into a place on the way: planned on from there)
+    return
+  elseif k == "teleport" then
+    local wait = {from = leg.from, to = leg.to, continue = cont}
+    T.teleport = wait
+    M.traceRouteStep("wait for teleport", leg.to)
+    tempTimer(30, function()
+      if M.trip ~= T or T.teleport ~= wait then return end
+      T.teleport = nil
+      T.used[teleportKey(leg.from, leg.to)] = true
+      T.rest = nil
+      M.recordRouteFailure(leg.from, T.targets, {"timed teleport to #" .. leg.to .. " did not fire"})
+      cont()
+    end)
     return
   elseif k == "step" then
     return M.walkDirs({ leg.cmd }, cont, leg.to)
@@ -27268,7 +27320,7 @@ end
 
 -- legs whose way the game picks (a run follows its roads, recall and gohall and rides land where they land, where
 -- is gives its path) - the bar shows them in another colour from Oven's own (walks, the wilds, a step)
-M.LEG_GAME = { run = true, recall = true, clan = true, gate = true, whereout = true, ride = true }
+M.LEG_GAME = { run = true, recall = true, clan = true, gate = true, teleport = true, whereout = true, ride = true }
 function M.actionStatus()
   local T = M.trip
   if T then return "GO", T.cur or "planning", T.curGame and C.plus or C.text end
