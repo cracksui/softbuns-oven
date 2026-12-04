@@ -4977,6 +4977,45 @@ def skill_progress_from_use_is_decorated():
 
 
 @test
+def status_shows_storage_counts_and_worker_fallback():
+    o = Oven()
+    home = Path(o.home)
+    (home / "map").mkdir(exist_ok=True)
+    (home / "map" / "autosave.dat").write_bytes(bytes(2048))
+    maps = home / "oven_maps"
+    maps.mkdir(exist_ok=True)
+    (maps / "alyria.bmp").write_bytes(bytes(4096))
+    o.lua("""
+      sbo.cfg.routeTrace = true
+      sbo.cfg.routeWorker = true
+      sbo.dbx("INSERT INTO items(name) VALUES ('a test hat')")
+      sbo.dbx("INSERT INTO item_stats(name,stat,value) VALUES ('a test hat','armor',2), ('a test hat','health',3)")
+      sbo.viewOut = function(lines)
+        local output = {}
+        for _, row in ipairs(lines) do
+          local text = {}
+          for _, segment in ipairs(row) do text[#text + 1] = segment[2] end
+          output[#output + 1] = table.concat(text)
+        end
+        STATUS = output
+      end
+      sbo.command("status")
+    """)
+    text = "\n".join(o.ev("STATUS").values())
+    assert "Rust unavailable · Lua fallback · trace on" in text
+    assert re.search(r"Mudlet map +2\.0 KiB", text)
+    assert re.search(r"World maps +1 · 4\.0 KiB", text)
+    assert re.search(r"\bitems +1\b", text)
+    assert re.search(r"\bitem_stats +2\b", text)
+    assert re.search(r"\bshops +0\b", text)
+    o.lua("""
+      sbo.routeWorker = {process = {isRunning = function() return true end}}
+      sbo.command("status")
+    """)
+    assert any("Rust running" in row for row in o.ev("STATUS").values())
+
+
+@test
 def colors_previews_live_skill_badge_and_configured_training_color():
     o = Oven()
     o.lua(r"""

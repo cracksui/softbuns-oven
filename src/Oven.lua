@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.207"
+M.version = "1.99.208"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -26179,10 +26179,94 @@ function M.rawUpgradeSearch(metric, args)
 end
 end)() end
 
+function M.showStatus()
+  local function bytes(path)
+    local f = io.open(path, "rb")
+    if not f then return nil end
+    local size = f:seek("end")
+    f:close()
+    return size
+  end
+  local function size(n)
+    if not n then return "missing" end
+    if n >= 1048576 then return string.format("%.1f MiB", n / 1048576) end
+    if n >= 1024 then return string.format("%.1f KiB", n / 1024) end
+    return n .. " B"
+  end
+  local function on(value) return value and "on" or "off" end
+  local width = M.cfg.window and M.viewCols() or columns("main")
+  local out = { header("status", "", width, "Oven " .. M.version .. " status") }
+  local function line(label, value)
+    out[#out + 1] = { { C.dim, string.format("%-16s", label) }, { C.text, value } }
+  end
+  local home = getMudletHomeDir()
+  local ready = bytes(home .. "/oven-route-worker") ~= nil and type(spawn) == "function"
+  local worker = M.routeWorker and M.routeWorker.process
+  local running
+  if worker then
+    local ok, state = pcall(worker.isRunning)
+    running = ok and state
+  end
+  line("Formatting", on(M.cfg.enabled))
+  local workerStatus = "off"
+  if M.cfg.routeWorker then
+    if running then workerStatus = "running"
+    elseif ready then workerStatus = "ready"
+    else workerStatus = "unavailable · Lua fallback" end
+  end
+  line("Route planner", "Rust " .. workerStatus .. " · trace " .. on(M.cfg.routeTrace))
+  local room = M.currentRoom()
+  line("Current room", room and ("#" .. room) or "unknown")
+  out[#out + 1] = {}
+  local conn = M.dbOpen()
+  local wal = bytes(M.dbFile .. "-wal")
+  line("SQLite", size(bytes(M.dbFile)) .. (wal and wal > 0 and (" · WAL " .. size(wal)) or "")
+    .. (not conn and " · unavailable" or ""))
+  line("Mudlet map", size(bytes(home .. "/map/autosave.dat")))
+  local maps, mapBytes, seen = 0, 0, {}
+  for _, map in ipairs(M.WORLD_FILES) do
+    if not seen[map.file] then
+      seen[map.file] = true
+      local n = bytes(home .. "/oven_maps/" .. map.file)
+      if n then maps, mapBytes = maps + 1, mapBytes + n end
+    end
+  end
+  line("World maps", maps .. " · " .. size(mapBytes))
+  line("Settings", size(bytes(M.settingsFile)))
+  line("Debug record", size(bytes(M.recordFile)) .. (M.rec and " · recording" or ""))
+  line("Raw samples", size(bytes(M.samplesFile)) .. " · capture " .. on(M.cfg.samples))
+  if conn then
+    out[#out + 1] = {}
+    out[#out + 1] = { { C.title, "SQLite rows" } }
+    local cells = {}
+    for _, t in ipairs(M.dbRows("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*' ORDER BY name")) do
+      local identifier = '"' .. t.name:gsub('"', '""') .. '"'
+      local row = M.dbRow("SELECT count(*) AS n FROM " .. identifier)
+      cells[#cells + 1] = { t.name, row and commas(tonumber(row.n)) or "?" }
+    end
+    local perLine = width >= 63 and 2 or 1
+    local rows = math.ceil(#cells / perLine)
+    for i = 1, rows do
+      local parts = {}
+      for j = 0, perLine - 1 do
+        local cell = cells[i + j * rows]
+        if cell then
+          parts[#parts + 1] = { C.dim, string.format("%-17s", cell[1]) }
+          parts[#parts + 1] = { C.num, string.format("%9s", cell[2]) }
+          parts[#parts + 1] = { C.text, "     " }
+        end
+      end
+      out[#out + 1] = parts
+    end
+  end
+  M.viewOut(out)
+end
+
 local function legacy(cmd) return M.legacyCommand(cmd) end
 
 -- each entry: name, args (shown), desc, run(rest); a group has subs (and may have run for no sub)
 M.CMDS = {
+  { name = "status", min = 3, desc = "show storage sizes, SQLite row counts and planner status", run = M.showStatus },
   { name = "go", args = "{what}|resume", desc = "to a trainer, shop, quest, NPC, place, room #, bookmark or where-is feature - the quickest estimated route",
     run = function(r)
       if r == "" then return say("sbo go {what}: a trainer, shop, quest, NPC name, room #, bookmark or signpost run") end
