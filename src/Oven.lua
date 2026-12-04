@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.212"
+M.version = "1.99.213"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -15929,7 +15929,8 @@ end
 
 function M.walkArrival(owner, room, nextRoom, advance)
   local trip = M.trip
-  if not (trip or owner.clicked) or not M.lastStatusPrompt or not M.inGame(M.lastStatusPrompt) then
+  if (trip and M.cfg.tripHeal == false) or not (trip or owner.clicked)
+      or not M.lastStatusPrompt or not M.inGame(M.lastStatusPrompt) then
     return advance()
   end
   if M.walkCheck and M.walkCheck.owner == owner and M.walkCheck.room == room then return end
@@ -15949,6 +15950,7 @@ function M.finishWalkArrival(check, view, timedOut)
   local trip, owner = check.trip, check.owner
   if M.mapRoom ~= check.room or (trip and M.trip ~= trip)
       or (M.walk ~= owner and M.dirWalk ~= owner) then return end
+  if trip and M.cfg.tripHeal == false then return check.advance() end
   local state = trip or owner
   local hp = M.walkVitals()
   if hp and state.legHP and hp < state.legHP then state.hitOnWalk = true end
@@ -27897,6 +27899,8 @@ M.SETTINGS = {
       M.saveSettings()
       if M.cfg.routeWorker then M.routeSnapshotSoon() else M.routeSnapshotReset() end
     end, "use the Rust snapshot planner and wilderness worker" },
+  { "go.heal", "Travel", BOOL, function() return onoff(M.cfg.tripHeal ~= false) end,
+    function(v) M.cfg.tripHeal = v == "on"; M.saveSettings() end, "pause to heal after taking damage during a walk" },
   { "go.rest", "Travel", BOOL, function() return onoff(M.cfg.tripRest ~= false) end,
     function(v) M.cfg.tripRest = (v == "on"); M.saveSettings()
       say("sbo go " .. (v == "on" and "rests when your stamina won't last the next run or walk" or "doesn't rest for stamina (a run cut short by exhaustion: it plans on from there)")) end,
