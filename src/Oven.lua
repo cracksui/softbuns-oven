@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.199"
+M.version = "1.99.200"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -16249,7 +16249,7 @@ function M.createMapPanel()
   end, 84)
   button("ovenMapZoomOut", "−", "zoom out", function() if M.mapMode == "world" then M.worldZoom(-1) else M.mapZoom(1.25) end end)
   button("ovenMapZoomIn", "+", "zoom in", function() if M.mapMode == "world" then M.worldZoom(1) else M.mapZoom(0.8) end end)
-  button("ovenMapCentre", "◎", "centre on you", function() if M.mapMode == "world" then M.worldFollow() else M.centerOn(M.mapRoom) end end)
+  button("ovenMapCentre", "◎", "centre on you", function() M.centerMapOnPlayer() end)
   button("ovenMapLayer", "⇅", "world map: the next layer, same place (Alyria → the underworld → Sigil's underground)", function()
     if M.mapMode ~= "world" then M.mapSetMode("world") end
     M.worldLayer()
@@ -18356,6 +18356,15 @@ end
 -- kills, loot picked up, your deaths (and your level then). Mudlet itself decides which
 -- room was clicked (its map selection), so it's always the right one.
 ---------------------------------------------------------------------------
+function M.centerMapOnPlayer()
+  M.mapSearchFocus = nil
+  if M.mapMode == "world" then
+    M.worldFollow()
+  elseif centerview then
+    M.centerOn(M.liveMapRoom())
+  end
+end
+
 function M.centerOn(id, search)
   if not id or not roomExists(id) then return end
   local here = M.liveMapRoom()
@@ -25786,6 +25795,7 @@ M.CMDS = {
     run = function(r)
       if r == "" then return say("sbo go {what}: a trainer, shop, quest, NPC name, room #, bookmark or signpost run") end
       if r:lower() == "stop" then return M.stopAll() end
+      M.centerMapOnPlayer()
       if r:lower() == "resume" then return M.goResume() end
       -- a friend (or a player Oven knows): ask their Oven where they are, then walk there
       local who = r:lower():match("^@?(%a+)$")

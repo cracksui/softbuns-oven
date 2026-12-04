@@ -4170,6 +4170,23 @@ def travel_uses_configured_ganuk_mayor_destination():
 
 
 @test
+def go_centers_map_on_the_player():
+    o = Oven()
+    o.lua("""
+      MAPSTUB({[100] = {}, [200] = {}})
+      gmcp.room = {info = {num = "100"}}
+      sbo.mapRoom, sbo.mapSearchFocus, sbo.mapMode = 200, 200, "local"
+      centerview = function(id) CENTERED = id end
+      sbo.mapRun = function() assert(CENTERED == 100 and not sbo.mapSearchFocus) end
+      sbo.command("go somewhere")
+      sbo.mapMode, sbo.mapSearchFocus = "world", 200
+      sbo.worldFollow = function() FOLLOWED = true end
+      sbo.goResume = function() assert(FOLLOWED and not sbo.mapSearchFocus) end
+      sbo.command("go resume")
+    """)
+
+
+@test
 def map_double_click_uses_live_room_after_preview():
     o = Oven()
     o.lua(r"""
