@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.195"
+M.version = "1.99.196"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -4083,7 +4083,7 @@ function M.questAct(a)
     -- find ▸: light up where it's been seen, and go to the latest sighting (sbo go's trip, y/n for a long one)
     if a.find then
       local room = M.mapHighlightAll(a.find)
-      if room and not a.markOnly and room ~= M.mapRoom then M.goTo(room) end
+      if room and not a.markOnly and room ~= M.mapRoom then M.goTo(room, nil, nil, nil, true) end
       return
     end
     if a.master then return M.questGoMaster(a.id, a.markOnly) end
@@ -4499,7 +4499,7 @@ function M.questGo(id)
       qid, ph.n, ph.text, #names > 0 and ("'" .. table.concat(names, "' / '") .. "'") or "it"))
   end
   M.say(string.format("#%s step %d → %s · %s #%d", qid, ph.n, why or "?", getRoomName(room) or "?", room))
-  M.goTo(room)
+  M.goTo(room, nil, nil, nil, true)
 end
 
 -- "Locate and deliver a T-bone steak to Taron, Lord Vendredi's assistant": where the recipient is
@@ -4613,7 +4613,7 @@ function M.questGoMaster(id, markOnly)
   if room then
     if markOnly then return M.mapShow(room) end
     M.say(string.format("#%s → %s · %s #%d (%s)", id, who or "the questmaster", getRoomName(room) or "?", room, why))
-    return M.goTo(room)
+    return M.goTo(room, nil, nil, nil, true)
   end
   if not who then return M.say("quest " .. id .. ": Oven doesn't know who gave it (quest info " .. id .. " says)") end
   if markOnly then return M.mapHighlightAll(bare(who)) end
@@ -4651,7 +4651,7 @@ function M.questGoStep(id, n, which, markOnly)
   end
   if markOnly then return M.mapShow(room) end
   M.say(string.format("#%s step %d%s → %s · %s #%d", id, ph.n, ph.done and " (done)" or "", why or "?", getRoomName(room) or "?", room))
-  M.goTo(room)
+  M.goTo(room, nil, nil, nil, true)
 end
 
 function M.questRefresh(id)
@@ -19919,8 +19919,10 @@ end
 
 -- sbo go, the go ▸ links, a double-click on the map: the plan to the cheapest of the targets (a room, or a list);
 -- a walk inside the place you're in just goes, anything more is shown and asked first ("y" goes, "n" stays)
-function M.goTo(id, arrived, onNoRoute, goalName) return M.withPathMemo(M.goToNow, id, arrived, onNoRoute, goalName) end
-function M.goToNow(targets, arrived, onNoRoute, goalName)
+function M.goTo(id, arrived, onNoRoute, goalName, preferNearbyWalk)
+  return M.withPathMemo(M.goToNow, id, arrived, onNoRoute, goalName, preferNearbyWalk)
+end
+function M.goToNow(targets, arrived, onNoRoute, goalName, preferNearbyWalk)
   if type(targets) ~= "table" then targets = { targets } end
   local here = M.mapRoom or M.currentRoom()
   if not here then
@@ -19933,19 +19935,22 @@ function M.goToNow(targets, arrived, onNoRoute, goalName)
   local plan, fallback
   local trace = {}
   local gold = M.travelFunds()
-  for first = 1, #targets, M.GO_CANDIDATES do
-    local batch = {}
-    for i = first, math.min(first + M.GO_CANDIDATES - 1, #targets) do batch[#batch + 1] = targets[i] end
-    local ok, result = pcall(M.planTrip, here, batch, M.goNoGates and { noGates = true } or {}, trace)
-    if not ok then
-      trace[#trace + 1] = "planner error: " .. tostring(result)
-      M.recordRouteFailure(here, targets, trace)
-      if arrived then arrived() end
-      return say("couldn't plan the trip: " .. tostring(result))
-    end
-    if result then
-      if not gold or (result.gold or 0) <= gold then plan = result; break end
-      fallback = fallback or result
+  if preferNearbyWalk and #targets == 1 then plan = M.nearbyMappedWalk(here, targets[1]) end
+  if not plan then
+    for first = 1, #targets, M.GO_CANDIDATES do
+      local batch = {}
+      for i = first, math.min(first + M.GO_CANDIDATES - 1, #targets) do batch[#batch + 1] = targets[i] end
+      local ok, result = pcall(M.planTrip, here, batch, M.goNoGates and { noGates = true } or {}, trace)
+      if not ok then
+        trace[#trace + 1] = "planner error: " .. tostring(result)
+        M.recordRouteFailure(here, targets, trace)
+        if arrived then arrived() end
+        return say("couldn't plan the trip: " .. tostring(result))
+      end
+      if result then
+        if not gold or (result.gold or 0) <= gold then plan = result; break end
+        fallback = fallback or result
+      end
     end
   end
   plan = plan or fallback
@@ -21462,6 +21467,19 @@ function M.gridLegCost(mapName, x0, y0, x1, y1, G)
   local rooms = direct + (#way - 1 - blocksDirect) * B
   return stamina * rooms / ((#way - 1) * B), rooms
 end
+local function gridDirections(G, seg, maxDirs)
+  local w = G.w
+  local names = {}
+  for d, v in pairs(M.WILD_STEP) do names[v[1] .. "," .. v[2]] = d end
+  local dirs, stamina = {}, 0
+  for j = 2, #seg do
+    if maxDirs and #dirs >= maxDirs then break end
+    local p, q = seg[j - 1], seg[j]
+    stamina = stamina + G.cost(q)
+    dirs[#dirs + 1] = names[(q % w - p % w) .. "," .. ((q - q % w) / w - (p - p % w) / w)]
+  end
+  return dirs, stamina
+end
 -- Search cell by cell within a corridor around the coarse path, widening it if needed.
 -- Trip walks use step count first. The default minimizes stamina.
 local function gridLegPath(mapName, x0, y0, x1, y1, maxDirs, quick, noSailing, G)
@@ -21501,22 +21519,32 @@ local function gridLegPath(mapName, x0, y0, x1, y1, maxDirs, quick, noSailing, G
     if seg then break end
   end
   if not seg then return nil end
-  local names = {}
-  for d, v in pairs(M.WILD_STEP) do names[v[1] .. "," .. v[2]] = d end
-  local dirs, stamina = {}, 0
-  for j = 2, #seg do
-    if maxDirs and #dirs >= maxDirs then break end
-    local p, q = seg[j - 1], seg[j]
-    stamina = stamina + G.cost(q)
-    dirs[#dirs + 1] = names[(q % w - p % w) .. "," .. ((q - q % w) / w - (p - p % w) / w)]
-  end
-  return dirs, stamina
+  return gridDirections(G, seg, maxDirs)
 end
 
 function M.gridLegDirs(mapName, x0, y0, x1, y1, maxDirs, quick, noSailing)
   local dirs = gridLegPath(mapName, x0, y0, x1, y1, maxDirs, quick, noSailing)
   return dirs
 end
+
+M.TRIP_WILD_STEPS = 120
+local function shortWildPath(G, x0, y0, x1, y1)
+  local w, h, limit = G.w, G.h, M.TRIP_WILD_STEPS
+  if x0 < 0 or x0 >= w or y0 < 0 or y0 >= h or x1 < 0 or x1 >= w or y1 < 0 or y1 >= h then return end
+  local from, to = y0 * w + x0, y1 * w + x1
+  if not G.cost(to) then return end
+  -- A cell is useful only if it could be part of a walk within the step limit.
+  local function cost(i)
+    local x = i % w
+    local y = (i - x) / w
+    local before = math.max(math.abs(x - x0), math.abs(y - y0))
+    local after = math.max(math.abs(x - x1), math.abs(y - y1))
+    if before + after <= limit then return M.gridTravelWeight(G.cost(i)) end
+  end
+  local _, seg = M.astar(w, h, cost, from, to, 1, (limit + 1)^2, G.moves)
+  if seg and #seg - 1 <= limit then return gridDirections(G, seg) end
+end
+
 
 -- every gate Oven knows: { wild, room, cmd (the step in), out (the step out) } - the ones on the map (a place's
 -- room with an exit into a room of the wilds), and the ones learned crossing (for places the map has no such
@@ -21908,6 +21936,27 @@ function M.planTrip(here, targets, used, trace)
   if fallback and (not plan or fallback.gold <= gold) then return fallback end
   return plan
 end
+function M.nearbyMappedWalk(here, target)
+  target = tonumber(target)
+  if not target or here == target or M.isWildRoom(here) or M.isWildRoom(target)
+      or not roomExists(here) or not roomExists(target) then return end
+  local area = getRoomArea(here)
+  if not area or getRoomArea(target) ~= area or not getPath(here, target) then return end
+  local n = #speedWalkDir
+  if n == 0 or n > 20 then return end
+  local tree, from = {}, here
+  for i, dir in ipairs(speedWalkDir) do
+    local to = tonumber(speedWalkPath[i])
+    if not to or not M.DIR_OPP[dir] or getRoomArea(to) ~= area then return end
+    tree[to], from = {from, dir}, to
+  end
+  local cost, seconds = n * M.terrainTypical(M.terrainCosts()), n * M.TRIP_WALK_SECONDS
+  local stamina = M.cfg.tripRest ~= false and not M.mounted() and M.stNow()
+  if stamina then seconds = seconds + math.max(0, cost - stamina) / M.TRIP_REST_RATE end
+  return {legs = {{kind = "walk", from = here, to = target, tree = tree, n = n, cost = cost, seconds = seconds}},
+    cost = cost, seconds = seconds, gold = 0}
+end
+
 function M.planTripOnce(here, targets, used, trace)
   here = tonumber(here)
   if not here then return nil end
@@ -22081,14 +22130,16 @@ function M.planTripOnce(here, targets, used, trace)
       if not isTarget[r1] then local d, t = M.mapSteps(r1, true, a1, used); walks(r1, d, true, t) end
     end
   end
-  -- the wilds: every two of its key cells on the same map, guessed by their distance until costed
+  -- Short wilderness connectors on the same map, checked only on candidate routes.
   local wilds = {}
   for id, n in pairs(nodes) do if n.wild and n.map then wilds[#wilds + 1] = n end end
   for _, p in ipairs(wilds) do
     for _, q in ipairs(wilds) do
       if p ~= q and p.map == q.map then
         local n = math.max(math.abs(p.x - q.x), math.abs(p.y - q.y))
-        edge(p.id, q.id, 0, { kind = "wild", map = p.map, n = n, guess = true })
+        if n <= M.TRIP_WILD_STEPS then
+          edge(p.id, q.id, 0, { kind = "wild", map = p.map, n = n, guess = true })
+        end
       end
     end
   end
@@ -22160,7 +22211,7 @@ function M.planTripOnce(here, targets, used, trace)
         G[p.map] = G[p.map] or M.gridCosts(p.map, used.noSailing) or false
         local dirs, st
         if G[p.map] and G[p.map].img then
-          dirs, st = gridLegPath(p.map, p.x, p.y, q.x, q.y, nil, true, used.noSailing, G[p.map])
+          dirs, st = shortWildPath(G[p.map], p.x, p.y, q.x, q.y)
         end
         leg.guess = nil
         if dirs and #dirs > 0 then
@@ -22170,7 +22221,8 @@ function M.planTripOnce(here, targets, used, trace)
           if trace then
             trace[#trace + 1] = string.format("wild leg #%d (%s,%s) -> #%d (%s,%s) on %s: %s",
               p.id, tostring(p.x), tostring(p.y), q.id, tostring(q.x), tostring(q.y), p.map,
-              G[p.map] and G[p.map].img and "no traversable path found" or "terrain map unavailable")
+              G[p.map] and G[p.map].img and "no traversable path found within " .. M.TRIP_WILD_STEPS .. " steps"
+                or "terrain map unavailable")
           end
         end
       elseif leg.kind == "run" and leg.unmeasured and not leg.roadChecked then

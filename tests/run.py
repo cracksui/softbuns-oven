@@ -1104,13 +1104,13 @@ def go_always_has_a_plan_on_foot():
       sbo.worldPos = function(id) id = tonumber(id)
         if id >= 1000000 then local v = id - 1060834 return { map = 'Alyria', x = v % 2300, y = math.floor(v / 2300) } end
         if AREA[id] == 'Rune' then return { map = 'Alyria', x = 705, y = 763 } end
-        if AREA[id] == 'Rigel' then return { map = 'Alyria', x = 801, y = 545 } end end
+        if AREA[id] == 'Rigel' then return { map = 'Alyria', x = 751, y = 705 } end end
       function WILD(x, y) return tostring(1060834 + y * 2300 + x) end""")
     # a gate learned from GMCP's exits, however you moved (nothing typed): going out of Rune, and into Rigel
     o.lua("""sbo.gateNote({ num = '10490', wilds = 'false', exits = { n = WILD(684, 760) }, coord = { name = 'Alyria', x = 705, y = 763 } },
                    { num = WILD(684, 760), wilds = 'true', exits = { s = '10490' }, coord = { name = 'Alyria', x = 684, y = 760 } })
-      sbo.gateNote({ num = WILD(798, 564), wilds = 'true', exits = { n = '61910' }, coord = { name = 'Alyria', x = 798, y = 564 } },
-                   { num = '61910', wilds = 'false', exits = { s = WILD(798, 564) }, coord = { name = 'Alyria', x = 801, y = 545 } })""")
+      sbo.gateNote({ num = WILD(748, 724), wilds = 'true', exits = { n = '61910' }, coord = { name = 'Alyria', x = 748, y = 724 } },
+                   { num = '61910', wilds = 'false', exits = { s = WILD(748, 724) }, coord = { name = 'Alyria', x = 751, y = 705 } })""")
     g = o.ev("sbo.gatesOf('Rune')[1]")
     eq((g.room, g.x, g.y, g.cmd, g.out), (10490, 684, 760, "s", "n"), "Rune's gate: in s, out n")
     g = o.ev("sbo.gatesOf('Rigel')[1]")
@@ -1129,9 +1129,9 @@ def go_always_has_a_plan_on_foot():
                    { num = WILD(900, 900), wilds = 'true', exits = { n = WILD(900, 899) }, coord = { name = 'Alyria', x = 900, y = 900 } })"""), None, "not a gate")
     kinds = lambda: [l.kind for l in o.ev("P.legs").values()]
     # from the wilds: through the wilds to the gate, in, on inside
-    o.lua("gmcp.room = { info = { num = WILD(1814, 255), wilds = 'true' } }; P = sbo.planTrip(tonumber(WILD(1814, 255)), { 61834 }, {})")
+    o.lua("gmcp.room = { info = { num = WILD(814, 755), wilds = 'true' } }; P = sbo.planTrip(tonumber(WILD(814, 755)), { 61834 }, {})")
     eq(kinds(), ["wild", "step", "walk"], "the wilds, the gate, inside")
-    eq((o.ev("P.legs[1].to"), o.ev("P.legs[2].cmd"), o.ev("P.legs[2].to")), (int(o.ev("WILD(798, 564)")), "n", 61910), "in at the South Gate")
+    eq((o.ev("P.legs[1].to"), o.ev("P.legs[2].cmd"), o.ev("P.legs[2].to")), (int(o.ev("WILD(748, 724)")), "n", 61910), "in at the South Gate")
     # from in a town: out its gate first
     o.lua("gmcp.room = { info = { num = '10500', wilds = 'false' } }; P = sbo.planTrip(10500, { 61834 }, {})")
     eq(kinds()[:3], ["walk", "step", "wild"], "to Rune's gate, out, the wilds")
@@ -1157,20 +1157,20 @@ def go_always_has_a_plan_on_foot():
       sbo.mapRoomId = function() return tonumber(WILD(704, 764)) end; sbo.onRoom()""")
     assert o.ev("SENT[4]") in ("ne", "n", "e"), o.ev("SENT[4]")
     o.lua("""CONT = 0; TC = sbo.tripContinue; sbo.tripContinue = function() CONT = CONT + 1 end
-      sbo.mapRoom = 61900; gmcp.room = { info = { num = '61900', wilds = 'false', coord = { name = 'Alyria', x = 801, y = 545 } } }
+      sbo.mapRoom = 61900; gmcp.room = { info = { num = '61900', wilds = 'false', coord = { name = 'Alyria', x = 751, y = 705 } } }
       sbo.mapRoomId = function() return 61900 end; sbo.onRoom()""")
     eq((o.ev("sbo.dirWalk"), o.ev("CONT")), (None, 1), "in the town: the walk stops, the trip goes on from there")
     o.lua("sbo.tripContinue = TC; sbo.trip = nil")
     # the gates in the recordings: learned once
     home = o.L.globals().OVEN_TEST_HOME
     open(home + "/oven_record.txt", "w").write(
-        '@gmcp room.info = {["num"]="61834",["zone"]="Rigel",["exits"]={["n"]="%s",["door"]={}},["coord"]={["x"]=801,["name"]="Alyria",["y"]=545},["wilds"]="false"}\n'
-        '@gmcp room.info = {["num"]="%s",["zone"]="Alyria",["exits"]={["s"]="61834"},["coord"]={["x"]=801,["name"]="Alyria",["y"]=544},["wilds"]="true"}\n'
-        % (o.ev("WILD(801, 544)"), o.ev("WILD(801, 544)")))
+        '@gmcp room.info = {["num"]="61834",["zone"]="Rigel",["exits"]={["n"]="%s",["door"]={}},["coord"]={["x"]=751,["name"]="Alyria",["y"]=705},["wilds"]="false"}\n'
+        '@gmcp room.info = {["num"]="%s",["zone"]="Alyria",["exits"]={["s"]="61834"},["coord"]={["x"]=751,["name"]="Alyria",["y"]=704},["wilds"]="true"}\n'
+        % (o.ev("WILD(751, 704)"), o.ev("WILD(751, 704)")))
     o.lua("sbo.cfg.gates1 = nil")
     eq(o.ev("sbo.gateImport()"), 1, "one gate from the recording")
     g = o.ev("sbo.gatesOf('Rigel')[1]")
-    eq((g.room, g.y, g.cmd, g.out), (61834, 544, "s", "n"), "the North Gate")
+    eq((g.room, g.y, g.cmd, g.out), (61834, 704, "s", "n"), "the North Gate")
     eq(o.ev("sbo.gateImport()"), 0, "once")
 
 
@@ -1202,9 +1202,9 @@ def go_runs_to_the_signpost_nearest_first():
       sbo.dbx("INSERT OR REPLACE INTO entrances (wild, room, cmd, map, x, y, t) VALUES (%s, 917755, 'n', 'Alyria', 2044, 151, 0)", WILD(2044, 151))
       sbo.dbx("INSERT OR REPLACE INTO entrances (wild, room, cmd, map, x, y, t) VALUES (%s, 12000, 'n', 'Alyria', 300, 301, 0)", WILD(300, 301))
       sbo.entranceRows = nil
-      -- a signpost 414 rooms from it, reached by a run from where you are
-      HUB = WILD(1630, 552)
-      sbo.signpostPoints = function() return { { room = HUB, x = 1630, y = 552, map = 'Alyria' }, { room = WILD(100, 100), x = 100, y = 100, map = 'Alyria' } } end
+      -- a signpost 42 rooms from it, reached by a run from where you are
+      HUB = WILD(2010, 175)
+      sbo.signpostPoints = function() return { { room = HUB, x = 2010, y = 175, map = 'Alyria' }, { room = WILD(100, 100), x = 100, y = 100, map = 'Alyria' } } end
       sbo.tripEdges = function() return { { from = 61834, to = HUB, run = 'the north' } } end
       sbo.signLabel = function(r) return 'signpost ' .. r end
       gmcp.room = { info = { num = '61834', wilds = 'false' } }""")
@@ -2095,7 +2095,7 @@ def travel_by_ganuk():
     o.lua("""CHAIN(6, { 384334 }, 'x'); CHAIN(3, { 1900988 }, 'x'); CHAIN(3, { 1500000 }, 'x'); CHAIN(1, { 10490, 10491, 10495 }, 'e')
       CHAIN(3, { 1558194 }, 'x'); EX[384334] = { { 'n', 1558194 } }
       sbo.cfg.clanHall = 384334
-      POS = { [384334] = { map = 'Alyria', x = 560, y = 216 }, [1558194] = { map = 'Alyria', x = 560, y = 215 }, [1900988] = { map = 'Alyria', x = 654, y = 365 }, [1500000] = { map = 'Alyria', x = 560, y = 150 } }
+      POS = { [384334] = { map = 'Alyria', x = 560, y = 264 }, [1558194] = { map = 'Alyria', x = 560, y = 263 }, [1900988] = { map = 'Alyria', x = 654, y = 365 }, [1500000] = { map = 'Alyria', x = 560, y = 150 } }
       sbo.worldPos = function(r) return POS[tonumber(r)] end
       sbo.signposts = function() return { { room = 1900988, dests = { rune = 'south' } }, { room = 1500000, dests = { civmar = 'north' } } } end
       sbo.cfg.runs = { names = { rune = {} }, ends = { rune = 10490 }, endsFixed = 1 }
@@ -2110,7 +2110,7 @@ def travel_by_ganuk():
     o.lua("sbo.goAnswer('y'); runTimers()")
     eq(o.ev("SENT[#SENT]"), "clan gohall", "first the hall")
     o.lua("""sbo.cfg.recallReadyAt = nil
-      gmcp.room = { info = { num = '384334', wilds = 'false', exits = { n = '1558194' }, coord = { name = 'Alyria', x = 560, y = 216 } } }
+      gmcp.room = { info = { num = '384334', wilds = 'false', exits = { n = '1558194' }, coord = { name = 'Alyria', x = 560, y = 264 } } }
       sbo.mapRoomId = function() return 384334 end; sbo.onRoom(); runTimers()""")
     eq(o.ev("SENT[#SENT]"), "n", "in the hall, as planned: straight out (no recall list - the approved plan goes on)")
     o.lua("sbo.cfg.recallReadyAt = os.time() + 10^9; sbo.dirWalk = nil; sbo.trip = nil")
@@ -7662,6 +7662,44 @@ def go_compares_bank_funded_ganuk_fare_with_worldgate():
       gmcp.char.worth.bank = 3624
       plan = sbo.planTrip(1, {9}, {})
       assert(#plan.legs == 2 and plan.legs[2].kind == "gate" and plan.gold == 0)
+    """)
+
+
+@test
+def nearby_quest_go_skips_world_planning():
+    o = Oven()
+    o.lua(r"""
+      MAPSTUB({[1] = {e = 2}, [2] = {}})
+      getRoomArea = function() return 1 end
+      getRoomAreaName = function() return "Rune" end
+      getRoomName = function(id) return "Room " .. id end
+      sbo.mapRoom = 1
+      sbo.quests["42"] = {phases = {{n = 1, text = "Journey to Room 2."}}}
+      sbo.gmcpQuestRoom = function() return 2 end
+      sbo.planTrip = function() error("nearby quest walk reached the world planner") end
+      sbo.tripStart = function(_, _, _, _, _, plan)
+        assert(plan.legs[1].to == 2 and plan.legs[1].n == 1)
+        LOCAL_WALK = true
+      end
+      sbo.questGoStep("42", 1)
+      runTimers()
+      assert(LOCAL_WALK)
+    """)
+
+
+@test
+def go_does_not_search_long_wilderness_shortcuts():
+    o = Oven()
+    o.lua("""
+      local start, goal = 1000100, 1000800
+      roomExists = function() return false end
+      sbo.worldPos = function(id) return {map = "Alyria", x = id - 1000000, y = 0} end
+      sbo.allGates = function() return {} end
+      sbo.signposts = function() return {} end
+      sbo.tripEdges = function() return {} end
+      sbo.worldgateCells = function() end
+      sbo.astar = function() error("a 700-room shortcut should never reach A*") end
+      assert(not sbo.planTrip(start, {goal}, {}))
     """)
 
 
