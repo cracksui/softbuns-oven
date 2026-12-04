@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.196"
+M.version = "1.99.197"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -19977,6 +19977,10 @@ function M.goToNow(targets, arrived, onNoRoute, goalName, preferNearbyWalk)
     local hp, tp = M.worldPos(here), M.worldPos(targets[1])
     if hp and tp and hp.map ~= tp.map then
       return say(string.format("no way known from %s to %s yet - take a portal or gate between them once and Oven learns it", hp.map, tp.map))
+    end
+    if roomExists(targets[1]) then
+      return say("no known route from " .. nm(here) .. " (#" .. here .. ") to "
+        .. nm(targets[1]) .. " (#" .. targets[1] .. ") · destination is on the map")
     end
     return say("no way found to " .. nm(targets[1]) .. " - Oven can't place it on the map or the world map")
   end
