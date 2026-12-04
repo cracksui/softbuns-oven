@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.211"
+M.version = "1.99.212"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -12724,6 +12724,33 @@ local function recOpen()
   return io.open(M.recordFile, "a")
 end
 
+-- Timing samples are kept with the trip and written with its debug record.
+function M.routeRuntimeClock()
+  if not M.cfg.routeTrace or not M.trip then return end
+  M.routeRuntime = M.trip.runtime or {}
+  M.trip.runtime = M.routeRuntime
+  return now()
+end
+
+function M.routeRuntimeNote(phase, started)
+  if not started or not M.routeRuntime then return end
+  local elapsed = math.max(0, now() - started) * 1000
+  local sample = M.routeRuntime[phase]
+  if not sample then sample = {n = 0, total = 0, peak = 0}; M.routeRuntime[phase] = sample end
+  sample.n, sample.total = sample.n + 1, sample.total + elapsed
+  sample.peak = math.max(sample.peak, elapsed)
+end
+
+function M.routeRuntimeLines()
+  local lines = {}
+  for phase, sample in pairs(M.routeRuntime or {}) do
+    lines[#lines + 1] = string.format("@route runtime %s · %d calls · total %.1f ms · avg %.1f ms · max %.1f ms",
+      phase, sample.n, sample.total, sample.total / sample.n, sample.peak)
+  end
+  table.sort(lines)
+  return lines
+end
+
 -- write the window's blocks not saved yet; returns how many
 function M.windowSave(reason)
   local W, cur, out = M.win, M.recCur, {}
@@ -12742,6 +12769,8 @@ function M.windowSave(reason)
   local f = recOpen()
   if not f then return 0 end
   f:write("##### saved " .. os.date("%Y-%m-%d %H:%M:%S") .. " (" .. (reason or "sbo debug record save") .. ") | Oven " .. M.version .. "\n")
+  local runtime = M.routeRuntimeLines()
+  if #runtime > 0 then f:write(table.concat(runtime, "\n"), "\n\n") end
   f:write(table.concat(out))
   f:write("##### end\n\n")
   f:close()
@@ -12856,6 +12885,7 @@ function M.recordLine(l, prompt)
   -- a block ends at the prompt; if no prompt has come for a long while (it isn't recognised yet),
   -- a blank line ends it, so kills and loot are still read promptly
   if not prompt and #cur.lines < REC_BLOCK_LINES and not (#cur.lines >= 60 and not l:match("%S")) then return end
+  local runtime = M.routeRuntimeClock()
   pcall(M.gmcpWatch)
   local W = M.win
   if cur.savedLines then
@@ -12872,7 +12902,10 @@ function M.recordLine(l, prompt)
               room = M.currentRoom and M.currentRoom(), gmcp = gmcpChanges() }
   M.recCur = { lines = {}, cmds = {} }
   b.prompt = prompt
+  M.routeRuntimeNote("recording", runtime)
+  local read = M.routeRuntimeClock()
   pcall(M.onBlock, b)
+  M.routeRuntimeNote("prompt readers", read)
   W.seq = W.seq + 1
   b.seq = W.seq
   keepRecordBlock(b)
@@ -15118,9 +15151,11 @@ function M.onLineWork()
   if M.tempMap then pcall(M.tempNoteLine, line) end
   -- the game's mini-map in the wilds: what each colour of the world map is
   if (M.mmRows or (M.worldHere and M.worldHere.wild)) then
+    local runtime = M.routeRuntimeClock()
     local d
     if M.worldMapRowLike(line) then local okD, dd = pcall(function() selectCurrentLine(); local x = copy2decho(); deselect(); return x end); d = okD and dd or nil end
     pcall(M.worldMapLine, line, d)
+    M.routeRuntimeNote("minimap input", runtime)
   end
   if line:find("takes your payment and hands you", 1, true) then pcall(M.noteBought, line) end
   if line:find("too low a level to wear it", 1, true) then pcall(M.noteWearLevel, line) end
@@ -15898,16 +15933,19 @@ function M.walkArrival(owner, room, nextRoom, advance)
     return advance()
   end
   if M.walkCheck and M.walkCheck.owner == owner and M.walkCheck.room == room then return end
-  local arrival = {owner = owner, trip = trip, room = room, nextRoom = nextRoom, advance = advance}
+  local arrival = {owner = owner, trip = trip, room = room, nextRoom = nextRoom, advance = advance,
+    timing = M.routeRuntimeClock()}
   M.walkCheck = arrival
-  tempTimer(5, function()
-    if M.walkCheck == arrival then M.finishWalkArrival(arrival) end
+  arrival.timer = tempTimer(5, function()
+    if M.walkCheck == arrival then M.finishWalkArrival(arrival, nil, true) end
   end)
 end
 
-function M.finishWalkArrival(check, view)
+function M.finishWalkArrival(check, view, timedOut)
   if M.walkCheck ~= check then return end
   M.walkCheck = nil
+  if check.timer and not timedOut then killTimer(check.timer) end
+  M.routeRuntimeNote(timedOut and "walk prompt timeout" or "room to walk prompt", check.timing)
   local trip, owner = check.trip, check.owner
   if M.mapRoom ~= check.room or (trip and M.trip ~= trip)
       or (M.walk ~= owner and M.dirWalk ~= owner) then return end
@@ -15954,10 +15992,14 @@ function M.onRoom()
   M.mapRoom = id
   local last = M.lastRoute
   if last and not last.status and last.trace then last.trace.reported = id end
+  local mapTime = M.routeRuntimeClock()
   pcall(M.worldOnRoom)
   if previous ~= id then M.mapSearchFocus = nil end
-  if roomExists(id) and not (M.mapSearchFocus and roomExists(M.mapSearchFocus)) then M.centerOn(id) end
+  if M.mapMode ~= "world" and roomExists(id) and not (M.mapSearchFocus and roomExists(M.mapSearchFocus)) then
+    M.centerOn(id)
+  end
   pcall(M.drawMapHeader)
+  M.routeRuntimeNote("room map update", mapTime)
   local info = M.gmcpGet and M.gmcpGet("room.info")
   local w, W, T = M.walk, M.dirWalk, M.trip
   if previous ~= id and (T or (w and w.clicked)) and (w or W)
@@ -16271,7 +16313,9 @@ function M.traceRouteStep(cmd, expected)
   if not M.tripPg or M.routeTraceTimer then return end
   M.routeTraceTimer = tempTimer(0.3, function()
     M.routeTraceTimer = nil
+    local drawTime = M.routeRuntimeClock()
     pcall(M.drawTripPanel)
+    M.routeRuntimeNote("route panel render", drawTime)
   end)
 end
 
@@ -17645,7 +17689,9 @@ function M.worldDraw()
   M.worldDrawAt = getEpoch()
   M.worldDrawTimer = tempTimer(0.05, function()
     M.worldDrawTimer = nil
+    local drawTime = M.mapMode == "world" and M.routeRuntimeClock()
     local ok, err = pcall(M.worldDrawNow)
+    M.routeRuntimeNote("world map render", drawTime)
     -- a failure is shown, not swallowed: in the map's status line, and the debug window
     if not ok then
       M.worldDrawErr = tostring(err)
@@ -18140,7 +18186,12 @@ function M.mapSetMode(mode, auto)
     end
   end
   M.mapMode = mode
-  if not auto then M.cfg.mapMode = mode; M.saveSettings() end
+  if not auto then
+    local info = type(gmcp) == "table" and gmcp.room and gmcp.room.info
+    M.worldManualLocal = mode == "local" and type(info) == "table" and tostring(info.wilds) == "true"
+    M.cfg.mapMode = mode
+    M.saveSettings()
+  end
   if M.worldLabel then
     if mode == "world" then M.worldLabel:show(); if M.mapWidget then M.mapWidget:hide() end
     else M.worldLabel:hide(); if M.mapWidget then M.mapWidget:show() end end
@@ -18151,10 +18202,11 @@ function M.mapSetMode(mode, auto)
 end
 
 -- a room change: the world map follows; into the wilds it switches to World, back in a town to Local
-function M.worldOnRoom()
+function M.worldOnRoom(startingTravel)
   local info = type(gmcp) == "table" and gmcp.room and gmcp.room.info
   pcall(M.worldNote, info)
-  local wild = M.worldHere and M.worldHere.wild
+  local wild = type(info) == "table" and info.wilds ~= nil and tostring(info.wilds) == "true"
+  if type(info) ~= "table" or info.wilds == nil then wild = M.worldWasWild end
   if M.tempMap and M.tempMap.rooms[M.mapRoom] then wild = false end
   -- onto another map (a portal, a worldgate - not just under it): the map follows you there
   local onMap = M.worldHere and M.worldHere.map
@@ -18166,8 +18218,15 @@ function M.worldOnRoom()
     M.worldSignPositions = nil
     M.worldLastMap = onMap
   end
-  if M.cfg.mapWorldAuto ~= false and M.worldWasWild ~= nil and wild ~= M.worldWasWild then
-    M.mapSetMode(wild and "world" or "local", true)
+  if wild == false then M.worldManualLocal = nil end
+  if M.cfg.mapWorldAuto ~= false then
+    local mode
+    if wild and not M.worldManualLocal and (startingTravel or M.trip or wild ~= M.worldWasWild) then
+      mode = "world"
+    elseif wild == false and M.worldWasWild then
+      mode = "local"
+    end
+    if mode and mode ~= M.mapMode then M.mapSetMode(mode, true) end
   end
   M.worldWasWild = wild
   if M.mapMode == "world" then M.worldDraw() end
@@ -23432,6 +23491,7 @@ end
 
 -- going: the first leg of the plan from where you are; when it's done, planned again from there
 function M.tripStart(targets, approval, preview, arrived, goalName, plan)
+  M.routeRuntime = nil
   if type(targets) ~= "table" then targets = { targets } end
   M.trip = { targets = targets, target = targets[1], used = {}, legs = 0, approval = approval, route = preview, routeDone = {},
     arrived = arrived, started = now(), goalName = goalName }
@@ -23440,6 +23500,7 @@ function M.tripStart(targets, approval, preview, arrived, goalName, plan)
   end
   M.lastRoute = { target = targets[1], route = preview or {}, done = M.trip.routeDone,
     goalName = goalName, targets = goalName and targets or nil }
+  pcall(M.worldOnRoom, true)
   if preview then pcall(M.drawTripPanel, M.trip, true) end
   M.tripContinue()
 end
@@ -26752,6 +26813,7 @@ M.CMDS = {
     run = function(r)
       if r == "" then return say("sbo go {what}: a trainer, shop, quest, NPC name, room #, bookmark or signpost run") end
       if r:lower() == "stop" then return M.stopAll() end
+      pcall(M.worldOnRoom, true)
       M.centerMapOnPlayer()
       if r:lower() == "resume" then return M.goResume() end
       -- a friend (or a player Oven knows): ask their Oven where they are, then walk there

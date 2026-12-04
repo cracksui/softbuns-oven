@@ -1809,6 +1809,39 @@ def world_natural_colours():
 
 
 @test
+def wilderness_travel_uses_one_mapper():
+    o = Oven()
+    o.lua("""
+      MAPSTUB({[100] = {}, [101] = {}, [102] = {}, [200] = {}})
+      sbo.cfg.map = true; sbo.cfg.mapPanel = true; sbo.createMapPanel()
+      sbo.worldNote = function() end
+      sbo.tripContinue = function() end
+      local centered = {}
+      sbo.centerOn = function(id) centered[#centered + 1] = id end
+      local function at(id, wild)
+        gmcp = {room = {info = {num = tostring(id), wilds = wild}}}
+        sbo.onRoom()
+      end
+      at(100, "true")
+      sbo.mapSetMode("local", true)
+      sbo.tripStart({200})
+      assert(sbo.mapMode == "world")
+      at(101, "true")
+      assert(#centered == 0)
+      sbo.mapSetMode("local", true)
+      at(102, "true")
+      assert(sbo.mapMode == "world" and #centered == 0)
+      sbo.mapSetMode("local")
+      at(101, "true")
+      assert(sbo.mapMode == "local" and centered[1] == 101)
+      at(200, "false")
+      assert(sbo.mapMode == "local" and centered[2] == 200)
+      at(100, "true")
+      assert(sbo.mapMode == "world" and #centered == 2)
+    """)
+
+
+@test
 def world_map():
     import struct, os as _os
     o = Oven()
