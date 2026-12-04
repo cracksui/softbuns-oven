@@ -109,7 +109,7 @@ impl Grid {
 
     fn cost(&self, cell: usize) -> f64 {
         match &self.palette {
-            Some(p) => p.costs[p.indices[cell]],
+            Some(p) => p.costs.get(p.indices[cell]).copied().unwrap_or(0.0),
             None => self.costs[cell],
         }
     }
@@ -304,9 +304,9 @@ fn live_worker() -> Result<(), Box<dyn std::error::Error>> {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let file = env::args_os().nth(1).ok_or("usage: astar GRID, --worker, or --snapshot-plan FILE")?;
-    if file == "--snapshot-plan" {
+    if file == "--snapshot-plan" || file == "--snapshot-live" {
         let path = env::args_os().nth(2).ok_or("missing map and travel snapshot")?;
-        return planner::run(std::path::Path::new(&path));
+        return planner::run(std::path::Path::new(&path), file == "--snapshot-live");
     }
     if file == "--worker" {
         return live_worker();

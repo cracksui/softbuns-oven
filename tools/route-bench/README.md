@@ -38,10 +38,14 @@ and includes per-search details in saved debug records. Compare the same
 `sbo config go.worker on`. Decline each preview to start from the same room.
 Repeat once to compare warm searches.
 
-The worker loads each bitmap once. Oven supplies the current terrain costs
-and blocked exits for each wilderness search. If the worker is missing or
-fails, Oven uses Lua. The worker is off by default and the package contains
-no native executable.
+With Oven 1.99.210 and a worker built from the matching source, the same switch
+also enables the live snapshot planner for Alyria. Oven exports room and travel
+facts in short background slices. Rust loads that snapshot once and returns
+executable directions and transport legs. Terrain costs and blocked wilderness
+moves are refreshed at request time. Known map edits and learned travel changes
+invalidate the snapshot. While the snapshot is rebuilding, for routes outside
+its coverage, or if the worker fails, Oven plans in Lua. The worker is off by
+default and the package contains no native executable.
 
 ## Snapshot planner prototype
 
@@ -64,8 +68,5 @@ stamina. Each request can supply current stamina, budget, and live travel
 options. The benchmark checks the selected legs and costs against Lua, and
 reports snapshot creation and loading separately from request time.
 
-This is an offline comparison mode. It currently loads Alyria terrain, uses
-the exported map's exit records, and returns route summaries. The Mudlet worker
-continues to handle wilderness A* only. Live snapshot invalidation and the
-execution details for every leg type still need parity checks before Mudlet
-can use the new planner.
+The offline comparison uses an exported map and returns route summaries. It
+does not use the live worker protocol or send any commands to the game.

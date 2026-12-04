@@ -7,6 +7,7 @@ use std::{
     fs,
     io::{self, BufRead, Write},
     path::Path,
+    rc::Rc,
 };
 
 type ErrorBox = Box<dyn Error>;
@@ -39,7 +40,7 @@ struct RoomInfo {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
-    Walk, Wild, Step, Run, Ride, Portal, Recall, Clan, Gate,
+    Walk, Wild, Step, Run, Ride, Portal, Recall, Clan, Gate, Teleport,
 }
 
 #[derive(Clone)]
@@ -53,21 +54,33 @@ struct Leg {
     fare: f64,
     fare_delay: f64,
     verify: bool,
+    command: String,
+    cells: Vec<usize>,
+    vessel: bool,
+    walk: Option<(Rc<WalkTree>, bool)>,
 }
 
 impl Leg {
     fn new(from: Room, to: Room, kind: Kind, steps: usize, stamina: f64, seconds: f64) -> Self {
-        Self { from, to, kind, steps, stamina, seconds, fare: 0.0, fare_delay: 0.0, verify: false }
+        Self { from, to, kind, steps, stamina, seconds, fare: 0.0, fare_delay: 0.0, verify: false, command: String::new(), cells: Vec::new(), vessel: false, walk: None }
     }
 }
 
 #[derive(Default)]
+struct WalkTree {
+    steps: HashMap<Room, usize>,
+    parent: HashMap<Room, (Room, Rc<str>)>,
+}
+
+type Arcs = HashMap<Room, Vec<(Room, Rc<str>)>>;
+
+#[derive(Default)]
 struct MapSnapshot {
     rooms: HashMap<Room, RoomInfo>,
-    exits: HashMap<Room, Vec<Room>>,
-    reverse: HashMap<Room, Vec<Room>>,
+    exits: Arcs,
+    reverse: Arcs,
     wilds: HashMap<Room, Position>,
-    gates: Vec<(Room, Room, bool)>,
+    gates: Vec<(Room, Room, String, String)>,
     services: Vec<Leg>,
     runs: Vec<(Room, String)>,
     arrivals: HashMap<String, Room>,
@@ -89,6 +102,8 @@ struct Planner {
     map: MapSnapshot,
     grids: HashMap<usize, (Grid, Search)>,
     roads: HashMap<usize, Vec<u8>>,
+    terrain_flags: HashMap<usize, (Vec<u8>, Vec<u8>)>,
+    ranges: Vec<(usize, Room)>,
 }
 
 fn number<'a, T: std::str::FromStr>(fields: &mut impl Iterator<Item = &'a str>) -> Result<T, ErrorBox>
@@ -109,6 +124,7 @@ fn leg_fields<'a>(fields: &mut impl Iterator<Item = &'a str>, kind: Kind) -> Res
     let mut leg = Leg::new(from, to, kind, 0, stamina, seconds);
     leg.fare = fare;
     leg.fare_delay = fare_delay;
+    leg.command = fields.next().unwrap_or("").into();
     Ok(leg)
 }
 
@@ -117,6 +133,7 @@ impl Planner {
         let mut map = MapSnapshot::default();
         let mut grids = HashMap::new();
         let mut roads = HashMap::new();
+        let mut ranges = Vec::new();
         for line in io::BufReader::new(fs::File::open(path)?).lines() {
             let line = line?;
             let mut f = line.split('\t');
@@ -131,8 +148,9 @@ impl Planner {
                 "exit" => {
                     let from = number(&mut f)?;
                     let to = number(&mut f)?;
-                    map.exits.entry(from).or_default().push(to);
-                    map.reverse.entry(to).or_default().push(from);
+                    let command: Rc<str> = f.next().unwrap_or("").into();
+                    map.exits.entry(from).or_default().push((to, command.clone()));
+                    map.reverse.entry(to).or_default().push((from, command));
                 }
                 "position" => {
                     let id = number(&mut f)?;
@@ -141,9 +159,17 @@ impl Planner {
                     let y = number(&mut f)?;
                     map.wilds.insert(id, Position { map: map_id, x, y });
                 }
-                "entrance" => map.gates.push((number(&mut f)?, number(&mut f)?, number::<u8>(&mut f)? != 0)),
+                "entrance" => {
+                    let from = number(&mut f)?;
+                    let to = number(&mut f)?;
+                    let outward = number::<u8>(&mut f)? != 0;
+                    let enter = f.next().unwrap_or("").into();
+                    let exit = if outward { f.next().unwrap_or("00").into() } else { String::new() };
+                    map.gates.push((from, to, enter, exit));
+                }
                 "ride" => map.services.push(leg_fields(&mut f, Kind::Ride)?),
                 "portal" => map.services.push(leg_fields(&mut f, Kind::Portal)?),
+                "teleport" => map.services.push(leg_fields(&mut f, Kind::Teleport)?),
                 "sign" => map.runs.push((number(&mut f)?, f.next().ok_or("missing run name")?.into())),
                 "arrival" => {
                     let name = f.next().ok_or("missing run name")?.into();
@@ -168,6 +194,14 @@ impl Planner {
                     let search = Search::new(grid.width * grid.height);
                     grids.insert(map_id, (grid, search));
                 }
+                "range" => ranges.push((number(&mut f)?, number(&mut f)?)),
+                "bitmap" => {
+                    let map_id = number(&mut f)?;
+                    let file = f.next().ok_or("missing terrain bitmap")?;
+                    let grid = Grid::bitmap(&fs::read(file)?)?;
+                    let search = Search::new(grid.width * grid.height);
+                    grids.insert(map_id, (grid, search));
+                }
                 "roads" => {
                     let map_id = number(&mut f)?;
                     let file = f.next().ok_or("missing road snapshot")?;
@@ -182,21 +216,50 @@ impl Planner {
                 return Err("invalid road snapshot".into());
             }
         }
-        Ok(Self { map, grids, roads })
+        let mut planner = Self { map, grids, roads, terrain_flags: HashMap::new(), ranges };
+        let anchors: Vec<_> = planner.map.rooms.iter().filter(|(_, room)| room.wild).map(|(&id, _)| id)
+            .chain(planner.map.gates.iter().flat_map(|(from, to, _, _)| [*from, *to]))
+            .chain(planner.map.services.iter().flat_map(|leg| [leg.from, leg.to]))
+            .chain(planner.map.runs.iter().map(|(from, _)| *from))
+            .chain(planner.map.arrivals.values().copied())
+            .chain(planner.map.local_arrivals.values().copied())
+            .collect();
+        planner.add_positions(anchors);
+        Ok(planner)
     }
 
-    fn map_steps(&self, start: Room, reverse: bool, area: Option<i64>) -> HashMap<Room, usize> {
+    fn add_positions(&mut self, ids: impl IntoIterator<Item = Room>) {
+        for id in ids {
+            if id < 1_000_000 || self.map.wilds.contains_key(&id) || self.map.rooms.get(&id).is_some_and(|r| !r.wild) {
+                continue;
+            }
+            for &(map, offset) in &self.ranges {
+                if let Some((grid, _)) = self.grids.get(&map) {
+                    if let Some(cell) = id.checked_sub(offset).and_then(|x| usize::try_from(x).ok()) {
+                        if cell < grid.width * grid.height {
+                            self.map.wilds.insert(id, Position { map, x: cell % grid.width, y: cell / grid.width });
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn map_steps(&self, start: Room, reverse: bool, area: Option<i64>) -> WalkTree {
         let map = &self.map;
         let exits = if reverse { &map.reverse } else { &map.exits };
-        let mut dist = HashMap::from([(start, 0)]);
+        let mut tree = WalkTree::default();
+        tree.steps.insert(start, 0);
         let mut pending = VecDeque::from([start]);
         while let Some(room) = pending.pop_front() {
             if room != start && map.wilds.contains_key(&room) {
                 continue;
             }
-            let steps = dist[&room] + 1;
-            for &to in exits.get(&room).into_iter().flatten() {
-                if dist.contains_key(&to) {
+            let steps = tree.steps[&room] + 1;
+            for (to, command) in exits.get(&room).into_iter().flatten() {
+                let to = *to;
+                if tree.steps.contains_key(&to) {
                     continue;
                 }
                 let dest = map.rooms.get(&to);
@@ -205,28 +268,37 @@ impl Planner {
                 {
                     continue;
                 }
-                dist.insert(to, steps);
+                tree.steps.insert(to, steps);
+                tree.parent.insert(to, (room, command.clone()));
                 pending.push_back(to);
             }
         }
-        dist
+        tree
     }
 
     fn graph(&self, request: &Request) -> Graph {
         let map = &self.map;
         let mut graph = Graph::default();
         let mut hubs = HashSet::new();
-        for &(wild, room, outward) in &map.gates {
-            graph.add(Leg::new(wild, room, Kind::Step, 1, request.typical, WALK_SECONDS));
-            if outward {
-                graph.add(Leg::new(room, wild, Kind::Step, 1, request.typical, WALK_SECONDS));
+        for (wild, room, enter, exit) in &map.gates {
+            let mut leg = Leg::new(*wild, *room, Kind::Step, 1, request.typical, WALK_SECONDS);
+            leg.command.clone_from(enter);
+            graph.add(leg);
+            if !exit.is_empty() {
+                let mut leg = Leg::new(*room, *wild, Kind::Step, 1, request.typical, WALK_SECONDS);
+                leg.command.clone_from(exit);
+                graph.add(leg);
             }
         }
         for leg in map.services.iter().chain(&request.dynamic) {
-            if leg.kind == Kind::Ride {
+            if matches!(leg.kind, Kind::Ride | Kind::Teleport) {
                 hubs.extend([leg.from, leg.to]);
             }
-            graph.add(leg.clone());
+            let mut leg = leg.clone();
+            if leg.kind == Kind::Portal {
+                leg.stamina = request.typical;
+            }
+            graph.add(leg);
         }
         for (from, name) in &map.runs {
             let key = (*from, name.clone());
@@ -234,6 +306,7 @@ impl Planner {
                 if *from == to { continue; }
                 let (steps, measured) = map.run_statistics.get(&key).copied().unwrap_or((15, false));
                 let mut leg = Leg::new(*from, to, Kind::Run, steps, steps as f64 * request.run_stamina, run_time(steps, measured));
+                leg.command.clone_from(name);
                 leg.verify = !measured && map.wilds.contains_key(from) && map.wilds.contains_key(&to);
                 graph.add(leg);
                 hubs.extend([*from, to]);
@@ -259,11 +332,13 @@ impl Planner {
             }
         }
         for (root, reverse, area) in trees {
-            let distances = self.map_steps(root, reverse, area);
+            let tree = Rc::new(self.map_steps(root, reverse, area));
             for &other in &local {
-                if let Some(&steps) = distances.get(&other).filter(|&&n| n > 0) {
+                if let Some(&steps) = tree.steps.get(&other).filter(|&&n| n > 0) {
                     let (from, to) = if reverse { (other, root) } else { (root, other) };
-                    graph.add(Leg::new(from, to, Kind::Walk, steps, steps as f64 * request.typical, steps as f64 * WALK_SECONDS));
+                    let mut leg = Leg::new(from, to, Kind::Walk, steps, steps as f64 * request.typical, steps as f64 * WALK_SECONDS);
+                    leg.walk = Some((tree.clone(), reverse));
+                    graph.add(leg);
                 }
             }
         }
@@ -298,13 +373,32 @@ impl Planner {
                 leg.steps = cells.len() - 1;
                 leg.seconds = leg.steps as f64 * WALK_SECONDS;
                 leg.stamina = cells[1..].iter().map(|&cell| grid.cost(cell)).sum();
+                if let Some((_, dry)) = self.terrain_flags.get(&a.map) {
+                    if let Some(palette) = &grid.palette {
+                        leg.vessel = cells[1..].iter().any(|&cell| dry[palette.indices[cell]] == 0);
+                    }
+                }
+                leg.cells = cells;
             }
         }
     }
 
     fn road_steps(&self, origin: Position, goal: Position) -> Option<usize> {
-        let roads = self.roads.get(&origin.map)?;
         let (grid, _) = self.grids.get(&origin.map)?;
+        let roads = self.roads.get(&origin.map);
+        let palette = self.terrain_flags.get(&origin.map).zip(grid.palette.as_ref());
+        if roads.is_none() && palette.is_none() {
+            return None;
+        }
+        let road = |cell| {
+            if let Some(roads) = roads {
+                roads[cell] != 0
+            } else if let Some(((flags, _), colors)) = palette {
+                flags[colors.indices[cell]] != 0
+            } else {
+                false
+            }
+        };
         let x_min = origin.x.min(goal.x).saturating_sub(64);
         let y_min = origin.y.min(goal.y).saturating_sub(64);
         let x_max = (origin.x.max(goal.x) + 64).min(grid.width - 1);
@@ -316,7 +410,7 @@ impl Planner {
             for (dx, dy) in super::DIRECTIONS {
                 let (nx, ny) = (x.wrapping_add_signed(dx), y.wrapping_add_signed(dy));
                 if (x_min..=x_max).contains(&nx) && (y_min..=y_max).contains(&ny)
-                    && roads[ny * grid.width + nx] != 0 && seen.insert((nx, ny))
+                    && road(ny * grid.width + nx) && seen.insert((nx, ny))
                 {
                     pending.push_back((nx, ny, steps + 1));
                 }
@@ -326,6 +420,8 @@ impl Planner {
     }
 
     fn plan(&mut self, request: &Request) -> Option<(Vec<Leg>, Weight)> {
+        self.add_positions(std::iter::once(request.here).chain(request.targets.iter().copied())
+            .chain(request.dynamic.iter().flat_map(|leg| [leg.from, leg.to])));
         let mut graph = self.graph(request);
         let mut bridged = false;
         for _ in 0..32 {
@@ -511,13 +607,46 @@ impl Graph {
     }
 }
 
-pub(super) fn run(file: &Path) -> Result<(), ErrorBox> {
+pub(super) fn run(file: &Path, live: bool) -> Result<(), ErrorBox> {
     let mut planner = Planner::load(file)?;
     let mut output = io::BufWriter::new(io::stdout().lock());
     writeln!(output, "snapshot-ready")?;
     output.flush()?;
     for line in io::stdin().lock().lines() {
         let line = line?;
+        if live && line == "palettes" {
+            write!(output, "palettes")?;
+            for (id, (grid, _)) in &planner.grids {
+                if let Some(colors) = &grid.palette {
+                    write!(output, "|{id} {} {}", grid.width, grid.height)?;
+                    for sample in &colors.samples { write!(output, " {sample}")?; }
+                }
+            }
+            writeln!(output)?;
+            output.flush()?;
+            continue;
+        }
+        if live && line.starts_with("terrain ") {
+            let mut parts = line.split('|');
+            let id: usize = parts.next().unwrap()[8..].parse()?;
+            let costs = parts.next().ok_or("missing terrain costs")?;
+            let blocked = parts.next().ok_or("missing terrain exits")?;
+            let flags = |data: Option<&str>| -> Result<Vec<u8>, ErrorBox> {
+                Ok(data.ok_or("missing terrain flags")?.split_whitespace().map(str::parse).collect::<Result<_, _>>()?)
+            };
+            let roads = flags(parts.next())?;
+            let dry = flags(parts.next())?;
+            let (grid, _) = planner.grids.get_mut(&id).ok_or("unknown terrain map")?;
+            let count = grid.palette.as_ref().ok_or("missing palette")?.samples.len();
+            if roads.len() != count || dry.len() != count {
+                return Err("invalid terrain flags".into());
+            }
+            grid.configure(&format!("{costs}|{blocked}"))?;
+            planner.terrain_flags.insert(id, (roads, dry));
+            writeln!(output, "terrain-ready")?;
+            output.flush()?;
+            continue;
+        }
         let mut pieces = line.split('|');
         let mut fields = pieces.next().unwrap_or("").split_whitespace();
         let here = number(&mut fields)?;
@@ -538,6 +667,7 @@ pub(super) fn run(file: &Path) -> Result<(), ErrorBox> {
                 Some("recall") => Kind::Recall,
                 Some("clan") => Kind::Clan,
                 Some("gate") => Kind::Gate,
+                Some("step") => Kind::Step,
                 _ => return Err("unknown live travel option".into()),
             };
             dynamic.push(leg_fields(&mut f, kind)?);
@@ -546,7 +676,35 @@ pub(super) fn run(file: &Path) -> Result<(), ErrorBox> {
             budget: (budget >= 0.0).then_some(budget), typical, run_stamina, dynamic };
         if let Some((legs, cost)) = planner.plan(&request) {
             write!(output, "route {:.8} {:.8} {:.8}", cost.seconds, cost.stamina, cost.fare)?;
-            for leg in legs { write!(output, "|{:?} {} {} {}", leg.kind, leg.from, leg.to, leg.steps)?; }
+            for leg in legs {
+                write!(output, "|{:?} {} {} {}", leg.kind, leg.from, leg.to, leg.steps)?;
+                if live {
+                    let command = if leg.command.is_empty() { "-" } else { &leg.command };
+                    write!(output, " {:.17} {:.17} {:.17} {} {command}",
+                        leg.stamina, leg.seconds, leg.fare, u8::from(leg.vessel))?;
+                    if let Some((tree, reverse)) = &leg.walk {
+                        let mut steps = Vec::new();
+                        let mut at = if *reverse { leg.from } else { leg.to };
+                        let destination = if *reverse { leg.to } else { leg.from };
+                        while at != destination {
+                            let (next, command) = tree.parent.get(&at).ok_or("missing walk parent")?;
+                            steps.push((if *reverse { *next } else { at }, command));
+                            at = *next;
+                        }
+                        if !reverse { steps.reverse(); }
+                        for (room, command) in steps { write!(output, " {room}:{command}")?; }
+                    } else if !leg.cells.is_empty() {
+                        let pos = planner.map.wilds[&leg.from];
+                        let (grid, _) = &planner.grids[&pos.map];
+                        for pair in leg.cells.windows(2) {
+                            let dx = (pair[1] % grid.width) as isize - (pair[0] % grid.width) as isize;
+                            let dy = (pair[1] / grid.width) as isize - (pair[0] / grid.width) as isize;
+                            let direction = super::DIRECTIONS.iter().position(|&d| d == (dx, dy)).ok_or("invalid walk step")?;
+                            write!(output, " {}", direction + 1)?;
+                        }
+                    }
+                }
+            }
             writeln!(output)?;
         } else {
             writeln!(output, "no-route")?;
@@ -605,10 +763,12 @@ mod tests {
             map: MapSnapshot::default(),
             grids: HashMap::from([(1, (grid, Search::new(160)))]),
             roads: HashMap::new(),
+            terrain_flags: HashMap::new(),
+            ranges: Vec::new(),
         };
         planner.map.wilds.insert(100, Position { map: 1, x: 0, y: 0 });
         planner.map.wilds.insert(250, Position { map: 1, x: 150, y: 0 });
-        planner.map.gates.push((250, 3, false));
+        planner.map.gates.push((250, 3, "73".into(), String::new()));
         let (legs, _) = planner.plan(&req).unwrap();
         assert_eq!(legs[0].kind, Kind::Wild);
         assert_eq!(legs[0].steps, 150);

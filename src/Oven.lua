@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.209"
+M.version = "1.99.210"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -256,6 +256,11 @@ function M.dbx(fmt, ...)
     return nil, err
   end
   if type(res) == "userdata" or type(res) == "table" then pcall(function() res:close() end) end
+  if M.routeSnapshotChanged and M.cfg and M.cfg.routeWorker then
+    local tableName = q:match("^INSERT%s+.-INTO%s+([%w_]+)") or q:match("^DELETE FROM%s+([%w_]+)")
+      or q:match("^UPDATE%s+([%w_]+)")
+    if tableName == "entrances" or tableName == "room_enters" or tableName == "where_rooms" then M.routeSnapshotChanged() end
+  end
   return true
 end
 
@@ -13052,6 +13057,10 @@ function M.recordShop(room, shop)
     M.dbx("INSERT OR REPLACE INTO shop_items (room, no, item, level, amount, cost, last, currency) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
       room, it.no, it.item, it.level, it.amount, it.cost, t, it.currency or "gold")
   end
+  local name = (shop.name or ""):lower()
+  for _, travel in ipairs(M.TRAVEL_KINDS or {}) do
+    if name:find(travel.shop, 1, true) then M.routeSnapshotChanged(); break end
+  end
   pcall(M.targetShop, room, shop.items)
 end
 
@@ -15827,6 +15836,7 @@ function M.tempOnRoom(info)
   end
   pcall(updateMap)
   M.roomGraphCache = nil   -- (the temporary map grew)
+  M.routeSnapshotChanged()
   T.last, T.lastInfo, T.lastReal = id, info, real
   return id
 end
@@ -15845,6 +15855,7 @@ function M.tempClear()
     end
   end
   M.tempMap, M.tempLastDir, M.roomGraphCache = nil, nil, nil
+  M.routeSnapshotChanged()
   pcall(updateMap)
   return true
 end
@@ -19240,6 +19251,7 @@ function M.signSave(room, sign, dests)
   if not room then return end
   M.runGuessCache = nil
   local old = M.signAt(room)
+  if not old or (dests and destsStr(dests) ~= destsStr(old.dests)) then M.routeSnapshotChanged() end
   M.dbx("INSERT OR REPLACE INTO signposts (room, sign, dests, exact, last) VALUES (%s, %s, %s, 1, %s)",
     room, sign or (old and old.sign), dests and destsStr(dests) or (old and destsStr(old.dests)) or "", os.time())
   M.worldSignPositions = nil
@@ -19409,18 +19421,20 @@ function M.runStopped(atSign)
     if R.from then
       r.endsFrom = r.endsFrom or {}
       r.endsFrom[R.name] = r.endsFrom[R.name] or {}
-      if r.endsFrom[R.name][tostring(R.from)] ~= here then r.endsFrom[R.name][tostring(R.from)] = here; M.saveSettings() end
+      if r.endsFrom[R.name][tostring(R.from)] ~= here then r.endsFrom[R.name][tostring(R.from)] = here; M.saveSettings(); M.routeSnapshotChanged() end
       -- (and what it went over, on foot from start to end: road rooms by terrain - what it costs next time)
       if R.route and next(R.route) and not R.exhausted and (R.restarts or 0) == 0 then
         r.routes = r.routes or {}
         r.routes[R.name] = r.routes[R.name] or {}
         r.routes[R.name][tostring(R.from)] = R.route
         M.saveSettings()
+        M.routeSnapshotChanged()
       end
     end
     if old ~= here then
       r.ends[R.name] = here
       M.saveSettings()
+      M.routeSnapshotChanged()
       if not old then
         say(string.format("run %s ends at %s #%d - Oven's walks will use it", R.name,
           (roomExists(here) and getRoomName(here)) or "this room", here))
@@ -20178,27 +20192,33 @@ end
 -- sbo go, the go ▸ links, a double-click on the map: the plan to the cheapest of the targets (a room, or a list);
 -- a walk inside the place you're in just goes, anything more is shown and asked first ("y" goes, "n" stays)
 -- The experimental Linux worker is installed separately in the profile directory.
-function M.routeWorkerRequest(request, done)
-  local W = M.routeWorker
+function M.routeWorkerRequest(request, done, snapshot)
+  local owner, key = snapshot or M, snapshot and "worker" or "routeWorker"
+  local W = owner[key]
   if not W then
     W = {}
     local executable = getMudletHomeDir() .. "/oven-route-worker"
     if type(spawn) ~= "function" or not io.exists(executable) then return done() end
-    local ok, process = pcall(spawn, function(chunk)
-      if M.routeWorker ~= W or type(chunk) ~= "string" then return end
+    local function read(chunk)
+      if owner[key] ~= W or type(chunk) ~= "string" then return end
+      if snapshot and chunk:match("^snapshot%-ready%s*$") then return end
       local finish = W.reply
       W.reply = nil
       if finish then finish(chunk:gsub("[\r\n]+$", "")) end
-    end, executable, "--worker")
+    end
+    local ok, process
+    if snapshot then ok, process = pcall(spawn, read, executable, "--snapshot-live", snapshot.path)
+    else ok, process = pcall(spawn, read, executable, "--worker") end
     if not ok or not process then return done() end
     W.process, W.maps = process, {}
-    M.routeWorker = W
+    if snapshot then snapshot.terrain = nil end
+    owner[key] = W
   end
   if W.reply then return done() end
   local timer
   local function fail()
-    if M.routeWorker ~= W or not W.reply then return end
-    W.reply, M.routeWorker = nil, nil
+    if owner[key] ~= W or not W.reply then return end
+    W.reply, owner[key] = nil, nil
     pcall(W.process.close)
     done()
   end
@@ -20209,6 +20229,343 @@ function M.routeWorkerRequest(request, done)
   timer = tempTimer(3, fail)
   local ok = pcall(W.process.send, request .. "\n")
   if not ok then killTimer(timer); fail() end
+end
+
+-- The snapshot worker consumes map facts. Write the snapshot in short event-loop slices.
+function M.routeSnapshotHex(value)
+  return (tostring(value):gsub(".", function(c) return string.format("%02x", c:byte()) end))
+end
+
+function M.routeSnapshotReset()
+  local state = M.routeSnapshot
+  M.routeSnapshot = nil
+  if state and state.worker then
+    local worker = state.worker
+    local reply = worker.reply
+    worker.reply, state.worker = nil, nil
+    pcall(worker.process.close)
+    if reply then reply("") end
+  end
+  if state and state.path then os.remove(state.path) end
+end
+
+function M.routeSnapshotChanged()
+  M.routeSnapshotGeneration = (M.routeSnapshotGeneration or 0) + 1
+  if M.cfg and M.cfg.routeWorker and M.routeSnapshotSoon then M.routeSnapshotSoon() end
+end
+
+function M.routeSnapshotSoon()
+  if M.routeSnapshotTimer or M.routeSnapshotBuilding or type(spawn) ~= "function"
+      or not io.exists(getMudletHomeDir() .. "/oven-route-worker") then return end
+  M.routeSnapshotTimer = tempTimer(1, function()
+    M.routeSnapshotTimer = nil
+    if M.cfg.routeWorker then M.routeSnapshotBuild() end
+  end)
+end
+
+function M.routeSnapshotBuild()
+  if M.routeSnapshotBuilding then return end
+  local generation = M.routeSnapshotGeneration or 0
+  M.routeSnapshotSerial = (M.routeSnapshotSerial or 0) + 1
+  local path = getMudletHomeDir() .. "/oven_route_snapshot-" .. M.routeSnapshotSerial .. ".tsv"
+  local file = io.open(path .. ".new", "wb")
+  if not file then return end
+  local S = {path = path, generation = generation, links = {}, started = os.time()}
+  local function row(...)
+    local fields = {...}
+    for i, value in ipairs(fields) do
+      local str = tostring(value)
+      if str:find("[\t\r\n]") then error("invalid snapshot field") end
+      fields[i] = str
+    end
+    assert(file:write(table.concat(fields, "\t"), "\n"))
+  end
+  local hex = M.routeSnapshotHex
+  local worker = coroutine.create(function()
+    local deadline = now() + 0.008
+    local function slice()
+      if now() >= deadline then coroutine.yield(); deadline = now() + 0.008 end
+    end
+    local img = M.worldImage("Alyria", true)
+    if not (img and img.path) then error("Alyria bitmap unavailable") end
+    local offset = M.cellRoom("Alyria", 0, 0)
+    if not offset then error("Alyria offset unavailable") end
+    S.offset, S.w, S.h = offset, img.w, img.h
+    row("bitmap", 1, img.path)
+    row("range", 1, offset)
+    local circles = M.worldgateCircles()
+    local function way(from, to, cmd)
+      return not M.deathArrival(to) and not M.worldgateWay(from, to, cmd, circles)
+        and (M.wayCommand(cmd) or M.WAY_DIRS[tostring(cmd):lower()])
+    end
+    local function mappedExit(from, cmd, to, locked)
+      if to and not locked then row("exit", from, to, hex(M.DIR_SHORT[cmd] or cmd)) end
+    end
+    for id in pairs(getRooms() or {}) do
+      id = tonumber(id)
+      if id then
+        row("room", id, getRoomArea(id) or 0, roomLocked(id) and 1 or 0, M.isWildRoom(id) and 1 or 0)
+        for cmd, to in pairs(getRoomExits(id) or {}) do mappedExit(id, cmd, tonumber(to), hasExitLock(id, cmd)) end
+        for cmd, to in pairs(getSpecialExitsSwap(id) or {}) do
+          to = tonumber(to)
+          if to and way(id, to, cmd) then mappedExit(id, cmd, to, hasSpecialExitLock(id, to, cmd)) end
+        end
+      end
+      slice()
+    end
+    for _, g in ipairs(M.allGates()) do
+      row("entrance", g.wild, g.room, g.out and 1 or 0, hex(g.cmd), g.out and hex(g.out) or "")
+      slice()
+    end
+    local data = M.runData()
+    for _, sign in ipairs(M.signposts()) do
+      for name in pairs(sign.dests) do
+        local rawName = hex(name)
+        row("sign", sign.room, rawName)
+        local global = data.ends[name]
+        local localEnd = ((data.endsFrom or {})[name] or {})[tostring(sign.room)]
+        if global then row("arrival", rawName, global) end
+        if localEnd then row("local_arrival", sign.room, rawName, localEnd) end
+        local dest = localEnd or global
+        if dest then
+          local n, measured = M.stRunRooms(sign.room, dest, name)
+          if n then row("run_length", sign.room, rawName, n, measured and 1 or 0) end
+        end
+      end
+      slice()
+    end
+    local typical = M.terrainTypical(M.terrainCosts())
+    for _, edge in ipairs(M.tripEdges(nil, nil, {})) do
+      if edge.link then
+        S.links[#S.links + 1] = edge.link
+        row("ride", edge.from, edge.to, 0, edge.seconds, M.legFare({kind = "ride", link = edge.link}),
+          edge.fareDelay or 0, #S.links)
+      end
+      slice()
+    end
+    for _, r in ipairs(M.dbRows("SELECT room, cmd, dest FROM room_enters")) do
+      local cmd = tostring(r.cmd or ""):lower()
+      local from, to = tonumber(r.room), tonumber(r.dest)
+      if from and to and way(from, to, cmd) and cmd:match("^enter%s+(%S+)") ~= "gate" then
+        row("portal", from, to, typical, M.TRIP_WALK_SECONDS, 0, 0, hex(r.cmd))
+      end
+      slice()
+    end
+    for _, pair in ipairs(M.routeTeleports) do
+      if roomExists(pair[1]) and roomExists(pair[2]) then
+        row("teleport", pair[1], pair[2], 0, 12, 0, 0)
+      end
+    end
+  end)
+  M.routeSnapshotBuilding = worker
+  local function pump()
+    local current = M.routeSnapshotBuilding == worker and M.cfg.routeWorker and generation == (M.routeSnapshotGeneration or 0)
+    local ok, err
+    if current then ok, err = coroutine.resume(worker) end
+    if ok and coroutine.status(worker) ~= "dead" then return tempTimer(0.01, pump) end
+    file:close()
+    if M.routeSnapshotBuilding == worker then M.routeSnapshotBuilding = nil end
+    if not current or not ok then
+      os.remove(path .. ".new")
+      if not current and M.cfg.routeWorker then M.routeSnapshotSoon() end
+      if err then debugc("Oven route snapshot: " .. tostring(err)) end
+      return
+    end
+    M.routeSnapshotReset()
+    if not os.rename(path .. ".new", path) then os.remove(path .. ".new"); return end
+    M.routeSnapshot = S
+    M.routeWorkerRequest("palettes", function(reply)
+      if M.routeSnapshot ~= S or not reply then return end
+      local w, h, list = reply:match("^palettes|1 (%d+) (%d+) (.+)$")
+      if tonumber(w) ~= S.w or tonumber(h) ~= S.h then return end
+      S.palette = {}
+      for word in list:gmatch("%S+") do
+        local n = tonumber(word)
+        if not n or n % 1 ~= 0 or n < 0 or n >= S.w * S.h then S.palette = nil; return end
+        S.palette[#S.palette + 1] = n
+      end
+    end, S)
+  end
+  pump()
+end
+
+function M.routeSnapshotQuery(request, done)
+  local S = request.snapshot
+  if M.routeSnapshot ~= S then return done(false) end
+  local grid, dry = M.gridCosts("Alyria", request.noSailing), M.gridCosts("Alyria", true)
+  if not grid.img or grid.w ~= S.w or grid.h ~= S.h then return done(false) end
+  local costs, blocked, road, land = {}, {}, {}, {}
+  local img = grid.img
+  local terrain = (M.cfg.world or {}).terrain or {}
+  for i, cell in ipairs(S.palette) do
+    costs[i] = string.format("%.17g", grid.cost(cell) or 0)
+    land[i] = dry.cost(cell) and 1 or 0
+    local x, y = cell % img.w, math.floor(cell / img.w)
+    local o = img.off + (img.h - 1 - y) * img.row + x * 3 + 1
+    local b, g, r = img.data:byte(o, o + 2)
+    local cost = terrain[string.format("%02x%02x%02x", r, g, b)]
+    road[i] = M.isRoadTerrain(cost) and 1 or 0
+  end
+  for k, v in pairs(grid.moves or {}) do
+    if v and k >= 0 and k < grid.w * grid.h * 8 then blocked[#blocked + 1] = k end
+  end
+  table.sort(blocked)
+  local setup = "terrain 1|" .. table.concat(costs, " ") .. "|" .. table.concat(blocked, " ")
+    .. "|" .. table.concat(road, " ") .. "|" .. table.concat(land, " ")
+  local function plan()
+    M.routeWorkerRequest(request.line, function(line)
+      if M.routeSnapshot ~= S or S.generation ~= (M.routeSnapshotGeneration or 0) then return done(false) end
+      done(line ~= nil, line)
+    end, S)
+  end
+  if S.worker and S.terrain == setup then return plan() end
+  M.routeWorkerRequest(setup, function(reply)
+    if reply ~= "terrain-ready" or M.routeSnapshot ~= S then return done(false) end
+    S.terrain = setup
+    plan()
+  end, S)
+end
+
+function M.routeSnapshotPlan(here, targets, used, stats)
+  local job, S = M.routeJob, M.routeSnapshot
+  if not job or job.thread ~= coroutine.running() then return end
+  if not S or S.generation ~= (M.routeSnapshotGeneration or 0) or os.time() - S.started >= M.ROOM_GRAPH_AGE then
+    M.routeSnapshotSoon()
+    return
+  end
+  if not S.palette then return end
+  if M.cellRoom("Alyria", 0, 0) ~= S.offset then M.routeSnapshotChanged(); return end
+  for flag in pairs(used) do
+    if flag ~= "noGates" and flag ~= "noSailing" and flag ~= "recall" and flag ~= "clan" then return end
+  end
+  local function onAlyria(id)
+    local p = M.worldPos(id)
+    return p and p.map == "Alyria"
+  end
+  if not onAlyria(here) then return end
+  for _, target in ipairs(targets) do if not onAlyria(tonumber(target)) then return end end
+  for _, stamp in pairs(M.runRefused or {}) do
+    if os.time() - stamp <= M.RUN_REFUSED_FOR then return end
+  end
+  local a, b = M.terrainCosts()
+  local typical = M.terrainTypical(a, b)
+  local entry = a["@run:paved road"] or b["@run:paved road"] or a["@run"] or b["@run"]
+  local runSt = math.max(M.RUN_ST_FLOOR, (entry and (entry.n or 0) >= 2) and entry.avg or typical * 0.15)
+  local stamina = M.cfg.tripRest ~= false and not M.mounted() and M.stNow() or -1
+  local words = {here, stamina, M.travelFunds() or -1, string.format("%.17g", typical), string.format("%.17g", runSt)}
+  for _, target in ipairs(targets) do words[#words + 1] = target end
+  local line = table.concat(words, " ")
+  local function option(kind, from, to, cost, seconds, cmd)
+    line = line .. "|" .. table.concat({kind, from, to, string.format("%.17g", cost), seconds, 0, 0, cmd or "-"}, " ")
+  end
+  local R = M.recallReading
+  if not used.recall and M.recallReady() and R and R.room == here and os.time() - R.at <= M.RECALL_READ_FRESH then
+    local dest = M.recallPointRoom(R)
+    local place = dest and M.placeKey(dest)
+    if dest and dest ~= here and (not place or place ~= M.placeKey(here)) and onAlyria(dest) then
+      option("recall", here, dest, 0, M.TRIP_SECONDS.recall)
+    end
+  end
+  local info = M.gmcpGet("room.info")
+  local current = type(info) == "table" and tonumber(info.num) == here and info
+  local hall = tonumber(M.cfg.clanHall)
+  if hall and not used.clan and hall ~= here and onAlyria(hall)
+      and not (current and (M.cfg.clanCrossZone or {})[info.zone]) then option("clan", here, hall, 0, M.TRIP_SECONDS.clan) end
+  local ga, gb, age = M.worldgateCells()
+  if ga and gb and not used.noGates then
+    if onAlyria(ga) ~= onAlyria(gb) then return end
+  end
+  if ga and gb and age and not used.noGates and onAlyria(ga) then
+    option("gate", ga, gb, 2 * typical, M.TRIP_SECONDS.gate)
+    option("gate", gb, ga, 2 * typical, M.TRIP_SECONDS.gate)
+  end
+  if current and not M.isWildRoom(here) and type(info.exits) == "table" then
+    for cmd, to in pairs(info.exits) do
+      if M.DIR_OPP[cmd] and M.isWildRoom(to) and onAlyria(tonumber(to)) then
+        option("step", here, tonumber(to), typical, M.TRIP_WALK_SECONDS, M.routeSnapshotHex(cmd))
+      end
+    end
+  end
+  local started = stats and now()
+  local ok, reply = coroutine.yield({snapshot = S, line = line, noSailing = used.noSailing})
+  local plan = ok and M.routeSnapshotDecode(reply, S, here, targets, R and R.name, age)
+  if stats and plan then stats.snapshot = (now() - started) * 1000 end
+  return plan
+end
+
+function M.routeSnapshotDecode(reply, S, here, targets, recall, age)
+  if type(reply) ~= "string" then return end
+  local seconds, cost, gold = reply:match("^route (%S+) (%S+) ([^|%s]+)")
+  seconds, cost, gold = tonumber(seconds), tonumber(cost), tonumber(gold)
+  if not (seconds and cost and gold) then return end
+  local function unhex(text)
+    if not text or #text % 2 ~= 0 or text:find("[^%x]") then return end
+    return (text:gsub("(%x%x)", function(s) return string.char(tonumber(s, 16)) end))
+  end
+  local dirs = {"n", "s", "e", "w", "ne", "nw", "se", "sw"}
+  local at, legs = here, {}
+  for part in reply:gmatch("|([^|]+)") do
+    local kind, from, to, n, st, secs, fare, vessel, command, steps =
+      part:match("^(%a+) (%d+) (%d+) (%d+) (%S+) (%S+) (%S+) ([01]) (%S+)%s*(.*)$")
+    from, to, n, st, secs, fare = tonumber(from), tonumber(to), tonumber(n), tonumber(st), tonumber(secs), tonumber(fare)
+    if not (kind and from == at and to and n and st and secs and fare) then return end
+    local leg = {kind = kind:lower(), from = from, to = to, cost = st, seconds = secs, n = n}
+    if kind == "Walk" then
+      local last, count = from, 0
+      leg.tree = {}
+      for room, code in steps:gmatch("(%d+):(%x+)") do
+        room = tonumber(room)
+        local cmd = unhex(code)
+        if not cmd or not roomExists(room) or leg.tree[room] or roomLocked(room) then return end
+        local connected
+        for direction, destination in pairs(getRoomExits(last) or {}) do
+          if (M.DIR_SHORT[direction] or direction) == cmd and tonumber(destination) == room
+              and not hasExitLock(last, direction) then connected = true; break end
+        end
+        if not connected then
+          connected = tonumber((getSpecialExitsSwap(last) or {})[cmd]) == room and not hasSpecialExitLock(last, room, cmd)
+        end
+        if not connected then M.routeSnapshotChanged(); return end
+        leg.tree[room] = {last, cmd}
+        last, count = room, count + 1
+      end
+      if last ~= to or count ~= n then return end
+    elseif kind == "Wild" then
+      local p, q = M.worldPos(from), M.worldPos(to)
+      if not (p and q and p.map == "Alyria" and q.map == p.map) then return end
+      local x, y = p.x, p.y
+      leg.dirs, leg.vessel, leg.map = {}, vessel == "1", p.map
+      for word in steps:gmatch("%S+") do
+        local d = dirs[tonumber(word)]
+        local delta = d and M.WILD_STEP[d]
+        if not delta then return end
+        leg.dirs[#leg.dirs + 1] = d
+        x, y = x + delta[1], y + delta[2]
+      end
+      if #leg.dirs ~= n or x ~= q.x or y ~= q.y then return end
+    elseif kind == "Step" or kind == "Portal" then
+      leg.kind, leg.cmd = "step", unhex(command)
+      if not leg.cmd then return end
+    elseif kind == "Ride" then
+      leg.link = S.links[tonumber(command)]
+      if not leg.link or leg.link.shop ~= from or leg.link.land ~= to or M.legFare(leg) ~= fare then return end
+    elseif kind == "Run" then
+      leg.name, leg.rooms = unhex(command), n
+      if not leg.name then return end
+    elseif kind == "Recall" then
+      if not recall then return end
+      leg.name = recall
+    elseif kind == "Gate" then
+      if not age then return end
+      leg.age = age
+    elseif kind ~= "Clan" and kind ~= "Teleport" then
+      return
+    end
+    legs[#legs + 1], at = leg, to
+  end
+  for _, target in ipairs(targets) do
+    if at == tonumber(target) then return {legs = legs, cost = cost, seconds = seconds, gold = gold} end
+  end
 end
 
 function M.routeWorkerSearch(q, done)
@@ -20294,8 +20651,9 @@ function M.runRouteJob(fn, ...)
       end
       return request
     end
-    M.routeWorkerSearch(request, function(worked, ...)
-      if not worked then job.workerFailed = true end
+    local search = request.snapshot and M.routeSnapshotQuery or M.routeWorkerSearch
+    search(request, function(worked, ...)
+      if not worked and not request.snapshot then job.workerFailed = true end
       resume(worked, ...)
     end)
   end
@@ -20309,7 +20667,8 @@ function M.callTripPlanner(here, targets, used, trace, memo)
   local async = job and job.thread == thread
   local ok, plan
   if async then
-    plan = M.planTrip(here, targets, used, trace, stats, memo)
+    plan = M.routeSnapshotPlan(here, targets, used, stats)
+    if not plan then plan = M.planTrip(here, targets, used, trace, stats, memo) end
     ok = true
   else
     ok, plan = pcall(M.planTrip, here, targets, used, trace, stats, memo)
@@ -20319,6 +20678,11 @@ function M.callTripPlanner(here, targets, used, trace, memo)
       (now() - stats.started) * 1000, stats.calls, stats.native, stats.expanded, stats.search * 1000, stats.roads * 1000)
     local localTime = string.format("map graph %.1f ms · %d local searches %.1f ms · route ranking %.1f ms",
       stats.graph * 1000, stats.walkCalls, stats.walks * 1000, stats.ranking * 1000)
+    if stats.snapshot then
+      detail = string.format("planner %.1f ms · Rust snapshot %.1f ms",
+        (now() - stats.started) * 1000, stats.snapshot)
+      localTime = "Rust built and ranked the route from the saved map snapshot"
+    end
     say(detail .. " · " .. localTime)
     table.insert(stats.legs, 1, localTime)
     table.insert(stats.legs, 1, detail)
@@ -20715,6 +21079,7 @@ function M.wayRoom()
     local dir = M.exitTo(prev.info.exits, id)
     local A = M.wayAttempt
     if dir and A and A.from == prev.room and A.dir == dir and roomExists(prev.room) then
+      if hasExitLock and hasExitLock(prev.room, dir) then M.routeSnapshotChanged() end
       pcall(lockExit, prev.room, dir, false)
       M.roomGraphCache = nil
     end
@@ -21068,6 +21433,7 @@ function M.doorLocked(l)
   if not d or not room or not roomExists(room) then return end
   if pcall(lockExit, room, d, true) then
     M.roomGraphCache = nil
+    M.routeSnapshotChanged()
     M.say(string.format("the %s %s here is locked - routes go around it until you've been through it", word, what))
     if M.walk then M.walk = nil; M.notifyWalk("stopped: a locked " .. what .. " - sbo go again for another way") end
   end
@@ -21260,7 +21626,7 @@ function M.rideLandNote(kind, dest, room)
   if not (kind and dest and room) then return end
   M.cfg.rideLands = M.cfg.rideLands or {}
   local k = M.rideKey(kind, dest)
-  if M.cfg.rideLands[k] ~= room then M.cfg.rideLands[k] = room; M.saveSettings() end
+  if M.cfg.rideLands[k] ~= room then M.cfg.rideLands[k] = room; M.saveSettings(); M.routeSnapshotChanged() end
 end
 -- a ticket or token bought: which ride, to where (kept until it's used)
 function M.rideTicketNote(item)
@@ -21619,7 +21985,7 @@ function M.wrongDir(dir)
   end
   if room and not M.isWildRoom(room) and roomExists(room) and M.DIR_OPP[d] then
     -- (a place's room: the exit's locked on the map - routes go round it until you've been through it)
-    if pcall(lockExit, room, d, true) then M.roomGraphCache = nil end
+    if pcall(lockExit, room, d, true) then M.roomGraphCache = nil; M.routeSnapshotChanged() end
     if (M.walk or M.dirWalk) and M.trip then
       M.walk, M.dirWalk = nil, nil
       local T = M.trip
@@ -22388,7 +22754,7 @@ end
 
 -- Timed relocations observed in Dungeon Deceit. Several landing rooms also
 -- have their own triggers, which do not necessarily return to the previous room.
-local DECEIT_TELEPORTS = {
+M.routeTeleports = {
   {17138, 17144},
   {17212, 17218},
   {17221, 17266},
@@ -22505,7 +22871,7 @@ function M.planTrip(here, targets, used, trace, stats, memo)
       edge(tonumber(r.room), tonumber(r.dest), typical, { kind = "step", cmd = r.cmd })
     end
   end
-  for _, pair in ipairs(DECEIT_TELEPORTS) do
+  for _, pair in ipairs(M.routeTeleports) do
     local from, to = pair[1], pair[2]
     if roomExists(from) and roomExists(to) and not used[teleportKey(from, to)] then
       edge(from, to, 0, {kind = "teleport", seconds = 12})
@@ -23702,6 +24068,7 @@ function M.mayorDestinationLine(line)
   local T = M.travel
   if M.cfg.mayorsDestination ~= dest then
     M.cfg.mayorsDestination = dest
+    M.routeSnapshotChanged()
     M.saveSettings()
   end
   if not T or T.stage ~= "checkingMayor" or M.currentRoom() ~= T.link.shop then return end
@@ -23836,10 +24203,12 @@ function M.travelList(arg)
   if dest then
     if dest:lower() == "off" then
       M.cfg.mayorsDestination = nil
+      M.routeSnapshotChanged()
     else
       local area = areaFor(dest)
       if not area then return say("travel: no mapped area matches " .. dest) end
       M.cfg.mayorsDestination = dest
+      M.routeSnapshotChanged()
     end
     M.saveSettings()
   elseif arg:lower() ~= "" and arg:lower() ~= "mayor" then
@@ -26320,6 +26689,12 @@ function M.showStatus()
     elseif ready then workerStatus = "ready"
     else workerStatus = "unavailable · Lua fallback" end
   end
+  local snap = M.routeSnapshot
+  if M.cfg.routeWorker and snap and snap.palette and snap.generation == (M.routeSnapshotGeneration or 0) then
+    workerStatus = "snapshot ready"
+  elseif M.cfg.routeWorker and M.routeSnapshotBuilding then
+    workerStatus = "building snapshot"
+  end
   line("Route planner", "Rust " .. workerStatus .. " · trace " .. on(M.cfg.routeTrace))
   local room = M.currentRoom()
   line("Current room", room and ("#" .. room) or "unknown")
@@ -27263,6 +27638,7 @@ end
 function M.mapLearned()
   M.goSuggestSoon()
   M.mapGatesCache, M.roomGraphCache = nil, nil   -- (the map changed: read again when a trip is next planned)
+  M.routeSnapshotChanged()
   if M.mapSearchQuery and not M.mapSearchPending then
     M.mapSearchPending = true
     tempTimer(0.3, function() M.mapSearchPending = nil; if M.mapSearchQuery then pcall(M.mapSearchLight) end end)
@@ -27454,7 +27830,11 @@ M.SETTINGS = {
   { "go.trace", "Travel", BOOL, function() return onoff(M.cfg.routeTrace) end,
     function(v) M.cfg.routeTrace = v == "on"; M.saveSettings() end, "record planner and search timings" },
   { "go.worker", "Travel", BOOL, function() return onoff(M.cfg.routeWorker) end,
-    function(v) M.cfg.routeWorker = v == "on"; M.saveSettings() end, "use the experimental Rust planner worker" },
+    function(v)
+      M.cfg.routeWorker = v == "on"
+      M.saveSettings()
+      if M.cfg.routeWorker then M.routeSnapshotSoon() else M.routeSnapshotReset() end
+    end, "use the Rust snapshot planner and wilderness worker" },
   { "go.rest", "Travel", BOOL, function() return onoff(M.cfg.tripRest ~= false) end,
     function(v) M.cfg.tripRest = (v == "on"); M.saveSettings()
       say("sbo go " .. (v == "on" and "rests when your stamina won't last the next run or walk" or "doesn't rest for stamina (a run cut short by exhaustion: it plans on from there)")) end,
@@ -28257,6 +28637,10 @@ function M.questClock()
 end
 
 function M.teardown()
+  M.routeJob = nil
+  if M.routeSnapshotTimer then killTimer(M.routeSnapshotTimer); M.routeSnapshotTimer = nil end
+  M.routeSnapshotBuilding = nil
+  M.routeSnapshotReset()
   M.hideBarStop()
   M.stopMobWait()
   if M.tripPanel then M.tripPanel:hide() end
@@ -28285,6 +28669,7 @@ function M.init()
   M.teardown()
   M.dropPages()
   M.loadSettings()
+  if M.cfg.routeWorker then M.routeSnapshotSoon() end
   if not M.dbOpen() then
     M.log("<oven_minus>[sbo] couldn't open the database (oven.db) - items, loot and kills won't be saved this session<reset>")
   end
@@ -28297,6 +28682,7 @@ function M.init()
   pcall(M.fixQuestPhases)
   M.handlers = {
     registerAnonymousEventHandler("sysDataSendRequest", M.onSend),
+    registerAnonymousEventHandler("sysMapOpenEvent", M.routeSnapshotChanged),
     registerAnonymousEventHandler("sysExitEvent", function() pcall(M.worldWaterSave, true); pcall(M.dbClose) end),
     registerAnonymousEventHandler("sysUninstallPackage", function(_, pkg)
       if pkg == "Oven" then

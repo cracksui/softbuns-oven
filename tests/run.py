@@ -1131,6 +1131,48 @@ def optional_route_worker_preserves_wild_route_and_falls_back():
 
 
 @test
+def route_snapshot_returns_execution_legs_and_rejects_stale_map():
+    o = Oven()
+    o.lua("""
+      MAPSTUB({[1] = {e = 2}, [2] = {}})
+      getRoomArea = function() return 1 end
+      getSpecialExitsSwap = function() return {} end
+      hasSpecialExitLock = function() return false end
+      roomLocked = function() return false end
+      hasExitLock = function() return LOCKED end
+      sbo.mapRoom = 1
+      sbo.cfg.routeWorker = true
+      sbo.cfg.routeTrace = true
+      sbo.routeSnapshotGeneration = 1
+      sbo.routeSnapshot = {started = os.time(), generation = 1, offset = 1000000, palette = {0}, links = {}}
+      sbo.cellRoom = function() return 1000000 end
+      sbo.worldPos = function() return {map = "Alyria", x = 10, y = 10} end
+      sbo.worldgateCells = function() end
+      sbo.recallReady = function() return false end
+      sbo.routeSnapshotQuery = function(_, cb) REPLY = cb end
+      sbo.planTrip = function() FALLBACK = (FALLBACK or 0) + 1; return {legs = {}} end
+      function PLAN()
+        PLAN_RESULT = nil
+        local ok, plan = sbo.callTripPlanner(1, {2}, {})
+        assert(ok)
+        PLAN_RESULT = plan
+      end
+      local reply = "route 0.4 2 0|Walk 1 2 1 2 0.4 0 0 - 2:65"
+      sbo.runRouteJob(PLAN)
+      assert(REPLY and not PLAN_RESULT)
+      REPLY(true, reply)
+      local dirs, rooms = sbo.legPath(PLAN_RESULT.legs[1])
+      assert(dirs[1] == "e" and rooms[1] == 2 and not FALLBACK)
+      LOCKED = true
+      sbo.runRouteJob(PLAN)
+      REPLY(true, reply)
+      assert(FALLBACK == 1 and #PLAN_RESULT.legs == 0)
+      sbo.runRouteJob(PLAN)
+      assert(FALLBACK == 2 and #PLAN_RESULT.legs == 0)
+    """)
+
+
+@test
 def go_always_has_a_plan_on_foot():
     o = Oven()
     o.lua("""local costs = sbo.gridCosts
