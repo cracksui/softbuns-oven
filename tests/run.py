@@ -4454,6 +4454,33 @@ def go_centers_map_on_the_player():
 
 
 @test
+def go_preview_keeps_world_map_following_the_player():
+    o = Oven()
+    o.lua("""
+      MAPSTUB({[1000100] = {}, [200] = {}})
+      getRoomArea = function() return 1 end
+      getRoomAreaName = function() return "Town" end
+      getRoomName = function() return "Town square" end
+      gmcp.room = {info = {num = "1000100", wilds = "true"}}
+      sbo.mapRoom, sbo.mapMode, sbo.worldWasWild = 1000100, "world", true
+      sbo.mapPanel, sbo.cfg.mapPanel = {}, true
+      sbo.showMapPanel = function(on, keepView) assert(on and keepView) end
+      sbo.worldFollow = function() FOLLOWED = true end
+      sbo.mapSetMode = function(mode) error("preview switched to " .. mode) end
+      centerview = function() CENTERED = true end
+      highlightRoom = function(id) HIGHLIGHTED = id end
+      sbo.recallToAsk = function() return false end
+      sbo.planTrip = function()
+        return {legs = {{kind = "step", cmd = "s", from = 1000100, to = 200, cost = 1}}, cost = 1, gold = 0}
+      end
+      sbo.askTrip = function(plan, targets) assert(targets[1] == 200); PREVIEW = true end
+      sbo.mapRun = function() sbo.goTo(200) end
+      sbo.command("go town")
+      assert(PREVIEW and FOLLOWED and HIGHLIGHTED == 200 and not CENTERED and sbo.mapMode == "world")
+    """)
+
+
+@test
 def map_double_click_uses_live_room_after_preview():
     o = Oven()
     o.lua(r"""

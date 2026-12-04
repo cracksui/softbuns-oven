@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.210"
+M.version = "1.99.211"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -19161,15 +19161,15 @@ function M.mapFind(q)
 end
 
 -- centre the map on a room and highlight it (the previous highlight is cleared)
-function M.mapShow(id)
+function M.mapShow(id, keepView)
   if not roomExists(id) then return say("room #" .. id .. " isn't on the map") end
-  if M.mapMode == "world" and not M.isWildRoom(id) then M.mapSetMode("local", true) end
+  if not keepView and M.mapMode == "world" and not M.isWildRoom(id) then M.mapSetMode("local", true) end
   if M.mapPanel and M.cfg.mapPanel then M.showMapPanel(true, true) end
   if M.mapHighlight then pcall(unHighlightRoom, M.mapHighlight) end
   pcall(highlightRoom, id, 64, 224, 208, 64, 224, 208, 1.5, 200, 60)
   M.mapHighlight = id
   pcall(M.targetLightSoon)
-  if not M.centerOn(id, true, true) then
+  if not keepView and not M.centerOn(id, true, true) then
     say("marked room #" .. id .. ", but Mudlet couldn't center the view there")
   end
 end
@@ -20771,7 +20771,7 @@ function M.goToInner(targets, arrived, onNoRoute, goalName, preferNearbyWalk, me
   if goalName then
     for _, id in ipairs(targets) do if id ~= target then accepted[#accepted + 1] = id end end
   end
-  if roomExists(target) then pcall(M.mapShow, target) end
+  if roomExists(target) then pcall(M.mapShow, target, true) end
   local leg1 = plan.legs[1]
   -- (one walk on the map that stays in the place you're in - or a short one, out in the wilds already: no question)
   local stays = false
