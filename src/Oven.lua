@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.213"
+M.version = "1.99.214"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -27365,6 +27365,8 @@ function M.herbalismShow()
     out[#out + 1] = {
       { C.slot, spell, action = function() send("help " .. spell) end, hint = hint },
       { C.dim, string.rep(" ", spellWidth - ulen(spell)) },
+      { C.slot, "Mix", action = function() send("mix '" .. spell .. "'") end, hint = "Mix " .. spell },
+      { C.dim, "  " },
       { C.text, effect },
     }
   end

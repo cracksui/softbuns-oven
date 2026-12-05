@@ -2768,12 +2768,14 @@ def herbalism_lists_documented_mixes_and_observed_names():
       for i = 2, #ROWS do mixes[ROWS[i][1][2]] = ROWS[i] end
       assert(mixes.awaken[1].hint:find("a silvery herbal mixture", 1, true))
       assert(mixes["foster vine"][1].hint:find("a test green herbal mixture", 1, true))
-      assert(mixes.awaken[3][2] == "Ends magical sleep")
-      assert(mixes.refresh[3][2] == "Restores stamina")
-      assert(mixes["foster vine"][3][2] == "Vine restrains passersby")
+      assert(mixes.awaken[5][2] == "Ends magical sleep")
+      assert(mixes.refresh[5][2] == "Restores stamina")
+      assert(mixes["foster vine"][5][2] == "Vine restrains passersby")
       send = function(cmd) SENT = cmd end
       mixes["foster vine"][1].action()
       assert(SENT == "help foster vine")
+      mixes["foster vine"][3].action()
+      assert(SENT == "mix 'foster vine'")
     """)
 
 
