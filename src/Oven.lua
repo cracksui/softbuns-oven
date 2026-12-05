@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.219"
+M.version = "1.99.220"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -16589,7 +16589,7 @@ local BASE = "https://raw.githubusercontent.com/MateriaMagicaLLC/images/refs/hea
 M.WORLD_FILES = {
   { match = "alyria", file = "alyria.bmp", offset = 1060834 },
   { match = "underworld", file = "underworld.bmp" },
-  { match = "faerie", file = "faerieplane.bmp" },
+  { match = "faerie", file = "faerieplane.bmp", offset = 6005834, width = 480, height = 400 },
   { match = "sigil", file = "sigilug.bmp" },
   { match = "lasler", file = "laslerwild.bmp" },
   { match = "verity", file = "verity.bmp" },
@@ -16682,6 +16682,7 @@ function M.worldMapSize(e)
     if head and #head >= 26 and head:sub(1, 2) == "BM" then w, h = le(head, 19, 4), le(head, 23, 4)
     else M.worldSizeMissing[e.file] = true end
   end
+  if not w then w, h = e.width, e.height end
   if not w then return nil end
   M.worldSizes[e.file] = { w = w, h = h }
   return w, h
@@ -16752,8 +16753,9 @@ function M.worldNote(info)
     if w.zoneMaps[info.zone] ~= name then w.zoneMaps[info.zone] = name; M.saveSettings() end
   end
   if wild then
-    local img = M.worldImages[(M.worldFileFor(name) or {}).file or ""]
-    local width = img and img.w or 2300
+    local worldFile = M.worldFileFor(name)
+    local img = worldFile and M.worldImages[worldFile.file]
+    local width = img and img.w or worldFile and worldFile.width or 2300
     local off = num - (y * width + x)
     if w.offsets[name] ~= off then
       w.offsets[name] = off
@@ -20840,16 +20842,17 @@ function M.callTripPlanner(here, targets, used, trace, memo)
   return ok, plan
 end
 
-function M.goTo(id, arrived, onNoRoute, goalName, preferNearbyWalk)
+function M.goTo(id, arrived, onNoRoute, goalName, preferNearbyWalk, memo)
   M.clearMarkedRoute(true)
-  return M.withPathMemo(M.goToNow, id, arrived, onNoRoute, goalName, preferNearbyWalk)
+  return M.withPathMemo(M.goToNow, id, arrived, onNoRoute, goalName, preferNearbyWalk, memo)
 end
 function M.goToNow(...)
   return M.runRouteJob(M.goToInner, ...)
 end
 
 function M.goToInner(targets, arrived, onNoRoute, goalName, preferNearbyWalk, memo)
-  local noGates, gateChecked, recallAsked = M.goNoGates, M.goGateChecked, M.goRecallAsked
+  local gateSite = memo and memo.gateSite
+  local noGates, gateChecked, recallAsked = gateSite or M.goNoGates, M.goGateChecked, M.goRecallAsked
   if type(targets) ~= "table" then targets = { targets } end
   local here = M.mapRoom or M.currentRoom()
   if not here then
@@ -20857,7 +20860,7 @@ function M.goToInner(targets, arrived, onNoRoute, goalName, preferNearbyWalk, me
     if arrived then arrived() end
     return say("Oven doesn't know where you are yet - move one room first")
   end
-  if not memo or memo.here ~= here then memo = {here = here} end
+  if not memo or memo.here ~= here then memo = {here = here, gateSite = gateSite} end
   if M.goAsk and M.goAsk.resume then M.finishRoute("Stopped") end
   M.goAsk = nil
   local plan, fallback
@@ -20865,9 +20868,10 @@ function M.goToInner(targets, arrived, onNoRoute, goalName, preferNearbyWalk, me
   local gold = M.travelFunds()
   if preferNearbyWalk and #targets == 1 then plan = M.nearbyMappedWalk(here, targets[1]) end
   if not plan then
-    for first = 1, #targets, M.GO_CANDIDATES do
+    local batchSize = gateSite and #targets or M.GO_CANDIDATES
+    for first = 1, #targets, batchSize do
       local batch = {}
-      for i = first, math.min(first + M.GO_CANDIDATES - 1, #targets) do batch[#batch + 1] = targets[i] end
+      for i = first, math.min(first + batchSize - 1, #targets) do batch[#batch + 1] = targets[i] end
       local ok, result = M.callTripPlanner(here, batch, noGates and { noGates = true } or {}, trace, memo)
       if not ok then
         trace[#trace + 1] = "planner error: " .. tostring(result)
@@ -20916,6 +20920,7 @@ function M.goToInner(targets, arrived, onNoRoute, goalName, preferNearbyWalk, me
     if arrived then return arrived(here) end
     return say("you're already there")
   end
+  plan.gateSite = gateSite
   local target = plan.legs[#plan.legs].to
   local accepted = { target }
   if goalName then
@@ -22863,6 +22868,7 @@ M.addBlockReader("worldgates", "*", function(b) M.worldgateLines(b.lines) end)
 function M.zoneMap(zone)
   local Z = (M.cfg.world or {}).zoneMaps or {}
   if Z[zone] then return Z[zone] end
+  if zone == "Faerie Plane Wilderness" then return "Faerie Plane" end
   if M.worldFileFor(zone) then return zone end
 end
 -- the worldgates now: the two cells (rooms of the wilds) and how old the reading is, or nil
@@ -22874,6 +22880,33 @@ function M.worldgateCells()
   if not (ca and cb) then return nil end
   return ca, cb, os.time() - G.at
 end
+-- The two circles drawn on the Faerie Plane bitmap, including when both are closed.
+local faerieCircles = {
+  { zone = "Faerie Plane Wilderness", x = 76, y = 301 },
+  { zone = "Faerie Plane Wilderness", x = 389, y = 81 },
+}
+
+function M.goGateSite()
+  local here = M.liveMapRoom() or M.mapRoom
+  local position = here and M.worldPos(here)
+  if not position then return say("Oven doesn't know which world map you're on") end
+  local sites, seen = {}, {}
+  local function add(side)
+    if M.zoneMap(side.zone) ~= position.map then return end
+    local id = M.cellRoom(position.map, side.x, side.y)
+    if not id or seen[id] then return end
+    seen[id] = true
+    sites[#sites + 1] = id
+  end
+  for _, side in ipairs(faerieCircles) do add(side) end
+  for _, side in pairs(M.cfg.worldgateSeen or {}) do add(side) end
+  if seen[here] then return say("you're already at a worldgate circle") end
+  if #sites == 0 then return say("Oven has no saved worldgate circles on this map") end
+  table.sort(sites)
+  return M.goTo(sites, nil, function() say("no known route to a worldgate circle on this map") end,
+    "Worldgate circle", false, { gateSite = true })
+end
+
 -- every room known to be a worldgate's circle: an end of an "enter worldgate" you've taken, and every circle a time
 -- reading has named. A circle links different places at different times (Alyria [1279, 1053] went to #2121759 one
 -- day, the Underworld another), whatever word you entered it by ("enter portal" too, 2026-12-02). ("enter gate" alone
@@ -22899,6 +22932,7 @@ function M.worldgateCircles(enterRows)
       end
     end
   end
+  for _, side in ipairs(faerieCircles) do addCircle(side) end
   for _, side in pairs(M.cfg.worldgateSeen or {}) do addCircle(side) end
   local G = M.cfg.worldgates
   for _, side in ipairs(G and { G.a, G.b } or {}) do addCircle(side) end
@@ -22983,7 +23017,7 @@ function M.cellRoom(mapName, x, y)
   local off = ((M.cfg.world or {}).offsets or {})[mapName] or (e and e.offset)
   local img = M.worldImage(mapName, true)
   if not off or not x then return nil end
-  return off + y * (img and img.w or M.WORLD_SIZE.w) + x
+  return off + y * (img and img.w or e and e.width or M.WORLD_SIZE.w) + x
 end
 
 function M.nearbyMappedWalk(here, target)
@@ -23587,7 +23621,7 @@ function M.goResume()
       M.finishRoute("Arrived")
       return say("you're already there")
     end
-    return M.goTo(last.targets or last.target, nil, nil, last.goalName)
+    return M.goTo(last.targets or last.target, nil, nil, last.goalName, false, last.gateSite and {gateSite = true})
   end
   return M.mapRun(last.query, true)
 end
@@ -23694,10 +23728,11 @@ function M.tripStart(targets, approval, preview, arrived, goalName, plan)
   M.trip = { targets = targets, target = targets[1], used = {}, legs = 0, approval = approval, route = preview, routeDone = {},
     arrived = arrived, started = now(), goalName = goalName }
   if plan then
+    if plan.gateSite then M.trip.used.noGates = true end
     M.trip.rest = { legs = plan.legs, at = plan.legs[1] and plan.legs[1].from, cost = plan.cost, gold = plan.gold }
   end
   M.lastRoute = { target = targets[1], route = preview or {}, done = M.trip.routeDone,
-    goalName = goalName, targets = goalName and targets or nil }
+    goalName = goalName, targets = goalName and targets or nil, gateSite = plan and plan.gateSite }
   pcall(M.worldOnRoom, true)
   if preview then pcall(M.drawTripPanel, M.trip, true) end
   M.tripContinue()
@@ -27202,13 +27237,14 @@ local function legacy(cmd) return M.legacyCommand(cmd) end
 -- each entry: name, args (shown), desc, run(rest); a group has subs (and may have run for no sub)
 M.CMDS = {
   { name = "status", min = 3, desc = "show storage sizes, SQLite row counts and planner status", run = M.showStatus },
-  { name = "go", args = "{what}|resume", desc = "to a trainer, shop, quest, NPC, place, room #, bookmark or where-is feature - the quickest estimated route",
+  { name = "go", args = "{what}|gate|resume", desc = "to a trainer, shop, quest, NPC, place, room #, bookmark or where-is feature - the quickest estimated route",
     run = function(r)
       if r == "" then return say("sbo go {what}: a trainer, shop, quest, NPC name, room #, bookmark or signpost run") end
       if r:lower() == "stop" then return M.stopAll() end
       pcall(M.worldOnRoom, true)
       M.centerMapOnPlayer()
       if r:lower() == "resume" then return M.goResume() end
+      if r:lower() == "gate" then return M.goGateSite() end
       -- a friend (or a player Oven knows): ask their Oven where they are, then walk there
       local who = r:lower():match("^@?(%a+)$")
       if who and (r:sub(1, 1) == "@" or M.isFriend(who)) then return M.friendWhere(who, true) end

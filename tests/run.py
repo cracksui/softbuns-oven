@@ -8131,6 +8131,45 @@ def plain(text):
 
 
 @test
+def go_gate_routes_to_a_closed_faerie_circle():
+    o = Oven()
+    o.lua("""
+      local here = 6060000
+      local northeast, southwest = 6045103, 6150390
+      MAPSTUB({[here] = {}, [northeast] = {}, [southwest] = {}})
+      centerview = function() end
+      getRoomName = function(id) return "Room " .. id end
+      gmcp = {room = {info = {num = tostring(here), wilds = "true"}}}
+      sbo.mapRoom = here
+      sbo.cfg.worldgateSeen = {
+        duplicate = {zone = "Faerie Plane Wilderness", x = 76, y = 301},
+        other = {zone = "Alyria", x = 625, y = 461},
+      }
+      sbo.cfg.worldgates = nil
+      sbo.worldPos = function() return {map = "Faerie Plane"} end
+      sbo.worldgateRefresh = function() error("go gate shouldn't query active gates") end
+      sbo.sendOwn = function() error("planning shouldn't send a game command") end
+      sbo.recallToAsk = function() return false end
+      sbo.callTripPlanner = function(from, targets, used)
+        assert(from == here and used.noGates)
+        assert(#targets == 2 and targets[1] == northeast and targets[2] == southwest)
+        return true, {legs = {{kind = "walk", from = here, to = northeast, n = 1}}}
+      end
+      sbo.tripContinue = function()
+        assert(sbo.trip.used.noGates and sbo.trip.target == northeast)
+        assert(sbo.lastRoute.gateSite)
+        STARTED = true
+      end
+      sbo.command("go gate")
+      assert(STARTED)
+      sbo.trip = nil
+      sbo.callTripPlanner = function(_, _, used) assert(used.noGates); return true, nil end
+      sbo.command("go gate")
+      assert(not sbo.trip)
+    """)
+
+
+@test
 def worldgate_circles_by_any_word():
     # 2026-12-02: the circle at Alyria [1279, 1053] went to #2121759 one day ("enter worldgate") and to the Underworld
     # another ("enter portal") - the portal was planned as if it were always there. Every enter from or to a circle is
