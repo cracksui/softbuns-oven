@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.221"
+M.version = "1.99.222"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -27807,7 +27807,7 @@ function M.herbalismShow()
     { "detect invisibility", "See invisible creatures and items", "a light blue herbal mixture", true },
     { "essence of youth", "Makes the target look younger", "an effervescent white herbal mixture", true },
     { "cure light", "Minor HP heal", "a glimmering white herbal mixture", true },
-    { "refresh", "Restores stamina" },
+    { "refresh", "Restores stamina", "a warm brown herbal mixture", true },
     { "alchemical attunement", "Earth resist. Dracon breath heals vitals" },
     { "foster vine", "Vine restrains passersby" },
     { "calm", "Interrupts combat", "a faint yellow herbal mixture", true },

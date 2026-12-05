@@ -2762,6 +2762,7 @@ def herbalism_eat_waits_for_the_confirmed_mixture():
       sbo.command("herbalism")
       for _, row in ipairs(ROWS) do
         if row[1][2] == "detect invisibility" then EAT = row[5].action end
+        if row[1][2] == "refresh" then REFRESH = row[5].action end
       end
       EAT()
       assert(#SENT == 1 and SENT[1] == "mix 'detect invisibility'")
@@ -2783,6 +2784,14 @@ def herbalism_eat_waits_for_the_confirmed_mixture():
     eq(o.ev("#SENT"), 4, "a mismatched mixture is never eaten")
     eq(o.ev("sbo.herbalEatPending"), None)
 
+    o.lua("REFRESH()")
+    eq(o.ev("SENT[5]"), "mix 'refresh'")
+    o.feed("You mix several herbs together in a granite mortar and pestle, concentrating carefully...",
+           "You have successfully created 1 of a warm brown herbal mixture, at a cost of 1,000 gold.",
+           "<2092hp 1835sp 1474st>")
+    o.lua("for id, timer in pairs(timers) do if timer[1] == 0 then timers[id] = nil; timer[2]() end end")
+    eq(o.ev("SENT[6]"), 'eat "a warm brown herbal mixture"')
+
 
 @test
 def herbalism_lists_documented_mixes_and_observed_names():
@@ -2801,6 +2810,7 @@ def herbalism_lists_documented_mixes_and_observed_names():
       assert(mixes["foster vine"][1].hint:find("a test green herbal mixture", 1, true))
       assert(mixes["detect invisibility"][5][2] == "[EAT]")
       assert(mixes["cure light"][5][2] == "[EAT]")
+      assert(mixes.refresh[5][2] == "[EAT]" and mixes.refresh[1].hint:find("a warm brown herbal mixture", 1, true))
       assert(not mixes.blindness[5].action and not mixes["foster vine"][5].action)
       assert(mixes.awaken[7][2] == "Ends magical sleep")
       assert(mixes.refresh[7][2] == "Restores stamina")
