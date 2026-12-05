@@ -14,6 +14,15 @@ type ErrorBox = Box<dyn Error>;
 type Room = i64;
 const WALK_SECONDS: f64 = 0.4;
 const REST_RATE: f64 = 5.0;
+const WATER_TILES: usize = 16;
+
+fn water_tiles(cells: &[usize], indices: &[usize], land: &[u8]) -> Option<usize> {
+    let dry = |cell: usize| land[indices[cell]] != 0;
+    let count = cells[1..].iter().filter(|&&cell| !dry(cell)).count();
+    (count <= WATER_TILES
+        && (count == 0 || dry(cells[0]) && dry(*cells.last()?))).then_some(count)
+}
+
 const SHORT: usize = 120;
 const LONG: usize = 280;
 const BRIDGES: usize = 6;
@@ -368,16 +377,24 @@ impl Planner {
             let from = a.y * grid.width + a.x;
             let to = b.y * grid.width + b.x;
             if grid.cost(to) == 0.0 { return; }
-            let (_, path) = search.run(grid, from, to, 1.0, (limit + 1).pow(2), true, Some(limit));
+            let land = self.terrain_flags.get(&a.map).zip(grid.palette.as_ref())
+                .map(|((_, dry), palette)| (palette.indices.as_slice(), dry.as_slice()));
+            let (_, mut path) = search.run(grid, from, to, 1.0, (limit + 1).pow(2), true, Some(limit), None);
+            let mut water = 0;
+            if let (Some((_, cells)), Some((indices, dry))) = (&path, land) {
+                if let Some(count) = water_tiles(cells, indices, dry) {
+                    water = count;
+                } else if dry[indices[to]] != 0 {
+                    (_, path) = search.run(grid, from, to, 1.0, (limit + 1).pow(2), true, Some(limit), land);
+                } else {
+                    return;
+                }
+            }
             if let Some((_, cells)) = path.filter(|(_, c)| c.len() > 1 && c.len() - 1 <= limit) {
                 leg.steps = cells.len() - 1;
                 leg.seconds = leg.steps as f64 * WALK_SECONDS;
                 leg.stamina = cells[1..].iter().map(|&cell| grid.cost(cell)).sum();
-                if let Some((_, dry)) = self.terrain_flags.get(&a.map) {
-                    if let Some(palette) = &grid.palette {
-                        leg.vessel = cells[1..].iter().any(|&cell| dry[palette.indices[cell]] == 0);
-                    }
-                }
+                leg.vessel = water > 0;
                 leg.cells = cells;
             }
         }
@@ -749,6 +766,36 @@ mod tests {
         assert_eq!(graph.rank(&req, None).unwrap().0, [1]);
         req.stamina = Some(71.0);
         assert_eq!(graph.rank(&req, None).unwrap().0, [0]);
+    }
+
+    #[test]
+    fn verifies_short_water_crossings_and_rejects_long_ones() {
+        let width = 22;
+        let mut indices = vec![0; width];
+        indices[1..14].fill(1);
+        let grid = Grid {
+            width, height: 1, costs: Vec::new(), blocked: vec![0; width],
+            palette: Some(super::super::Palette {
+                indices, samples: vec![0, 1], costs: vec![1.0, 1.0], blocked_cells: Vec::new(),
+            }),
+        };
+        let mut planner = Planner {
+            map: MapSnapshot::default(),
+            grids: HashMap::from([(1, (grid, Search::new(width)))]),
+            roads: HashMap::new(),
+            terrain_flags: HashMap::from([(1, (vec![0, 0], vec![1, 0]))]),
+            ranges: Vec::new(),
+        };
+        planner.map.wilds.insert(1, Position { map: 1, x: 0, y: 0 });
+        planner.map.wilds.insert(3, Position { map: 1, x: 21, y: 0 });
+        let mut leg = Leg::new(1, 3, Kind::Wild, 21, 0.0, 0.0);
+        planner.verify(&mut leg, SHORT);
+        assert!(leg.stamina.is_finite() && leg.vessel);
+
+        let palette = planner.grids.get_mut(&1).unwrap().0.palette.as_mut().unwrap();
+        palette.indices[1..18].fill(1);
+        planner.verify(&mut leg, SHORT);
+        assert!(!leg.stamina.is_finite());
     }
 
     #[test]

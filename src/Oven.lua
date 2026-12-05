@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.222"
+M.version = "1.99.223"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -20647,12 +20647,12 @@ function M.routeSnapshotPlan(here, targets, used, stats)
   end
   local started = stats and now()
   local ok, reply = coroutine.yield({snapshot = S, line = line, noSailing = used.noSailing})
-  local plan = ok and M.routeSnapshotDecode(reply, S, here, targets, R and R.name, age)
+  local plan = ok and M.routeSnapshotDecode(reply, S, here, targets, R and R.name, age, used.noSailing)
   if stats and plan then stats.snapshot = (now() - started) * 1000 end
   return plan
 end
 
-function M.routeSnapshotDecode(reply, S, here, targets, recall, age)
+function M.routeSnapshotDecode(reply, S, here, targets, recall, age, noSailing)
   if type(reply) ~= "string" then return end
   local seconds, cost, gold = reply:match("^route (%S+) (%S+) ([^|%s]+)")
   seconds, cost, gold = tonumber(seconds), tonumber(cost), tonumber(gold)
@@ -20663,6 +20663,7 @@ function M.routeSnapshotDecode(reply, S, here, targets, recall, age)
   end
   local dirs = {"n", "s", "e", "w", "ne", "nw", "se", "sw"}
   local at, legs = here, {}
+  local grid, dry
   for part in reply:gmatch("|([^|]+)") do
     local kind, from, to, n, st, secs, fare, vessel, command, steps =
       part:match("^(%a+) (%d+) (%d+) (%d+) (%S+) (%S+) (%S+) ([01]) (%S+)%s*(.*)$")
@@ -20693,15 +20694,25 @@ function M.routeSnapshotDecode(reply, S, here, targets, recall, age)
       local p, q = M.worldPos(from), M.worldPos(to)
       if not (p and q and p.map == "Alyria" and q.map == p.map) then return end
       local x, y = p.x, p.y
-      leg.dirs, leg.vessel, leg.map = {}, vessel == "1", p.map
+      grid = grid or M.gridCosts(p.map, noSailing)
+      dry = dry or M.gridCosts(p.map, true)
+      local cells = { y * grid.w + x }
+      leg.dirs, leg.map = {}, p.map
       for word in steps:gmatch("%S+") do
         local d = dirs[tonumber(word)]
         local delta = d and M.WILD_STEP[d]
         if not delta then return end
         leg.dirs[#leg.dirs + 1] = d
         x, y = x + delta[1], y + delta[2]
+        if x < 0 or x >= grid.w or y < 0 or y >= grid.h then return end
+        local cell = y * grid.w + x
+        if not grid.cost(cell) then return end
+        cells[#cells + 1] = cell
       end
       if #leg.dirs ~= n or x ~= q.x or y ~= q.y then return end
+      local water = M.wildWaterTiles(cells, dry)
+      if not water then return end
+      leg.vessel = water > 0
     elseif kind == "Step" or kind == "Portal" then
       leg.kind, leg.cmd = "step", unhex(command)
       if not leg.cmd then return end
@@ -22221,7 +22232,7 @@ function M.stopOceanWalk(kind, from, room, dir, targets)
   M.notifyWalk("stopped at open ocean (#" .. room .. ")")
 end
 
-function M.sailingRefused()
+function M.sailingRefused(reason)
   local T = M.trip
   if not T or not M.isWildRoom(M.mapRoom) or T.used.noSailing then return end
   T.used.noSailing = true
@@ -22229,7 +22240,7 @@ function M.sailingRefused()
   local trail = T.sailingTrail
   if trail and trail.to == M.mapRoom then T.sailingRetreat = trail end
   T.sailingTrail = nil
-  M.notifyWalk("this crossing needs a sailing vessel - planning a route without it")
+  M.notifyWalk((reason or "this crossing needs a sailing vessel") .. " - planning a route without water")
   -- GMCP wrongdir normally clears the walk first and schedules the replan.
   if M.dirWalk and M.dirWalk.wildOnly then
     M.dirWalk = nil
@@ -22278,6 +22289,14 @@ function M.wrongDir(dir)
     end
   end
   -- walking the wilds on a trip: planned again from here, around it
+  if M.dirWalk and M.dirWalk.crossing and M.trip and not M.trip.used.noSailing and p and img then
+    local delta = M.WILD_STEP[d]
+    local x, y = p.x + delta[1], p.y + delta[2]
+    if x >= 0 and x < img.w and y >= 0 and y < img.h then
+      local dry = M.gridCosts(p.map, true)
+      if not dry.cost(y * img.w + x) then return M.sailingRefused("the water step was refused") end
+    end
+  end
   if M.dirWalk and M.trip then
     M.dirWalk = nil
     local T = M.trip
@@ -22362,7 +22381,7 @@ function M.gridCosts(mapName, noSailing)
       local hex = string.format("%02x%02x%02x", rr, gg, bb)
       local t = terr[hex]
       local needsVessel = noSailing and (M.sailingTerrain(t)
-        or (M.worldEdges or {})[hex] == "sea" or (not t and M.worldUsualSym(hex) == "~"))
+        or (not t and ((M.worldEdges or {})[hex] == "sea" or M.worldUsualSym(hex) == "~")))
       if needsVessel or M.openOceanColour(hex, t, (W.look or {})[hex])
           or (not t and (refused[hex] or 0) >= 2) then c = false
       else c = M.terrainCost(t, a, b, typical) end
@@ -22582,19 +22601,34 @@ end
 M.TRIP_WILD_STEPS = 120
 M.TRIP_BRIDGE_STEPS = 280
 M.TRIP_BRIDGE_ATTEMPTS = 6
-local function shortWildPath(G, x0, y0, x1, y1, stats, limit)
+M.TRIP_WATER_TILES = 16
+
+-- A short crossing connects dry land to dry land. Count all water tiles in the leg.
+function M.wildWaterTiles(path, dry)
+  local count = 0
+  for i = 2, #path do
+    if not dry.cost(path[i]) then
+      count = count + 1
+      if count > M.TRIP_WATER_TILES then return nil end
+    end
+  end
+  if count > 0 and (not dry.cost(path[1]) or not dry.cost(path[#path])) then return nil end
+  return count
+end
+
+local function shortWildPath(G, dry, x0, y0, x1, y1, stats, limit)
   local w, h = G.w, G.h
   limit = limit or M.TRIP_WILD_STEPS
   if x0 < 0 or x0 >= w or y0 < 0 or y0 >= h or x1 < 0 or x1 >= w or y1 < 0 or y1 >= h then return end
   local from, to = y0 * w + x0, y1 * w + x1
   if not G.cost(to) then return end
   -- A cell is useful only if it could be part of a walk within the step limit.
-  local function cost(i)
+  local function weighted(grid, i)
     local x = i % w
     local y = (i - x) / w
     local before = math.max(math.abs(x - x0), math.abs(y - y0))
     local after = math.max(math.abs(x - x1), math.abs(y - y1))
-    if before + after <= limit then return M.gridTravelWeight(G.cost(i)) end
+    if before + after <= limit then return M.gridTravelWeight(grid.cost(i)) end
   end
   local started = stats and now()
   local worked, seg, expanded
@@ -22605,7 +22639,13 @@ local function shortWildPath(G, x0, y0, x1, y1, stats, limit)
   end
   if not worked then
     local score
-    score, seg, expanded = M.astar(w, h, cost, from, to, 1, (limit + 1)^2, G.moves)
+    score, seg, expanded = M.astar(w, h, function(i) return weighted(G, i) end, from, to, 1, (limit + 1)^2, G.moves)
+  end
+  local water = seg and M.wildWaterTiles(seg, dry)
+  if seg and not water then
+    if not dry.cost(to) then return end
+    local _, alternative, extra = M.astar(w, h, function(i) return weighted(dry, i) end, from, to, 1, (limit + 1)^2, G.moves)
+    seg, water, expanded = alternative, 0, (expanded or 0) + (extra or 0)
   end
   if stats then
     stats.calls, stats.expanded = stats.calls + 1, stats.expanded + (expanded or 0)
@@ -22617,7 +22657,7 @@ local function shortWildPath(G, x0, y0, x1, y1, stats, limit)
   end
   if seg and #seg - 1 <= limit then
     local dirs, stamina = gridDirections(G, seg)
-    return dirs, stamina, seg
+    return dirs, stamina, water
   end
 end
 
@@ -23403,17 +23443,11 @@ function M.planTrip(here, targets, used, trace, stats, memo)
         G[p.map] = G[p.map] or M.gridCosts(p.map, used.noSailing) or false
         local grid = G[p.map]
         if grid and grid.img then
-          local dirs, stamina, cells = shortWildPath(grid, p.x, p.y, q.x, q.y, stats, M.TRIP_BRIDGE_STEPS)
+          dry[p.map] = dry[p.map] or (used.noSailing and grid or M.gridCosts(p.map, true))
+          local dirs, stamina, water = shortWildPath(grid, dry[p.map], p.x, p.y, q.x, q.y, stats, M.TRIP_BRIDGE_STEPS)
           if dirs and #dirs > 0 then
-            local vessel = false
-            if not used.noSailing then
-              dry[p.map] = dry[p.map] or M.gridCosts(p.map, true)
-              for j = 2, #cells do
-                if not dry[p.map].cost(cells[j]) then vessel = true; break end
-              end
-            end
             edge(p.id, q.id, stamina, {kind = "wild", map = p.map, dirs = dirs,
-              n = #dirs, seconds = #dirs * M.TRIP_WALK_SECONDS, vessel = vessel})
+              n = #dirs, seconds = #dirs * M.TRIP_WALK_SECONDS, vessel = water > 0})
             if trace then trace[#trace + 1] = string.format("verified longer wilderness connector #%d -> #%d (%d rooms)", p.id, q.id, #dirs) end
           end
         end
@@ -23431,13 +23465,15 @@ function M.planTrip(here, targets, used, trace, stats, memo)
         changed = true
         local p, q = nodes[leg.from], nodes[leg.to]
         G[p.map] = G[p.map] or M.gridCosts(p.map, used.noSailing) or false
-        local dirs, st
+        local dirs, st, water
         if G[p.map] and G[p.map].img then
-          dirs, st = shortWildPath(G[p.map], p.x, p.y, q.x, q.y, stats)
+          dry[p.map] = dry[p.map] or (used.noSailing and G[p.map] or M.gridCosts(p.map, true))
+          dirs, st, water = shortWildPath(G[p.map], dry[p.map], p.x, p.y, q.x, q.y, stats)
         end
         leg.guess = nil
         if dirs and #dirs > 0 then
           leg.dirs, leg.n, leg.cost, leg.seconds = dirs, #dirs, st, #dirs * M.TRIP_WALK_SECONDS
+          leg.vessel = water > 0
         else
           leg.cost = math.huge
           if trace then
@@ -23549,7 +23585,7 @@ function M.planLines(plan, separateWalks)
         or (lbl and lbl:match("^signpost") and lbl) or name(leg.to)
       line("walk the wilds", name(from), where, string.format("%d room%s %s, ~%d stamina", d, pl(d),
         (p and q and M.COMPASS_WORD[M.compassTo(p.x, p.y, q.x, q.y)]) or "on", math.floor(leg.cost + (via and via.cost or 0) + 0.5))
-        .. ((leg.vessel or (via and via.vessel)) and " · sailing vessel required" or ""))
+        .. ((leg.vessel or (via and via.vessel)) and " · short water crossing" or ""))
       via = nil
     elseif k == "step" and not M.DIR_OPP[leg.cmd] then
       -- a command that takes you somewhere (enter portal): to that place, or that map
@@ -23982,14 +24018,15 @@ function M.legStart(leg, T)
     end
     T.stOk = nil
     local dirs = {}
-    for i = 1, math.min(#(leg.dirs or {}), M.GRID_LEG_MAX) do dirs[i] = leg.dirs[i] end
+    local limit = leg.vessel and #(leg.dirs or {}) or M.GRID_LEG_MAX
+    for i = 1, math.min(#(leg.dirs or {}), limit) do dirs[i] = leg.dirs[i] end
     if #dirs == 0 then
       T.used["wild:" .. tostring(leg.from) .. ":" .. tostring(leg.to)] = true
       T.rest = nil
       return tempTimer(0, cont)
     end
     M.walkDirs(dirs, cont)
-    if M.dirWalk then M.dirWalk.wildOnly = true end   -- (stepped into a place on the way: planned on from there)
+    if M.dirWalk then M.dirWalk.wildOnly, M.dirWalk.crossing = true, leg.vessel end
     return
   elseif k == "teleport" then
     local wait = {from = leg.from, to = leg.to, continue = cont}

@@ -171,7 +171,7 @@ impl Search {
     }
 
     fn run(
-        &mut self, grid: &Grid, start: usize, goal: usize, minimum: f64, limit: usize, quick: bool, step_limit: Option<usize>,
+        &mut self, grid: &Grid, start: usize, goal: usize, minimum: f64, limit: usize, quick: bool, step_limit: Option<usize>, land_only: Option<(&[usize], &[u8])>,
     ) -> (usize, Option<(f64, Vec<usize>)>) {
         for cell in self.touched.drain(..) {
             self.g[cell] = f64::INFINITY;
@@ -222,7 +222,8 @@ impl Search {
                     continue;
                 }
                 let cost = grid.cost(next);
-                if cost == 0.0 || self.closed[next] {
+                if cost == 0.0 || self.closed[next]
+                    || land_only.is_some_and(|(indices, land)| land[indices[next]] == 0) {
                     continue;
                 }
                 let distance = self.g[cell] + if quick { 1.0 + cost * 0.000001 } else { cost };
@@ -258,7 +259,7 @@ fn query(grid: &Grid, search: &mut Search, line: &str, output: &mut impl Write)
     {
         return Err("invalid search parameters".into());
     }
-    let (expanded, route) = search.run(grid, start, goal, minimum, limit, quick == "1", step_limit);
+    let (expanded, route) = search.run(grid, start, goal, minimum, limit, quick == "1", step_limit, None);
     if let Some((cost, cells)) = route {
         write!(output, "{expanded} {cost}")?;
         for cell in cells {

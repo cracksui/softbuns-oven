@@ -4778,6 +4778,25 @@ def ways_require_a_confirmed_response():
 
 
 @test
+def wilderness_water_limit_rejects_long_and_landless_crossings():
+    o = Oven()
+    o.lua("""
+      local land = {[1] = true, [15] = true, [19] = true, [20] = true}
+      local dry = {cost = function(cell) return land[cell] and 1 end}
+      local path = {}
+      for i = 1, 15 do path[i] = i end
+      assert(sbo.wildWaterTiles(path, dry) == 13)
+      land[15] = nil
+      assert(not sbo.wildWaterTiles(path, dry), "cannot end in water")
+      for i = 16, 19 do path[i] = i end
+      assert(not sbo.wildWaterTiles(path, dry), "a 17-tile crossing is over the budget")
+      land[1], land[2], land[10] = nil, true, true
+      assert(not sbo.wildWaterTiles(path, dry), "cannot start in water and cross more water")
+      assert(sbo.wildWaterTiles({19, 20}, dry) == 0)
+    """)
+
+
+@test
 def templeton_walk_stops_at_open_ocean():
     o = Oven()
     o.lua(r"""
@@ -8389,7 +8408,7 @@ def go_verifies_a_bounded_connector_to_a_disconnected_destination():
       assert(plan and #plan.legs == 2)
       assert(plan.legs[1].n == 150 and plan.legs[1].vessel and plan.legs[2].cmd == "s")
       local lines = sbo.planLines(plan)
-      assert(lines[1]:find("sailing vessel required", 1, true))
+      assert(lines[1]:find("short water crossing", 1, true))
       local first = count
       assert(first > 0 and sbo.planTrip(start, {goal}, {noGates = true}, {}, nil, memo))
       assert(count == first)
