@@ -4395,6 +4395,60 @@ def quest_annwn_source_keeps_game_waypoint_and_filters_sightings():
 
 
 @test
+def map_mark_previews_and_replaces_a_route_without_moving():
+    o = Oven()
+    o.lua("""
+      MAPSTUB({[100] = {e = 101}, [101] = {e = 102}, [102] = {}, [200] = {}})
+      gmcp = {room = {info = {num = "100"}}}
+      sbo.mapRoom, sbo.mapMode = 100, "local"
+      sbo.nearbyMappedWalk = function() end
+      sbo.callTripPlanner = function(from, targets)
+        assert(from == 100)
+        if targets[1] == 102 then return true, {legs = {{kind = "walk", from = 100, to = 102}}} end
+        return true, nil
+      end
+      sbo.goTo = function() error("Mark started a route") end
+      sbo.sendOwn = function() error("Mark sent a command") end
+      centerview = function() return true end
+      local lit = {}
+      highlightRoom = function(id, r) lit[id] = r end
+      unHighlightRoom = function(id) lit[id] = nil end
+      sbo.mapMarkRoute(102)
+      assert(lit[101] == 255 and lit[102] == 64 and sbo.mapRoom == 100)
+      assert(sbo.worldRoute()[1].walk[1] == 101)
+      sbo.mapMarkRoute(200)
+      assert(not lit[101] and not lit[102] and lit[200] == 64 and not sbo.markedRoute)
+    """)
+
+
+@test
+def map_mark_world_preview_preserves_exact_wilderness_steps():
+    o = Oven()
+    o.lua("""
+      MAPSTUB({[100] = {}, [400] = {}})
+      gmcp = {room = {info = {num = "100"}}}
+      sbo.mapRoom, sbo.mapMode = 100, "local"
+      sbo.worldLabel = {show = function() end}
+      sbo.nearbyMappedWalk = function() end
+      sbo.worldPos = function(id) return { map = "Alyria", x = id == 100 and 10 or 20, y = 10 } end
+      sbo.cellRoom = function(map, x, y) return y * 100 + x end
+      sbo.worldFit = function(ids) assert(ids[1] == 100 and ids[2] == 400); FIT = true end
+      sbo.callTripPlanner = function()
+        return true, {legs = {
+          {kind = "wild", from = 100, to = 1111, dirs = {"s", "e"}},
+          {kind = "run", from = 1111, to = 400},
+        }}
+      end
+      centerview = function() error("world preview moved the native map") end
+      sbo.mapMarkRoute(400)
+      local segments = sbo.worldRoute()
+      assert(FIT and sbo.mapMode == "world" and sbo.markedRoute.target == 400)
+      assert(segments[1].walk[1] == 1110 and segments[1].walk[2] == 1111)
+      assert(segments[2].run[1] == 1111 and segments[2].run[2] == 400)
+    """)
+
+
+@test
 def quest_mark_reveals_local_room_from_world_map():
     o = Oven()
     o.lua("""
@@ -4404,6 +4458,8 @@ def quest_mark_reveals_local_room_from_world_map():
       sbo.quests["42"] = {phases = {{n = 1, text = "Journey to Kolvir's Grand Armory."}}}
       sbo.gmcpQuestRoom = function() return 44150 end
       sbo.goTo = function() error("Mark started a walk") end
+      sbo.nearbyMappedWalk = function() end
+      sbo.callTripPlanner = function() return true, nil end
       sbo.mapPanel, sbo.cfg.mapPanel = {}, true
       sbo.showMapPanel = function(on, keepView) assert(on and keepView) end
       centerview = function(id, move) assert(move == false); SHOWN = id; return true end

@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.217"
+M.version = "1.99.218"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -4112,7 +4112,8 @@ function M.questAct(a)
     -- find ▸: light up where it's been seen, and go to the latest sighting (sbo go's trip, y/n for a long one)
     if a.find then
       local room = M.mapHighlightAll(a.find)
-      if room and not a.markOnly and room ~= M.mapRoom then M.goTo(room, nil, nil, nil, true) end
+      if room and a.markOnly then return M.mapMarkRoute(room) end
+      if room and room ~= M.mapRoom then M.goTo(room, nil, nil, nil, true) end
       return
     end
     if a.master then return M.questGoMaster(a.id, a.markOnly) end
@@ -4672,12 +4673,16 @@ function M.questGoMaster(id, markOnly)
     end
   end
   if room then
-    if markOnly then return M.mapShow(room) end
+    if markOnly then return M.mapMarkRoute(room) end
     M.say(string.format("#%s → %s · %s #%d (%s)", id, who or "the questmaster", getRoomName(room) or "?", room, why))
     return M.goTo(room, nil, nil, nil, true)
   end
   if not who then return M.say("quest " .. id .. ": Oven doesn't know who gave it (quest info " .. id .. " says)") end
-  if markOnly then return M.mapHighlightAll(bare(who)) end
+  if markOnly then
+    local id = M.mapHighlightAll(bare(who))
+    if id then return M.mapMarkRoute(id) end
+    return
+  end
   return M.mapRun(bare(who))
 end
 
@@ -4710,7 +4715,7 @@ function M.questGoStep(id, n, which, markOnly)
     return M.say(string.format("#%s step %d: \"%s\" - couldn't place %s yet (see the NPC or room once and try again)",
       id, ph.n, ph.text, #names > 0 and ("'" .. table.concat(names, "' / '") .. "'") or "it"))
   end
-  if markOnly then return M.mapShow(room) end
+  if markOnly then return M.mapMarkRoute(room) end
   M.say(string.format("#%s step %d%s → %s · %s #%d", id, ph.n, ph.done and " (done)" or "", why or "?", getRoomName(room) or "?", room))
   M.goTo(room, nil, nil, nil, true)
 end
@@ -13799,6 +13804,7 @@ function M.targetLight()
   local others = {}
   for _, id in ipairs(M.mapHighlights or {}) do others[id] = true end
   for _, id in ipairs(M.mapSearchLit or {}) do others[id] = true end
+  for _, id in ipairs(M.markRouteLit or {}) do others[id] = true end
   if M.mapHighlight then others[M.mapHighlight] = true end
   for _, id in ipairs(M.targetLit or {}) do
     if not others[id] then pcall(unHighlightRoom, id) end
@@ -17622,6 +17628,7 @@ function M.worldRoute()
     end
   end
   local R = M.running
+  if not R and not w and not M.trip and M.markedRoute then return M.markedRoute.segments end
   if R and R.name then
     local e = M.runData().ends[R.name]
     if e then segs[#segs + 1] = { run = { M.mapRoom, e } } end
@@ -17895,13 +17902,24 @@ function M.worldDrawNow()
       local a, b = at(seg.run[1]), at(seg.run[2])
       if a and b and crossesView(a.x, a.y, b.x, b.y) then
         local k = 0
+        local stride = math.max(1, math.floor(3 / math.max(zoom, 0.25)))
+        local dash = math.max(1, math.ceil(5 / zoom))
         line(a.x, a.y, b.x, b.y, function(x, y)
           k = k + 1
-          if k % math.max(1, math.floor(3 / math.max(zoom, 0.25))) == 0 or zoom >= 2 then
+          local visible = seg.dashed and (k - 1) % (2 * dash) < dash
+            or not seg.dashed and (k % stride == 0 or zoom >= 2)
+          if visible then
             M.worldPaint(rows, outW, x, y, math.max(zoom, 2), RGB.run)
           end
         end)
       end
+    end
+  end
+  if M.markedRoute then
+    local goal = at(M.markedRoute.target)
+    if goal then
+      M.worldPaint(rows, outW, goal.x, goal.y, dot + 10, RGB.black)
+      M.worldPaint(rows, outW, goal.x, goal.y, dot + 6, RGB.friend)
     end
   end
   -- Current leg: dashed so the route beneath it stays visible.
@@ -18514,6 +18532,7 @@ function M.mapSearchUnlight()
   for _, id in ipairs(M.mapSearchLit or {}) do pcall(unHighlightRoom, id) end
   M.mapSearchLit = {}
   -- rooms that were lit for something else too
+  for _, id in ipairs(M.markRouteLit or {}) do M.markRouteLight(id) end
   for _, id in ipairs(M.mapHighlights or {}) do pcall(highlightRoom, id, 255, 165, 0, 255, 215, 0, 1.2, 220, 80) end
   if M.mapHighlight then pcall(highlightRoom, M.mapHighlight, 64, 224, 208, 64, 224, 208, 1.5, 200, 60) end
   pcall(M.targetLightSoon)
@@ -18584,6 +18603,7 @@ function M.mapSearchRows(q, all, width, total)
       { C.slot, name, action = function() M.mapSearchShow(id) end, hint = "Show " .. name .. " on its floor" },
       { C.dim, " · #" .. id .. (area and (" · " .. area) or "") },
       { C.slot, "  go ▸", action = function() M.mapWalkTo(id) end, hint = "Go to " .. name },
+      { C.slot, "  mark", action = function() M.mapMarkRoute(id) end, hint = "Preview the route to " .. name },
     }
     if floor ~= "" then rows[#rows + 1] = { { C.dim, "  " .. floor } } end
   end
@@ -20819,6 +20839,7 @@ function M.callTripPlanner(here, targets, used, trace, memo)
 end
 
 function M.goTo(id, arrived, onNoRoute, goalName, preferNearbyWalk)
+  M.clearMarkedRoute(true)
   return M.withPathMemo(M.goToNow, id, arrived, onNoRoute, goalName, preferNearbyWalk)
 end
 function M.goToNow(...)
@@ -20950,7 +20971,7 @@ function M.askTrip(plan, targets, title, resume, arrived, goalName)
   M.sayPlan(title, lines, tail, "y to go, n to stay")
 end
 -- a plan as world-map pieces (drawn while Oven asks): its walks on the map and its runs
-function M.planRoute(plan)
+function M.planRoute(plan, preview)
   local segs = {}
   for _, leg in ipairs(plan.legs) do
     local pd, pp
@@ -20959,11 +20980,81 @@ function M.planRoute(plan)
       local rooms = {}
       for i, r in ipairs(pp or speedWalkPath) do rooms[i] = tonumber(r) end
       segs[#segs + 1] = { walk = rooms }
+    elseif preview and leg.kind == "wild" and leg.dirs then
+      local start = M.worldPos(leg.from)
+      if start then
+        local x, y, rooms = start.x, start.y, {}
+        for _, dir in ipairs(leg.dirs) do
+          local step = M.WILD_STEP[dir]
+          x, y = x + step[1], y + step[2]
+          rooms[#rooms + 1] = M.cellRoom(start.map, x, y)
+        end
+        segs[#segs + 1] = { walk = rooms, overland = true }
+      end
     elseif leg.kind == "run" or leg.kind == "wild" then
-      segs[#segs + 1] = { run = { leg.from, leg.to } }
+      segs[#segs + 1] = { run = { leg.from, leg.to }, dashed = preview }
+    elseif preview then
+      segs[#segs + 1] = { walk = { leg.to } }
     end
   end
   return segs
+end
+
+function M.markRouteLight(id)
+  pcall(highlightRoom, id, 255, 215, 50, 255, 215, 50, 0.8, 190, 65)
+end
+
+function M.clearMarkedRoute(travelling)
+  if not M.markedRoute then return end
+  M.markedRoute = nil
+  for _, id in ipairs(M.markRouteLit or {}) do pcall(unHighlightRoom, id) end
+  M.markRouteLit = nil
+  pcall(M.mapSearchLight)
+  if M.mapMode == "world" then
+    if travelling then M.worldFollow() else pcall(M.worldDraw) end
+  end
+end
+
+function M.mapMarkRoute(id)
+  if not roomExists(id) then return M.mapShow(id) end
+  if M.routeJob and not M.routeJob.markPreview or M.trip or M.goAsk or M.running or M.walk or M.dirWalk then
+    return say("finish or stop the current route before marking another")
+  end
+  local here = M.liveMapRoom() or M.mapRoom
+  M.clearMarkedRoute()
+  if not here or here == id then return M.mapShow(id) end
+  return M.runRouteJob(function()
+    if M.routeJob then M.routeJob.markPreview = true end
+    local plan = M.nearbyMappedWalk(here, id)
+    if not plan then
+      local ok, candidate = M.callTripPlanner(here, { id }, {}, {})
+      if ok then plan = candidate end
+    end
+    if not plan then M.mapShow(id); return say("No known route to #" .. id) end
+    local segments = M.planRoute(plan, true)
+    M.markedRoute, M.markRouteLit = { target = id, segments = segments }, {}
+    local overland, seen = false, { [here] = true, [id] = true }
+    for _, segment in ipairs(segments) do
+      if segment.run or segment.overland then overland = true
+      else
+        for _, room in ipairs(segment.walk or {}) do
+          if not seen[room] and roomExists(room) then
+            seen[room] = true
+            M.markRouteLit[#M.markRouteLit + 1] = room
+            M.markRouteLight(room)
+          end
+        end
+      end
+    end
+    local origin = overland and M.worldLabel and M.worldPos(here)
+    local target = origin and M.worldPos(id)
+    local showWorld = target and origin.map == target.map
+    M.mapShow(id, showWorld)
+    if showWorld then
+      M.mapSetMode("world", true)
+      M.worldFit({ here, id })
+    end
+  end)
 end
 
 ---------------------------------------------------------------------------
@@ -23595,6 +23686,7 @@ end
 
 -- going: the first leg of the plan from where you are; when it's done, planned again from there
 function M.tripStart(targets, approval, preview, arrived, goalName, plan)
+  M.clearMarkedRoute(true)
   M.routeRuntime = nil
   if type(targets) ~= "table" then targets = { targets } end
   M.trip = { targets = targets, target = targets[1], used = {}, legs = 0, approval = approval, route = preview, routeDone = {},
