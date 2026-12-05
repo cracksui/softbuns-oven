@@ -10244,6 +10244,52 @@ def upgrade_in_session():
 
 
 @test
+def boss_farm_selects_upgrades_and_advances():
+    o = Oven()
+    o.lua("""
+      sbo.characterName = "tester"
+      sbo.cfg.window = false
+      local function loot(t, item, src, room, who)
+        sbo.dbx("INSERT INTO loot (t, who, item, src, room) VALUES (%s,%s,%s,%s,%s)", t,
+          who or "you", item, src, room)
+      end
+      loot(7, "a stale item", "boss loot", 10)
+      loot(10, "a better breastplate", "boss loot", 10)
+      loot(10, "a separate item", "boss loot", 10, "Friend")
+      loot(11, "a better hat", "boss loot", 10)
+      loot(11, "2 of a trophy that looks like the boss, the gorgon animator [2026 Edition]", "boss loot", 10)
+      loot(14, "a wandering drop", "boss loot", 10)
+      loot(15, "an ornate shoe", "the corpse of Yourban", 20)
+      sbo.dbx("INSERT INTO kills (t, key, name, room) VALUES (11, 'the gorgon animator', 'the gorgon animator', 10)")
+      sbo.dbSet("annwn:item:an archivist's robe", {sources = {"Somewhere · drops from Yourban"}})
+      sbo.goTo = function(id) GO = id end
+      sbo.upgradeStock = function() return {wearing = {{name = "current"}}} end
+      local function ar(name)
+        return {item = {name=name}, old = {value=5, location="torso"}, value=7, delta=2, wearable=true, unknown={}, group="body"}
+      end
+      sbo.rawUpgradeRows = function(metric)
+        if metric == "damage" then return {} end
+        return {ar("a better breastplate"), ar("a better hat"), ar("an ornate shoe"), ar("an archivist's robe"),
+          ar("a stale item"), ar("a separate item"), ar("a wandering drop")}
+      end
+      sbo.viewOut = function(rows) ROWS = rows end
+      sbo.command("boss farm solo the gorgon animator")
+      sbo.command("boss farm")
+      assert(ROWS[2][1][2]:find("gorgon animator · T1 · solo confirmed · 2 upgrades", 1, true))
+      assert(ROWS[4][1][2] == "a better breastplate" and ROWS[5][1][2] == "a better hat")
+      ROWS[2][2].action()
+      assert(GO == 10)
+      sbo.command("boss farm owned a better breastplate")
+      sbo.carriedItems = function() return {["a better hat"] = ""} end
+      sbo.command("boss farm")
+      assert(ROWS[2][1][2]:find("Yourban", 1, true))
+      assert(ROWS[3][3][2]:find("Annwn", 1, true))
+      sbo.command("boss farm loot the gorgon animator")
+      assert(#ROWS == 3 and ROWS[2][1][2] == "a better breastplate")
+    """)
+
+
+@test
 def boss_tracker():
     o = Oven()
     o.lua('''

@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.215"
+M.version = "1.99.216"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -12178,6 +12178,7 @@ function M.fightSummary(how, F)
   if F.endTimer then killTimer(F.endTimer); F.endTimer = nil end
   for i, E in ipairs(M.fightsEnding or {}) do if E == F then table.remove(M.fightsEnding, i) break end end
   pcall(M.drawCombatBar)
+  if how == "slain" and F.started then M.bossFarmClear(F.name, math.max(1, (F.at or os.time()) - F.started + 3)) end
   if not F or F.rounds == 0 or not M.cfg.combatLines or not M.cfg.enabled then return end
   local function rate(a, b) return (a + b) > 0 and string.format(" (%d%%)", math.floor(a * 100 / (a + b) + 0.5)) or "" end
   local segs = { { C.dim, "⚔ " }, { C.item, F.name }, { how == "slain" and C.plus or C.dim, how and ("  " .. how) or "" },
@@ -25648,6 +25649,201 @@ function M.bossFind(args)
   if count == 0 then say("no matching bosses in the catalog") end
 end
 
+local function farmName(name)
+  return trim(name):lower():gsub("^the ", ""):gsub("^an? ", "")
+end
+
+local farmBosses = {}
+for _, boss in ipairs(catalog) do farmBosses[farmName(boss.name)] = boss end
+
+local function farmTrophy(item)
+  return item:lower():match("trophy that looks like the boss,%s*(.-)%s*%[")
+end
+
+local function farmItem(item)
+  return item:lower():gsub("^%d+ of ", "")
+end
+
+local function farmRecord()
+  return M.dbGet("boss:farm:" .. M.characterName) or { solo = {}, owned = {}, times = {} }
+end
+
+function M.bossFarmClear(name, seconds)
+  local boss = farmBosses[farmName(name)]
+  if not boss or not M.characterName then return end
+  local record = farmRecord()
+  local key = farmName(boss.name)
+  if record.solo[key] and (not record.times[key] or seconds < record.times[key]) then
+    record.times[key] = seconds
+    M.dbSet("boss:farm:" .. M.characterName, record)
+  end
+end
+
+local function farmDrops()
+  local drops, runs, latest = {}, {}, {}
+  local function add(boss, item, source, room)
+    local key = farmName(boss)
+    if not farmBosses[key] then return end
+    drops[key] = drops[key] or {}
+    local old = drops[key][item]
+    if not old or (not old.room and room) then drops[key][item] = { source = source, room = room } end
+    if room and source == "boss corpse" and not latest[key] then latest[key] = room end
+  end
+  -- The game prints the trophy last. Walk backwards through each looter's pickups.
+  -- A trophy anchors only the nearby consecutive pickups from that same room.
+  local bundles = {}
+  for _, row in ipairs(M.dbRows([[
+    SELECT t, who, room, item, src FROM loot
+    WHERE src = 'boss loot' OR src LIKE '%%corpse of %%' ORDER BY id DESC
+  ]])) do
+    local item, room = farmItem(row.item), tonumber(row.room)
+    local key, t = row.who or "", tonumber(row.t)
+    if row.src == "boss loot" then
+      local trophy = farmTrophy(item)
+      if trophy then
+        bundles[key] = t and room and { boss = trophy, t = t, room = room } or nil
+        local boss = farmName(trophy)
+        if key == "you" and farmBosses[boss] then runs[boss] = (runs[boss] or 0) + 1 end
+      else
+        local bundle = bundles[key]
+        if bundle and bundle.room == room and t and bundle.t - t <= 2 then
+          add(bundle.boss, item, "trophy bundle", room)
+        else bundles[key] = nil end
+      end
+    else
+      bundles[key] = nil
+      local boss = row.src:lower():match("corpse of (.+)$")
+      if boss then add(boss, item, "boss corpse", room) end
+    end
+  end
+  for _, row in ipairs(M.dbRows("SELECT key, value FROM kv WHERE key LIKE 'annwn:item:%%'")) do
+    local page = M.deser(row.value)
+    for _, detail in ipairs(type(page) == "table" and page.sources or {}) do
+      local mob = detail:match(" · drops from (.+)$")
+      if mob then add(mob, row.key:sub(12), "Annwn") end
+    end
+  end
+  for _, row in ipairs(M.dbRows("SELECT name, room FROM kills WHERE room > 0 ORDER BY id DESC")) do
+    local key = farmName(row.name)
+    if drops[key] and not latest[key] then latest[key] = tonumber(row.room) end
+  end
+  return drops, runs, latest
+end
+
+function M.bossFarm(args)
+  if not M.characterName then return say("type score to identify your character first") end
+  local record = farmRecord()
+  local action, name = args:match("^(%S+)%s+(.+)$")
+  if action == "solo" or action == "owned" then
+    local key = action == "solo" and farmName(name) or farmItem(name)
+    if action == "solo" and not farmBosses[key] then return say("use the boss's full name from sbo boss find") end
+    local marked = record[action]
+    marked[key] = not marked[key] or nil
+    M.dbSet("boss:farm:" .. M.characterName, record)
+    return say(name .. (marked[key] and (" marked " .. action) or (" cleared " .. action)))
+  end
+  if action == "loot" then
+    local key = farmName(name)
+    local boss = farmBosses[key]
+    if not boss then return say("use the boss's full name from sbo boss find") end
+    local drops = farmDrops()
+    local items = {}
+    for item in pairs(drops[key] or {}) do items[#items + 1] = item end
+    if #items == 0 then return say("no documented or observed loot for " .. boss.name) end
+    table.sort(items)
+    local width = M.cfg.window and M.viewCols() or columns("main")
+    local out = { header("gear", "", width, boss.name .. " loot") }
+    for _, item in ipairs(items) do
+      local drop = drops[key][item]
+      out[#out + 1] = {
+        { C.slot, item, action = function() M.itemFind(item) end, hint = "Look up item" },
+        { C.dim, "  ·  " .. drop.source },
+      }
+    end
+    return M.viewOut(out)
+  end
+  local lowRisk = args == "lowrisk" or args:match("^lowrisk%s+")
+  local filters = lowRisk and trim(args:sub(8)) or args
+  local weapon = filters:match("^weapon%s+(.+)$")
+  if filters ~= "" and not weapon then
+    return say("sbo boss farm [lowrisk] [weapon <type>] · farm loot <boss> · farm solo <boss> · farm owned <item>")
+  end
+  if weapon then weapon = weapon:lower() end
+
+  local stock = M.upgradeStock()
+  if #stock.wearing == 0 then return say("run equipment first so Oven can compare your gear") end
+  local upgrades, held, candidates = {}, {}, {}
+  for item in pairs(M.carriedItems() or {}) do held[farmItem(item)] = true end
+  for _, metric in ipairs({ "ar", "damage" }) do
+    for _, row in ipairs(M.rawUpgradeRows(metric, stock)) do
+      local key = farmItem(row.item.name)
+      if row.delta > 0 and row.wearable and #row.unknown == 0 and not held[key] and not record.owned[key]
+          and (metric ~= "damage" or not weapon or row.group:lower() == weapon) then
+        upgrades[key] = { name = row.item.name, change = M.rawUpgradeChange(metric, row), group = row.group }
+      end
+    end
+  end
+
+  local drops, runs, rooms = farmDrops()
+  local credited = (M.cfg.bossKills or {})[M.characterName] or {}
+  for key, loot in pairs(drops) do
+    local boss, room = farmBosses[key], rooms[key]
+    local tier = tonumber(boss.tier)
+    local risk = tier ~= 1 and tier ~= 3
+    local flags = room and M.roomFlagsOf(room)
+    for _, tag in ipairs(flags and flags.tags or {}) do
+      if tag:lower():find("cpk", 1, true) then risk = true end
+    end
+    if not lowRisk or not risk then
+      local items = {}
+      for item, drop in pairs(loot) do
+        if upgrades[item] then items[#items + 1] = { item = upgrades[item], source = drop.source } end
+      end
+      if #items > 0 then
+        table.sort(items, function(a, b) return a.item.name < b.item.name end)
+        local deaths = room and M.dbRow("SELECT COUNT(*) AS n FROM deaths WHERE room = %s", room)
+        local verified = credited[bossKey(boss.name, boss.tier)]
+        candidates[#candidates + 1] = { boss = boss, key = key, tier = tier, items = items, room = room,
+          rank = record.solo[key] and 1 or verified and 2 or 3, deaths = tonumber(deaths and deaths.n) or 0 }
+      end
+    end
+  end
+  table.sort(candidates, function(a, b)
+    if a.rank ~= b.rank then return a.rank < b.rank end
+    if a.tier ~= b.tier then return a.tier < b.tier end
+    if a.deaths ~= b.deaths then return a.deaths < b.deaths end
+    local at, bt = record.times[a.key] or math.huge, record.times[b.key] or math.huge
+    if at ~= bt then return at < bt end
+    return a.key < b.key
+  end)
+  local best = candidates[1]
+  if not best then return say("no known boss drops improve your gear with the current filters · sbo boss farm loot <boss> shows recorded drops") end
+  local width = M.cfg.window and M.viewCols() or columns("main")
+  local status = { "solo confirmed", "credited kill · solo unverified", "no credited kill" }
+  local function summary(row)
+    return ("%s · T%d · %s · %d upgrade%s"):format(row.boss.name, row.tier, status[row.rank],
+      #row.items, #row.items == 1 and "" or "s")
+  end
+  local out = { header("gear", "", width, "Boss farm"), {
+    { C.item, summary(best) },
+    best.room and { C.plus, "  Go ▸", action = function() M.goTo(best.room) end, hint = "Go to the recorded drop room" } or nil,
+  } }
+  if runs[best.key] or best.deaths > 0 then
+    out[#out + 1] = { { C.dim, ("%d looted trophies · %d recorded deaths in the room"):format(runs[best.key] or 0, best.deaths) } }
+  end
+  for _, entry in ipairs(best.items) do
+    local item = entry.item
+    out[#out + 1] = {
+      { C.slot, item.name, action = function() M.itemFind(item.name) end, hint = "Show item details" },
+      { C.plus, "  " .. item.change },
+      { C.dim, "  ·  " .. item.group .. " · " .. entry.source },
+    }
+  end
+  for i = 2, math.min(4, #candidates) do out[#out + 1] = { { C.dim, "Next · " .. summary(candidates[i]) } } end
+  M.viewOut(out)
+  if M.cfg.window and M.cfg.tabs then M.tabShow("view") end
+end
+
 function M.bossStatus()
   if not M.characterName then return say("type score to identify your character, then sbo boss sync") end
   local saved = (M.cfg.bossKills or {})[M.characterName]
@@ -26835,6 +27031,7 @@ M.CMDS = {
       if not tier then return say("sbo boss next <tier 1-7> [name or clue]") end
       return M.bossRequest(tier, query:lower())
     end },
+    { name = "farm", args = "[lowrisk] [weapon <type>]", desc = "recommend a boss with gear upgrades you can use", run = M.bossFarm },
     { name = "sync", desc = "save your credited kills and their first-kill dates", run = function() return M.bossRequest() end },
     { name = "status", desc = "show your saved kill count", run = M.bossStatus },
     { name = "tiers", desc = "show all seven boss tiers from help boss", run = M.bossTiers },
