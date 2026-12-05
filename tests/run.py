@@ -4878,6 +4878,48 @@ def travel_rebuilds_cached_exits_after_an_in_session_update():
 
 
 @test
+def map_exit_preparation_waits_for_reply_then_verifies_arrival():
+    o = Oven()
+    o.lua("""
+      MAPSTUB({[40112] = {n = 40113}, [40113] = {s = 40112}, [40114] = {}})
+      centerview = function() end
+      getRoomName = function(id) return "Room " .. id end
+      lockExit = function() end
+      saveMap = function() return true end
+      addSpecialExit = function(room, dest, cmd) MAP_EXITS[room][cmd] = dest end
+      removeSpecialExit = function(room, cmd) MAP_EXITS[room][cmd] = nil end
+      hasExitLock = function(room, dir) return room == 40112 and dir == "north" end
+      sbo.mapRoom = 40112
+      gmcp = {room = {info = {num = "40112"}}}
+      sbo.command("map exits add n say gate")
+      local command = "oven-prep:n say gate"
+      local edges = sbo.roomGraph().fwd[40112]
+      assert(#edges == 1 and edges[1][1] == 40113 and edges[1][2] == command)
+      SENT = {}
+      sbo.sendOwn = function(cmd) SENT[#SENT+1] = cmd end
+      sbo.walkDirs({command}, function() DONE = true end, 40113)
+      assert(table.concat(SENT, ",") == "say gate" and not DONE)
+      sbo.preparedPrompt()
+      for id, timer in pairs(timers) do if timer[1] == 0 then timers[id] = nil; timer[2]() end end
+      assert(table.concat(SENT, ",") == "say gate,n" and not DONE)
+      gmcp.room.info.num = "40113"
+      sbo.onRoom()
+      runTimers()
+      assert(DONE)
+      gmcp.room.info.num, sbo.mapRoom = "40112", 40112
+      SENT = {}
+      sbo.walkDirs({"n"}, function() error("must not arrive") end, 40113)
+      assert(table.concat(SENT, ",") == "say gate")
+      sbo.preparedPrompt()
+      for id, timer in pairs(timers) do if timer[1] == 0 then timers[id] = nil; timer[2]() end end
+      sbo.doorLocked("You attempt to open the north gate, but it is locked.")
+      assert(not sbo.dirWalk)
+      sbo.command("map exits remove n")
+      assert(not MAP_EXITS[40112][command] and #sbo.roomGraph().fwd[40112] == 0)
+    """)
+
+
+@test
 def map_exit_manager_adds_and_removes_exact_edges():
     o = Oven()
     o.lua("""

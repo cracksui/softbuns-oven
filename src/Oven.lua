@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.216"
+M.version = "1.99.217"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -12409,6 +12409,7 @@ function M.onSend(_, cmd)
   if own and own > 0 then M.ownCmds[cmd] = (own > 1) and (own - 1) or nil
   else
     M.lastUserCmdAt = now()
+    if M.preparedExit then M.stopPreparedExit(M.preparedExit.command, "you entered another command") end
     if M.goAsk then
       local okA, mine = pcall(M.goAnswer, cmd)
       if okA and mine then pcall(denyCurrentSend); return end
@@ -15209,6 +15210,7 @@ function M.onLineWork()
     local pl = M.parsePrompt(line)
     if #pl.vals > 0 or pl.ship then M.lastStatusPrompt = line end
     pcall(M.stepPrompt)
+    pcall(M.preparedPrompt)
   end
   pcall(M.noteRoomLine, line)
   pcall(M.noteKillContext, line)
@@ -16029,6 +16031,7 @@ function M.onRoom()
         end
       end)
     elseif id ~= w.from then
+      if w.prepared then return M.stopPreparedExit(w.prepared, "reached #" .. id .. ", expected #" .. w.path[w.step]) end
       M.walk = nil
       if M.rejectTripExit(w.from, w.dirs[w.step], w.path[w.step], id) then return end
       if M.trip then
@@ -16050,6 +16053,9 @@ function M.onRoom()
   end
   if M.dirWalk and M.dirWalk.at ~= id then
     local W = M.dirWalk
+    if W.prepared and W.expected and id ~= W.expected then
+      return M.stopPreparedExit(W.prepared, "reached #" .. id .. ", expected #" .. W.expected)
+    end
     if W.expected and id ~= W.expected and M.rejectTripExit(W.at, W.dirs[W.i - 1], W.expected, id) then
       M.dirWalk = nil
       return
@@ -16262,6 +16268,59 @@ end
 
 -- a walk by directions the game gave (where is: "e, sw, nw, d, e, s") - no map needed: the next is sent as soon
 -- as the last one has moved you; `done` when they're all walked
+function M.preparedCommand(cmd)
+  return tostring(cmd):match("^oven%-prep:(%a+)%s+(.+)$")
+end
+
+function M.walkCommand(owner, cmd, from, active, sendStep)
+  local dir, prep = M.preparedCommand(cmd)
+  if not prep and M.WAY_DIRS[cmd] then
+    local saved = M.preparedByRoom
+    if not saved then
+      saved = {}
+      for _, row in ipairs(M.dbRows("SELECT room, cmd FROM room_enters WHERE cmd LIKE 'oven-prep:%%'")) do
+        local room = tonumber(row.room)
+        local direction, command = M.preparedCommand(row.cmd)
+        if room and direction then
+          saved[room] = saved[room] or {}
+          saved[room][direction] = command
+        end
+      end
+      M.preparedByRoom = saved
+    end
+    dir = M.DIR_SHORT[cmd] or cmd
+    prep = saved[from] and saved[from][dir]
+  end
+  owner.prepared = prep
+  if not prep then return sendStep(cmd) end
+
+  local pending = { from = from, command = prep, active = active, advance = function() sendStep(dir) end }
+  M.preparedExit = pending
+  M.traceRouteStep(prep)
+  M.sendOwn(prep, false)
+  tempTimer(6, function()
+    if M.preparedExit ~= pending then return end
+    M.preparedExit = nil
+    if active() and M.mapRoom == from then M.stopPreparedExit(prep, "no reply") end
+  end)
+end
+
+function M.preparedPrompt()
+  local pending = M.preparedExit
+  if not pending or pending.ready then return end
+  pending.ready = true
+  tempTimer(0, function()
+    if M.preparedExit ~= pending then return end
+    M.preparedExit = nil
+    if pending.active() and M.mapRoom == pending.from then pending.advance() end
+  end)
+end
+
+function M.stopPreparedExit(command, reason)
+  M.preparedExit, M.walk, M.dirWalk, M.trip = nil, nil, nil, nil
+  M.notifyWalk("stopped: '" .. command .. "' · " .. reason)
+end
+
 -- (dirs: the game's text, or a list - a step may be a command: enter portal)
 function M.walkDirs(dirs, done, expected)
   local list = {}
@@ -16292,15 +16351,19 @@ function M.dirWalkStep()
   W.i = W.i + 1
   local mine, i, from = W, W.i, W.at
   local exits = type(info) == "table" and tonumber(info.num) == M.mapRoom and info.exits
-  M.traceRouteStep(d, W.expected or (type(exits) == "table" and tonumber(exits[d]) or nil))
   if M.trip then M.trip.legHP = M.walkVitals() end
-  M.sendOwn(d, false)
-  tempTimer(6, function()
-    if M.dirWalk ~= mine or mine.i ~= i or mine.at ~= from then return end
-    M.dirWalk = nil
-    if M.rejectTripExit(W.at, d, W.expected) then return end
-    M.trip = nil
-    M.notifyWalk("stopped: no progress (blocked or a closed door?)")
+  local function active() return M.dirWalk == mine and mine.i == i and mine.at == from end
+  M.walkCommand(W, d, from, active, function(command)
+    M.traceRouteStep(command, W.expected or (type(exits) == "table" and tonumber(exits[command]) or nil))
+    M.sendOwn(command, false)
+    tempTimer(6, function()
+      if not active() then return end
+      if W.prepared then return M.stopPreparedExit(W.prepared, "didn't reach the next room") end
+      M.dirWalk = nil
+      if M.rejectTripExit(W.at, d, W.expected) then return end
+      M.trip = nil
+      M.notifyWalk("stopped: no progress (blocked or a closed door?)")
+    end)
   end)
 end
 -- the directions in a where is reply ("You sense that exit may be located e, sw, nw, d, e, s.")
@@ -16339,18 +16402,20 @@ function M.walkStep()
   if M.trip and M.roomOpenOcean(w.path[w.step]) then
     return M.stopOceanWalk("sbo go", M.mapRoom, w.path[w.step], w.dirs[w.step], M.trip.targets)
   end
-  M.traceRouteStep(w.dirs[w.step], w.path[w.step])
   local guard = M.trip or (w.clicked and w)
   if guard then guard.legHP = M.walkVitals() end
-  M.sendOwn(w.dirs[w.step], false)
-  -- no arrival within a few seconds (door, blocked, exhausted…): stop
-  tempTimer(6, function()
-    if M.walk == mine and mine.step == step and M.mapRoom == from then
+  local function active() return M.walk == mine and mine.step == step and M.mapRoom == from end
+  M.walkCommand(w, w.dirs[step], from, active, function(command)
+    M.traceRouteStep(command, w.path[step])
+    M.sendOwn(command, false)
+    tempTimer(6, function()
+      if not active() then return end
+      if w.prepared then return M.stopPreparedExit(w.prepared, "didn't reach the next room") end
       M.walk = nil
       if M.rejectTripExit(w.from, w.dirs[step], w.path[step]) then return end
       M.trip = nil
       M.notifyWalk("stopped: no progress (blocked or a closed door?)")
-    end
+    end)
   end)
 end
 
@@ -21390,10 +21455,12 @@ local function showExitList(room, query)
     end
     for i = first, last do
       local e = rows[i]
+      local direction, prep = M.preparedCommand(e.cmd)
+      local title = prep and (prep .. " → " .. direction) or e.cmd
       out[#out + 1] = {
         label(selected[e] and "[x] " or "[ ] ", function() selected[e], confirming = not selected[e], false; draw() end),
-        { C.key, e.cmd }, { C.dim, "  " },
-        { C.slot, "[Remove]", action = function() remove({e}) end, hint = "Remove '" .. e.cmd .. "' from #" .. e.from },
+        { C.key, title }, { C.dim, "  " },
+        { C.slot, "[Remove]", action = function() remove({e}) end, hint = "Remove '" .. title .. "' from #" .. e.from },
       }
       if e.candidate then
         local controls = out[#out]
@@ -21431,13 +21498,42 @@ end
 
 function M.mapExitCommand(args)
   args = trim(args or "")
-  local function usage() return say("sbo map exits [room|find <text>] · sbo map exits add <from> <to> <command> · sbo map exits remove <from> <command>") end
+  local function usage() return say("sbo map exits [room|find <text>] · sbo map exits add <direction> <preparation> (here) or add <from> <to> <command> · remove <direction> (here) or remove <from> <command>") end
   if args == "" then return showExitList(nil, "") end
   local verb, rest = args:match("^(%a+)%s+(.+)$")
   if verb == "find" then return showExitList(nil, rest:lower()) end
   local room, dest, cmd
-  if verb == "add" then room, dest, cmd = rest:match("^(%d+)%s+(%d+)%s+(.+)$")
-  elseif verb == "remove" then room, cmd = rest:match("^(%d+)%s+(.+)$")
+  if verb == "add" then
+    room, dest, cmd = rest:match("^(%d+)%s+(%d+)%s+(.+)$")
+    if not room then
+      local dir, prep = rest:match("^(%a+)%s+(.+)$")
+      dir = dir and (M.DIR_SHORT[dir:lower()] or dir:lower())
+      if not dir or not M.WAY_DIRS[dir] or prep:find("[;\r\n]") then return usage() end
+      room = M.liveMapRoom()
+      local exits = room and roomExists(room) and getRoomExits(room)
+      dest = exits and tonumber(exits[M.DIR_LONG[dir] or dir] or exits[dir])
+      if not dest or not roomExists(dest) then return say("no mapped " .. dir .. " exit from your current room") end
+      for special in pairs(mapExits(room)) do
+        if M.preparedCommand(special) == dir then return say("remove the existing preparation first: sbo map exits remove " .. dir) end
+      end
+      cmd = "oven-prep:" .. dir .. " " .. trim(prep)
+      if not M.storeWay(room, dest, cmd) then return say("couldn't save the exit preparation") end
+      refreshExits(true)
+      say("saved '" .. trim(prep) .. "' before " .. dir .. " from #" .. room .. " to #" .. dest)
+      return showExitList(room, "")
+    end
+  elseif verb == "remove" then
+    room, cmd = rest:match("^(%d+)%s+(.+)$")
+    if not room then
+      local dir = M.DIR_SHORT[rest:lower()] or rest:lower()
+      if not M.WAY_DIRS[dir] then return usage() end
+      room = M.liveMapRoom()
+      if not room or not roomExists(room) then return say("your current room isn't on the map") end
+      for special in pairs(mapExits(room)) do
+        if M.preparedCommand(special) == dir then cmd = special; break end
+      end
+      if not cmd then return say("no saved preparation for " .. dir .. " in this room") end
+    end
   else room = args:match("^(%d+)$") end
   room = tonumber(room)
   if not room then return usage() end
@@ -21497,6 +21593,8 @@ function M.doorLocked(l)
     M.roomGraphCache = nil
     M.routeSnapshotChanged()
     M.say(string.format("the %s %s here is locked - routes go around it until you've been through it", word, what))
+    local active = M.walk or M.dirWalk
+    if active and active.prepared then return M.stopPreparedExit(active.prepared, "the " .. what .. " is still locked") end
     if M.walk then M.walk = nil; M.notifyWalk("stopped: a locked " .. what .. " - sbo go again for another way") end
   end
 end
@@ -22037,6 +22135,8 @@ function M.wrongDir(dir)
   local d = tostring(dir or ""):lower()
   d = M.DIR_SHORT[d] or d
   local room = M.mapRoom
+  local active = M.walk or M.dirWalk
+  if active and active.prepared then return M.stopPreparedExit(active.prepared, "the move was refused") end
   local w = M.walk
   local command = w and w.clicked and w.dirs[w.step]
   if command and (M.DIR_SHORT[command] or command) == d and w.from == room then
@@ -23320,7 +23420,8 @@ function M.planLines(plan, separateWalks)
       -- a command that takes you somewhere (enter portal): to that place, or that map
       local q = M.worldPos(leg.to)
       local where = M.placeLabel(leg.to) or (q and string.format("%s [%d, %d]", q.map, q.x, q.y)) or name(leg.to)
-      line(leg.cmd, name(leg.from), where)
+      local direction, prep = M.preparedCommand(leg.cmd)
+      line(prep and (prep .. " → " .. direction) or leg.cmd, name(leg.from), where)
     elseif k == "step" then
       if M.isWildRoom(leg.to) then line(leg.cmd, name(leg.from), "the wilds outside")
       else line(leg.cmd, name(leg.from), select(2, M.placeOf(leg.to)) or name(leg.to)) end
@@ -27146,7 +27247,7 @@ M.CMDS = {
       if old[w] then return M.oldCommand("map", "map " .. r, r) end
       return M.placesFind(r, true)
     end, subs = {
-    { name = "exits", args = "[{room}|find {text}]|add {from} {to} {command}|remove {from} {command}",
+    { name = "exits", args = "[{room}|find {text}]|add {dir} {prep}|add {from} {to} {command}|remove {dir}",
       desc = "view, add or remove learned special exits", run = M.mapExitCommand },
     { name = "find", args = "{what|#}", desc = "NPCs, tags, rooms, nearest first (#: centre the map)",
       run = function(r) return M.placesFind(r) end },
@@ -27771,6 +27872,7 @@ function M.stopAll()
     elseif run and run.target then progress = "run " .. (run.name or "") end
 
     M.goAsk, M.travel, M.trip, M.walk, M.dirWalk, M.stResting = nil, nil, nil, nil, nil, nil
+    M.preparedExit = nil
     if run then run.target = nil end
     if ask then pcall(M.worldDraw) end
     if trip or travel or (named and (dirWalk or walk or runningToName)) then M.finishRoute("Stopped", "Stopped by the player.") end
@@ -27899,6 +28001,7 @@ end
 -- something new about a room (an NPC or tag, a shop listed, a where-is feature, a bookmark): a highlight
 -- that's showing is redone, quietly, so a new match lights up without moving the map
 function M.mapLearned()
+  M.preparedByRoom = nil
   M.goSuggestSoon()
   M.mapGatesCache, M.roomGraphCache = nil, nil   -- (the map changed: read again when a trip is next planned)
   M.routeSnapshotChanged()
@@ -28902,6 +29005,7 @@ function M.questClock()
 end
 
 function M.teardown()
+  M.preparedExit, M.preparedByRoom = nil, nil
   M.routeJob = nil
   if M.routeSnapshotTimer then killTimer(M.routeSnapshotTimer); M.routeSnapshotTimer = nil end
   M.routeSnapshotBuilding = nil
