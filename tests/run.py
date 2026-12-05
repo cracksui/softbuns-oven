@@ -7709,7 +7709,7 @@ def bar_from_gmcp():
 @test
 def shop_and_quest_id_like_look():
     o = Oven()
-    for cmd, kind in [("sh id 9", "item"), ("shop identify 3", "item"), ("quest id 2", "item"), ("que ident 12", "item"),
+    for cmd, kind in [("sh id 9", "item"), ("shop identify 3", "item"), ("quest id 2", "item"), ("q id 2", "item"), ("que ident 12", "item"),
                       ("sh li", "shop"), ("shop list", "shop"), ("quest info", "quest"), ("quest request", "quest")]:
         eq(o.ev("function(c) return (sbo.classify(c)) end")(cmd), kind, cmd)
     # the reply: the shopkeeper's two lines, then the item - laid out like a look, its name the title
@@ -7723,6 +7723,12 @@ def shop_and_quest_id_like_look():
       local s = {} for _, r in ipairs(l) do for _, g in ipairs(r) do s[#s+1] = tostring(g[2]) end s[#s+1] = '\\n' end return table.concat(s) end)()""")
     assert "a pair of cleric's leggings" in text.split("\n")[0] and "Armor" in text and "sp-regen" in text, text
     assert "You ask the trainer" not in text and "tells you:" not in text, "the shop's boilerplate goes: " + text
+    lines[-1] = "Lord Agrippa tells you, 'I can sell you this item for 1,200 questpoints.'"
+    o.L.globals().IL = o.L.table_from(lines)
+    price = o.ev("sbo.parseItem(IL).questPrice")
+    eq(price, "1,200", "questpoint price is parsed from the questmaster's quote")
+    o.lua('sbo.onSend(nil, "q id 2"); assert(sbo.cap.kind == "item")')
+    assert o.ev("sbo.belongs(sbo.cap, IL[#IL])"), "the price quote belongs to the item reply"
     # an artifact replica the shop doesn't stock now: "Level 241 item '…'", chatter before, a line after
     lines = ["'Keep in mind, thessse artifactsss are no more than replicasss.' a cobra blacksmith says to you.",
       "You ask a cobra blacksmith for a description of one of his wares.", "A cobra blacksmith tells you:",

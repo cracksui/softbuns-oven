@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.220"
+M.version = "1.99.221"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -397,7 +397,7 @@ M.commands = {
   -- "shop id 9" / "quest id 3": the shopkeeper's (or questmaster's) description of an item - laid out like a look
   { word = "shop",      min = 2, kind = "item",
     argsOk = function(r) local w = r:match("^(%S+)%s+%S") return w ~= nil and #w >= 2 and ("identify"):sub(1, #w) == w end },
-  { word = "quest",     min = 3, kind = "item",
+  { word = "quest",     min = 1, kind = "item",
     argsOk = function(r) local w = r:match("^(%S+)%s+%S") return w ~= nil and #w >= 2 and ("identify"):sub(1, #w) == w end },
   { word = "score",     min = 2, kind = "reagents", argsOk = function(r) return r == "reagents" end },
   { word = "score",     min = 2, kind = "score" },    -- "sc" is score in Materia Magica
@@ -1653,6 +1653,10 @@ function M.itemExtra(t)
   end
 end
 
+function M.questShopPrice(line)
+  return trim(line):match("^.- tells you,? 'I can sell you this item for ([%d,]+) quest%s*points%.'$")
+end
+
 function M.parseItem(raw)
   local L = {}
   for _, l in ipairs(raw) do L[#L + 1] = rtrim(l) end
@@ -1737,7 +1741,9 @@ function M.parseItem(raw)
       unknown[#unknown + 1] = { i, "" }
     elseif t:match("^This item is beyond your power to identify further%.?$") then
       it.notes[#it.notes + 1] = "beyond your power to identify further"; inBonus = false
-    elseif t:match("^.- tells you '.*'$") then
+    elseif M.questShopPrice(t) then
+      it.questPrice = M.questShopPrice(t); inBonus = false; lastKnown = i
+    elseif t:match("^.- tells you,? '.*'$") then
       -- the shopkeeper again, after the item ("An oval energy belt is currently unavailable.")
       it.after = it.after or {}
       it.after[#it.after + 1] = t; inBonus = false
@@ -1943,6 +1949,7 @@ function M.renderItem(it, width, auction)
   add("Align", it.align and numSegs(it.align))
   add("Weight", it.weight and { { C.num, it.weight[1] }, { C.text, " st " }, { C.num, it.weight[2] }, { C.text, " pb" } })
   add("Value", it.value and { { C.num, it.value }, { C.text, " gold" } })
+  add("Quest cost", it.questPrice and { { C.num, it.questPrice }, { C.text, " QP" } })
   add("Armor", it.ar and numSegs(it.ar))
   add("Repairs", it.repairs and { { C.num, it.repairs }, { C.text, " left" } })
   add("Category", it.cat and { { C.num, it.cat } })
@@ -12587,6 +12594,7 @@ function M.belongs(cap, l)
   local t = trim(l)
   -- (a blank line before a help reply has begun is part of whatever came first, not the page)
   if t == "" then return not (cap.kind == "help" and not cap.helpStarted) end
+  if cap.kind == "item" and M.questShopPrice(t) then cap.lastAt = now(); return true end
   local shape = M.shapes[cap.kind]
   local ok
   if shape then
