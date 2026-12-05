@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.218"
+M.version = "1.99.219"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -12414,6 +12414,7 @@ function M.onSend(_, cmd)
   if own and own > 0 then M.ownCmds[cmd] = (own > 1) and (own - 1) or nil
   else
     M.lastUserCmdAt = now()
+    if M.herbalEatPending then M.stopHerbalEat("interrupted by another command") end
     if M.preparedExit then M.stopPreparedExit(M.preparedExit.command, "you entered another command") end
     if M.goAsk then
       local okA, mine = pcall(M.goAnswer, cmd)
@@ -15211,6 +15212,7 @@ function M.onLineWork()
     pcall(M.skillProgressLight, line)
   end
   M.bossLine(line, prompt)
+  if M.herbalEatPending then M.herbalEatLine(line, prompt) end
   if M.vendorSearch and M.vendorLine(line, prompt) and M.cfg.enabled then pcall(deleteLine); return end
   if prompt then
     local pl = M.parsePrompt(line)
@@ -27712,22 +27714,64 @@ function M.debugState()
 end
 
 -- The Common Mixes in HELP 2435, in order of power.
+function M.stopHerbalEat(reason)
+  local job = M.herbalEatPending
+  if not job then return end
+  M.herbalEatPending = nil
+  if job.timer then killTimer(job.timer) end
+  if reason then say(job.spell .. ": " .. reason) end
+  return true
+end
+
+function M.herbalEat(spell, expected)
+  if M.herbalEatPending then return say("already waiting for a mixture") end
+  if not M.mayAutoSend() then return end
+  local job = { spell = spell, expected = expected and expected:lower() }
+  M.herbalEatPending = job
+  job.timer = tempTimer(12, function()
+    if M.herbalEatPending == job then M.stopHerbalEat("couldn't confirm the mix") end
+  end)
+  M.sendOwn("mix '" .. spell .. "'", false)
+end
+
+function M.herbalEatLine(line, prompt)
+  local job = M.herbalEatPending
+  if not job then return end
+  if prompt then
+    if not job.item or job.eating then return end
+    job.eating = true
+    tempTimer(0, function()
+      if M.herbalEatPending ~= job then return end
+      M.stopHerbalEat()
+      M.sendOwn('eat "' .. job.item .. '"', false)
+    end)
+    return
+  end
+  local item, suffix = trim(line):match("^You have successfully created 1 of (an? [%a %-]+ herbal mixture)(.*)$")
+  if item and (suffix == "." or suffix:match("^, at a cost of [%d,]+ gold%.$")) then
+    if job.expected and item:lower() ~= job.expected then return M.stopHerbalEat("the game created a different mixture") end
+    job.item = item
+  elseif line:find("The herbs react violently", 1, true) then
+    M.stopHerbalEat("mix failed")
+  end
+end
+
 function M.herbalismShow()
   local recipes = {
     { "awaken", "Ends magical sleep", "a silvery herbal mixture" },
     { "cause light", "Single-target magic damage" },
-    { "detect invisibility", "See invisible creatures and items" },
-    { "essence of youth", "Makes the target look younger", "an effervescent white herbal mixture" },
-    { "cure light", "Minor HP heal", "a glimmering white herbal mixture" },
+    { "detect invisibility", "See invisible creatures and items", "a light blue herbal mixture", true },
+    { "essence of youth", "Makes the target look younger", "an effervescent white herbal mixture", true },
+    { "cure light", "Minor HP heal", "a glimmering white herbal mixture", true },
     { "refresh", "Restores stamina" },
     { "alchemical attunement", "Earth resist. Dracon breath heals vitals" },
     { "foster vine", "Vine restrains passersby" },
-    { "calm", "Interrupts combat", "a faint yellow herbal mixture" },
+    { "calm", "Interrupts combat", "a faint yellow herbal mixture", true },
     { "halflings herb", "Helps bardic music" },
-    { "detect truth", "See through lies and obfuscation", "a perfectly clear herbal mixture" },
+    { "detect truth", "See through lies and obfuscation", "a perfectly clear herbal mixture", true },
     { "golem empathy", "Order golems outside formation. Earth resist" },
     { "fatigue", "Target spends double stamina" },
-    { "prophylactic draught", "Helps prevent disease" },
+    { "prophylactic draught", "Helps prevent disease", nil, true },
     { "battle prowess", "Boosts wielded weapon type damage" },
     { "elemental overload", "Damages summoned elemental and leader" },
     { "beast of burden", "Carry more, higher ST regen cap and charge damage" },
@@ -27742,7 +27786,12 @@ function M.herbalismShow()
     if description and type(keywords) == "string" then
       local prefix = "herbal mixture herb mix " .. description .. " "
       local key = trim(keywords:lower())
-      if key:sub(1, #prefix) == prefix then observed[trim(key:sub(#prefix + 1))] = row.name end
+      if key:sub(1, #prefix) == prefix then
+        observed[trim(key:sub(#prefix + 1))] = {
+          name = row.name,
+          attrs = item.attrs,
+        }
+      end
     end
   end
   local width = M.cfg.window and M.viewCols() or columns("main")
@@ -27750,12 +27799,18 @@ function M.herbalismShow()
   local out = { header("help", "", width, "Herbalism") }
   for _, recipe in ipairs(recipes) do
     local spell, effect = recipe[1], recipe[2]
-    local item = observed[spell] or recipe[3]
+    local known = observed[spell]
+    local item = known and known.name or recipe[3]
+    local edible = recipe[4]
+    if known and type(known.attrs) == "string" then edible = not known.attrs:lower():match("%f[%a]throwable%f[%A]") end
     local hint = "Help for " .. spell .. (item and (" · " .. item) or "")
     out[#out + 1] = {
       { C.slot, spell, action = function() send("help " .. spell) end, hint = hint },
       { C.dim, string.rep(" ", spellWidth - ulen(spell)) },
       { C.plus, "[MIX]", action = function() send("mix '" .. spell .. "'") end, hint = "Mix " .. spell },
+      { C.dim, "  " },
+      edible and { C.slot, "[EAT]", action = function() M.herbalEat(spell, item) end, hint = "Mix and eat " .. spell }
+        or { C.dim, "     " },
       { C.dim, "  " },
       { C.text, effect },
     }
@@ -27938,6 +27993,7 @@ function M.stopAll()
 
   if M.routeJob then M.routeJob = nil; report("Planner") end
   if M.bossStop() then report("BOSS") end
+  if M.stopHerbalEat() then report("HERBALISM") end
   if M.vendorStop("Bazaar search stopped.") then stopped = true end
   if M.stopCorpseLoot("stopped") then stopped = true end
   local W, L = M.mobWait, M.limbo
@@ -29097,6 +29153,7 @@ function M.questClock()
 end
 
 function M.teardown()
+  M.stopHerbalEat()
   M.preparedExit, M.preparedByRoom = nil, nil
   M.routeJob = nil
   if M.routeSnapshotTimer then killTimer(M.routeSnapshotTimer); M.routeSnapshotTimer = nil end

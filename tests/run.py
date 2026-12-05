@@ -2754,6 +2754,37 @@ def practice_dummy():
 
 
 @test
+def herbalism_eat_waits_for_the_confirmed_mixture():
+    o = Oven()
+    o.lua("""
+      SENT = {}; send = function(cmd) SENT[#SENT + 1] = cmd end
+      sbo.viewOut = function(rows) ROWS = rows end
+      sbo.command("herbalism")
+      for _, row in ipairs(ROWS) do
+        if row[1][2] == "detect invisibility" then EAT = row[5].action end
+      end
+      EAT()
+      assert(#SENT == 1 and SENT[1] == "mix 'detect invisibility'")
+    """)
+    o.feed("You mix several herbs together in a granite mortar and pestle, concentrating carefully...",
+           "You have successfully created 1 of a light blue herbal mixture, at a cost of 1,000 gold.")
+    eq(o.ev("#SENT"), 1, "the success line alone does not send the eat command")
+    o.feed("<2092hp 1835sp 1474st>")
+    o.lua("for id, timer in pairs(timers) do if timer[1] == 0 then timers[id] = nil; timer[2]() end end")
+    eq(o.ev("SENT[2]"), 'eat "a light blue herbal mixture"')
+    o.lua("EAT()")
+    o.feed("The herbs react violently when they are mixed together, flaring into nothingness.",
+           "<2092hp 1835sp 1474st>")
+    eq(o.ev("#SENT"), 3)
+    eq(o.ev("sbo.herbalEatPending"), None)
+    o.lua("EAT()")
+    o.feed("You have successfully created 1 of a sparkling gold herbal mixture.",
+           "<2092hp 1835sp 1474st>")
+    eq(o.ev("#SENT"), 4, "a mismatched mixture is never eaten")
+    eq(o.ev("sbo.herbalEatPending"), None)
+
+
+@test
 def herbalism_lists_documented_mixes_and_observed_names():
     o = Oven()
     o.lua("""
@@ -2768,9 +2799,12 @@ def herbalism_lists_documented_mixes_and_observed_names():
       for i = 2, #ROWS do mixes[ROWS[i][1][2]] = ROWS[i] end
       assert(mixes.awaken[1].hint:find("a silvery herbal mixture", 1, true))
       assert(mixes["foster vine"][1].hint:find("a test green herbal mixture", 1, true))
-      assert(mixes.awaken[5][2] == "Ends magical sleep")
-      assert(mixes.refresh[5][2] == "Restores stamina")
-      assert(mixes["foster vine"][5][2] == "Vine restrains passersby")
+      assert(mixes["detect invisibility"][5][2] == "[EAT]")
+      assert(mixes["cure light"][5][2] == "[EAT]")
+      assert(not mixes.blindness[5].action and not mixes["foster vine"][5].action)
+      assert(mixes.awaken[7][2] == "Ends magical sleep")
+      assert(mixes.refresh[7][2] == "Restores stamina")
+      assert(mixes["foster vine"][7][2] == "Vine restrains passersby")
       send = function(cmd) SENT = cmd end
       mixes["foster vine"][1].action()
       assert(SENT == "help foster vine")
