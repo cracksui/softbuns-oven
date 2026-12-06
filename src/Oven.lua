@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.227"
+M.version = "1.99.228"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -12100,10 +12100,10 @@ function M.onCombatRound()
   F.timer = tempTimer(10, function() F.timer = nil; if M.fights[key] == F then M.fightSummary(nil, F) end end)
   pcall(M.drawCombatBar)
   if not M.cfg.combatLines or not M.cfg.enabled then return end
-  -- "⚔ a mental patient ██▌░░ 27% ▼9   you 1 hit · it 1 missed   you 100%   round 3 · ~2 to go"
-  local segs = { { C.dim, "⚔ " }, { C.item, r.opponent_name .. " " },
-                 { hpCol(pct), M.enemyBar(pct, 8) }, { hpCol(pct), string.format(" %d%%", pct) } }
+  local segs = { { C.dim, "⚔ " }, { hpCol(pct), M.enemyBar(pct, 8) },
+                 { hpCol(pct), string.format(" %d%%", pct) } }
   dropSegs(F, segs)
+  segs[#segs + 1] = { C.item, "  " .. r.opponent_name }
   local mine, theirs = {}, {}
   local function add(list, k, word, col) if n(k) > 0 then list[#list + 1] = { col, n(k) .. " " .. word } end end
   add(mine, "you_hit", "hit", C.plus); add(mine, "you_miss", "missed", C.dim); add(mine, "opponent_defends", "blocked", C.dim)
@@ -12117,8 +12117,6 @@ function M.onCombatRound()
     end
   end
   list("you", mine); list("it", theirs)
-  segs[#segs + 1] = { C.dim, "   you " }
-  segs[#segs + 1] = { hpCol(F.you), F.you .. "%" }
   local _, eta = M.fightMomentum(F)
   segs[#segs + 1] = { C.dim, string.format("   round %d", F.rounds) }
   if eta then segs[#segs + 1] = { C.dim, string.format(" · ~%d to go", eta) } end

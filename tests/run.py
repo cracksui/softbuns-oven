@@ -9736,7 +9736,8 @@ def combat_mxp_lines():
     out = list(o.ev("OUT").values())
     eq(len(out), 3, f"two rounds and a summary: {out}")
     assert "a mental patient" in out[0] and "27%" in out[0] and "you 1 hit" in out[0] and "it 1 missed" in out[0], out[0]
-    assert "out of reach" in out[1], out[1]
+    assert 0 <= out[1].find("5%") < out[1].find("a mental patient"), out[1]
+    assert "92%" not in out[1] and "out of reach" in out[1], out[1]
     assert "slain" in out[2] and "2 rounds" in out[2] and "you hit 3/5" in out[2] and "it hit 1/3" in out[2], out[2]
     # the dummy fight, as recorded: you hit, you miss... then flee east - no char.status at all
     o.lua('''OUT = {}; gmcp.room = { info = { num = "10422", name = "Combat Training" } }
