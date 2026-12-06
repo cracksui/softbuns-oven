@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.225"
+M.version = "1.99.226"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -1741,6 +1741,8 @@ function M.parseItem(raw)
       unknown[#unknown + 1] = { i, "" }
     elseif t:match("^This item is beyond your power to identify further%.?$") then
       it.notes[#it.notes + 1] = "beyond your power to identify further"; inBonus = false
+    elseif t:match("^This .- attracts questpoints%s+with a success rate of") then
+      it.questEffect = t; inBonus = false; lastKnown = i
     elseif M.questShopPrice(t) then
       it.questPrice = M.questShopPrice(t); inBonus = false; lastKnown = i
     elseif t:match("^.- tells you,? '.*'$") then
@@ -1960,6 +1962,7 @@ function M.renderItem(it, width, auction)
   grid(out, cells, width)
 
   local kw = 9
+  if it.questEffect then kvLine(out, "Effect", kw, { { C.item, it.questEffect } }, width) end
   if it.keywords then kvLine(out, "Keywords", kw, { { C.slot, it.keywords } }, width) end
   if #(it.flags or {}) > 0 then kvLine(out, "Flags", kw, { { C.flag, table.concat(it.flags, " · ") } }, width) end
   if it.attrs and it.attrs ~= "" then
@@ -3422,6 +3425,12 @@ M.ALYRIAN_MINUTE = 15
 -- quest." / "You have less than an Alyrian minute remaining until…" -> M.cfg.questNextAt (Unix time, kept
 -- over a restart). The top bar counts it down, then says "ready" until you take a quest (or for 10 minutes).
 function M.questNextLine(t)
+  if t:match("^You are unburdened by any timer and may request a new quest") then
+    M.cfg.questNextAt, M.cfg.questNextSaid = os.time(), true
+    M.saveSettings()
+    M.questNextTick()
+    return true
+  end
   local n = t:match("^You have ([%d,]+) Alyrian minutes? remaining until you can request another quest")
   n = n and tonumber((n:gsub(",", "")))
   if not n and t:match("^You have less than an Alyrian minute remaining until you can request another quest") then n = 1 end
@@ -8402,7 +8411,9 @@ end
 
 -- a link the game sent (Mudlet's mxp.send event): while an eqdb list comes in, keep each result's lookup
 function M.onMxpSend()
-  if not M.eqdbAt or os.time() - M.eqdbAt > 30 then return end
+  local cap = M.cap
+  local questShop = M.isQuestShopHelp(cap)
+  if not questShop and (not M.eqdbAt or os.time() - M.eqdbAt > 30) then return end
   local found
   local function scan(v, depth)
     if found or depth > 3 then return end
@@ -8411,6 +8422,11 @@ function M.onMxpSend()
   end
   scan(type(mxp) == "table" and mxp.send, 0)
   if not found then return end
+  if questShop then
+    cap.questShopLinks = cap.questShopLinks or {}
+    cap.questShopLinks[#cap.questShopLinks + 1] = found
+    return
+  end
   M.eqdbHits = M.eqdbHits or {}
   for _, h in ipairs(M.eqdbHits) do if h == found then return end end
   M.eqdbHits[#M.eqdbHits + 1] = found
@@ -13547,7 +13563,7 @@ M.addBlockReader("quest_next", "*", function(b)
   local asked = false
   for _, l in ipairs(b.lines) do
     local t = trim(l)
-    if t:find("Alyrian minute", 1, true) then pcall(M.questNextLine, t)
+    if t:find("Alyrian minute", 1, true) or t:match("^You are unburdened by any timer") then pcall(M.questNextLine, t)
     elseif t:match("^You ask .- for a quest%.$") then asked = true
     elseif (asked and t:match("^This quest %[%d+%] is called '")) or t:match("^You undertake the quest '") then
       pcall(M.questNextDone)
@@ -15452,6 +15468,16 @@ function M.finish(reason)
     table.remove(cap.plain); table.remove(cap.decho)
   end
 
+  if cap.kind == "help" then
+    pcall(M.questShopCapture, cap)
+  elseif cap.kind == "item" and not cap.quiet then
+    local hash = tostring(cap.cmd or ""):match("^check eqlookup (%x+)$")
+    if hash and M.dbRow("SELECT key FROM kv WHERE key = 'questshop:catalog'") then
+      local item = M.parseItem(cap.plain)
+      if item and item.name then M.questShopRememberLink(hash, item.name) end
+    end
+  end
+
   -- no telnet GA / pattern match: the last line may be an unrecognised prompt
   local heldPrompt
   if reason ~= "prompt" and #cap.plain > 1 then
@@ -15521,6 +15547,7 @@ function M.finish(reason)
     local good = ok and it and it.name and true or false
     local entry = M.learning and M.learning.entry
     if good and entry and entry.eqdb then
+      if entry.questShop then M.questShopRememberLink(entry.eqdb, it.name) end
       -- from eqdb: don't replace one you've seen yourself (yours may be enchanted or worn down)
       local had = M.items[it.name]
       if had and not M.fromEqdb(had) then it = nil else it.eqdb, it.eqdbRead = entry.eqdb, M.EQDB_READ end
@@ -27292,6 +27319,279 @@ end
 local function legacy(cmd) return M.legacyCommand(cmd) end
 
 -- each entry: name, args (shown), desc, run(rest); a group has subs (and may have run for no sub)
+function M.isQuestShopHelp(cap)
+  if not cap or cap.kind ~= "help" then return false end
+  local target = trim(cap.target or ""):lower()
+  return target == "2428" or target == "list of quest items"
+end
+
+function M.questShopRead(lines, links)
+  local seen, complete, seller, rows = false, false, nil, {}
+  for _, line in ipairs(lines) do
+    local text = trim(line)
+    if text:match("^%[2428%s*%]%s+LIST OF QUEST ITEMS$") then seen = true end
+    if seen then
+      if text == "SEE ALSO:" then complete = true; break end
+      seller = text:match("^Available from (.+)$") or seller
+      local name, price = text:match("^(.-)%s+([%d,]+)%s+qp$")
+      if seller and name then
+        price = tonumber((price:gsub(",", "")))
+        rows[#rows + 1] = { name = name, seller = seller, price = price }
+      end
+    end
+  end
+  if not complete or #rows == 0 then return end
+  if links and #links == #rows then
+    for i, row in ipairs(rows) do row.hash = links[i] end
+  end
+  return rows
+end
+
+function M.questShopRememberLink(hash, name)
+  M.dbSet("questshop:item:" .. hash, name)
+end
+
+function M.questShopCatalog()
+  local catalog = M.dbGet("questshop:catalog")
+  if catalog then return catalog end
+  -- Use the most recent complete saved help page until an in-game sync supplies its links.
+  local recent
+  for _, file in ipairs({ "oven_samples.old.txt", "oven_samples.txt" }) do
+    local f = io.open(getMudletHomeDir() .. "/" .. file, "r")
+    if f then
+      local lines
+      for line in f:lines() do
+        if line:match("^%[2428%s*%]%s+LIST OF QUEST ITEMS$") then lines = {} end
+        if lines then
+          lines[#lines + 1] = line
+          if line == "SEE ALSO:" then recent = M.questShopRead(lines) or recent; lines = nil end
+          if line:match("^=====") then lines = nil end
+        end
+      end
+      f:close()
+    end
+  end
+  if recent then
+    catalog = { rows = recent }
+    M.dbSet("questshop:catalog", catalog)
+  end
+  return catalog
+end
+
+function M.questShopItemNames()
+  local byHash, byName = {}, {}
+  for _, r in ipairs(M.dbRows("SELECT name FROM items")) do byName[r.name:lower()] = r.name end
+  for _, r in ipairs(M.dbRows("SELECT name FROM items WHERE data LIKE '%%[\"eqdb\"]=%%'")) do
+    local item = M.items[r.name]
+    if item and item.eqdb then byHash[item.eqdb] = r.name end
+  end
+  for _, r in ipairs(M.dbRows("SELECT key, value FROM kv WHERE key LIKE 'questshop:item:%%'")) do
+    byHash[r.key:sub(16)] = M.deser(r.value)
+  end
+  return byHash, byName
+end
+
+function M.questShopCapture(cap)
+  if not M.isQuestShopHelp(cap) then return end
+  local sync = M.questShopPending
+  local rows = M.questShopRead(cap.plain, cap.questShopLinks)
+  if not rows then
+    if sync then M.questShopPending = nil; say("couldn't read the complete quest shop catalog") end
+    return
+  end
+  local linked = rows[1].hash ~= nil
+  local existing = M.dbGet("questshop:catalog")
+  if not linked and existing then
+    local prior = {}
+    for _, row in ipairs(existing.rows) do
+      local key = row.seller .. "\n" .. row.name .. "\n" .. row.price
+      if prior[key] ~= nil then prior[key] = false else prior[key] = row.hash or false end
+    end
+    for _, row in ipairs(rows) do row.hash = prior[row.seller .. "\n" .. row.name .. "\n" .. row.price] or nil end
+  end
+  M.dbSet("questshop:catalog", { rows = rows, at = os.time() })
+  if not sync then return end
+  sync.captured = true
+  tempTimer(0.4, function()
+    if M.questShopPending ~= sync then return end
+    M.questShopPending = nil
+    if not linked then
+      return say(#rows .. " quest shop listings saved · couldn't match the item links; check MXP and run sbo quest shop sync again")
+    end
+    local busy = M.busyWhy(M.lastStatusPrompt or M.lastPromptText)
+    if busy then return say("quest shop catalog saved · item lookup paused: " .. busy) end
+    local known = M.questShopItemNames()
+    local queue, queued = {}, {}
+    for _, row in ipairs(rows) do
+      if not known[row.hash] and not queued[row.hash] then
+        queue[#queue + 1] = { name = row.name, cmd = "check eqlookup " .. row.hash, eqdb = row.hash, questShop = true }
+        queued[row.hash] = true
+      end
+    end
+    if #queue == 0 then return say(#rows .. " quest shop listings saved · all linked items already known") end
+    M.learnStats = { ok = 0, fail = 0 }
+    M.learnStart(queue, "quest shop item", function()
+      M.learnReport(" · sbo quest shop affordable upgrades to compare")
+    end)
+  end)
+end
+
+function M.questShopSync()
+  if M.questShopPending then return say("already reading the quest shop catalog") end
+  local busy = M.busyWhy(M.lastStatusPrompt or M.lastPromptText)
+  if busy then return say("can't read the quest shop yet: " .. busy) end
+  if not M.mayAutoSend() then return end
+  local sync = {}
+  M.questShopPending = sync
+  M.sendOwn("help 2428", false)
+  tempTimer(15, function()
+    if M.questShopPending == sync and not sync.captured then
+      M.questShopPending = nil
+      say("quest shop catalog didn't reply")
+    end
+  end)
+end
+
+function M.questShop(args)
+  if args:lower() == "sync" then return M.questShopSync() end
+  local query, opts = {}, {}
+  local rest = trim(args):lower()
+  while rest ~= "" do
+    local word, tail = rest:match("^(%S+)%s*(.*)$")
+    rest = tail
+    if word == "affordable" or word == "upgrades" or word == "upgrade" then
+      opts[word == "upgrade" and "upgrades" or word] = true
+    elseif word == "slot" or word == "weapon" or word == "attr" or word == "seller" or word == "type" or word == "max" then
+      local value
+      if rest:sub(1, 1) == '"' then value, rest = rest:match('^"([^"]+)"%s*(.*)$')
+      else value, rest = rest:match("^(%S+)%s*(.*)$") end
+      if not value then return say("enter a value after " .. word) end
+      if word == "max" then
+        value = tonumber((value:gsub(",", "")))
+        if not value or value < 0 then return say("max expects a QP price") end
+      end
+      opts[word] = value
+    elseif word == "find" then
+      if rest ~= "" then query[#query + 1] = rest end
+      break
+    else
+      query[#query + 1] = word
+    end
+  end
+  local catalog = M.questShopCatalog()
+  if not catalog then return say("no quest shop catalog yet · sbo quest shop sync") end
+  local worth = M.gmcpGet("char.worth") or M.live.worth or {}
+  local balance = tonumber(worth.qp)
+  if opts.affordable and not balance then return say("your QP balance is unavailable · run score and try again") end
+  local stock = M.upgradeStock()
+  if opts.upgrades and #stock.wearing == 0 then return say("run equipment first so Oven can compare your gear") end
+  local upgrades, matches = {}, {}
+  if #stock.wearing > 0 then
+    for _, metric in ipairs({ "ar", "damage" }) do
+      for _, row in ipairs(M.rawUpgradeRows(metric, stock)) do
+        if row.delta > 0 and row.wearable and #row.unknown == 0 then
+          upgrades[row.item.name] = { metric = metric, row = row }
+        end
+      end
+    end
+  end
+  local byHash, byName = M.questShopItemNames()
+  local nameQuery = table.concat(query, " ")
+  local attribute = opts.attr and opts.attr:gsub("%*$", "")
+  local function hasAttribute(item)
+    if not attribute then return true end
+    if not item then return false end
+    if tostring(item.attrs or ""):lower():find(attribute, 1, true) then return true end
+    for _, affect in ipairs(item.affects or {}) do
+      if tostring(affect[1]):lower():find(attribute, 1, true) then return true end
+    end
+    return false
+  end
+  for _, row in ipairs(catalog.rows) do
+    local name = byHash[row.hash] or byName[row.name:lower()]
+    local item, upgrade = name and M.items[name], upgrades[name]
+    name = name or row.name
+    if (not opts.affordable or row.price <= balance) and (not opts.max or row.price <= opts.max)
+        and (not opts.upgrades or upgrade)
+        and (not opts.seller or row.seller:lower():find(opts.seller, 1, true))
+        and (not opts.slot or item and (M.upgradeWearSlot(item) or ""):lower():find(opts.slot, 1, true))
+        and (not opts.weapon or item and (M.weaponKind(item) or ""):lower() == opts.weapon)
+        and (not opts.type or item and (item.type or ""):lower() == opts.type)
+        and name:lower():find(nameQuery, 1, true) and hasAttribute(item) then
+      matches[#matches + 1] = { row = row, name = name, item = item, upgrade = upgrade }
+    end
+  end
+  table.sort(matches, function(a, b)
+    if not not a.upgrade ~= not not b.upgrade then return a.upgrade ~= nil end
+    if a.row.price ~= b.row.price then return a.row.price < b.row.price end
+    if a.name ~= b.name then return a.name < b.name end
+    return a.row.seller < b.row.seller
+  end)
+  local width = M.cfg.window and M.viewCols() or columns("main")
+  local function display(page)
+    local first, last = (page - 1) * 20 + 1, math.min(page * 20, #matches)
+    local funds = balance and (commaNum(balance) .. " QP available") or "QP balance unavailable"
+    local out = { header("quest", "", width, "Quest Shop"), { { C.num, funds }, { C.dim, " · " .. #matches .. " listings" } } }
+    if #matches == 0 then out[#out + 1] = { { C.dim, "No matching listings." } } end
+    for i = first, last do
+      local match = matches[i]
+      local row, item, upgrade = match.row, match.item, match.upgrade
+      local link = item and function() M.itemFind(item.name) end
+        or row.hash and function() M.sendOwn("check eqlookup " .. row.hash, false) end
+      out[#out + 1] = {
+        { C.num, string.format("%7s", commaNum(row.price)) }, { C.dim, " QP  " },
+        { C.slot, match.name, action = link, hint = "Show item details" },
+      }
+      local detail = upgrade and M.rawUpgradeChange(upgrade.metric, upgrade.row)
+      if not detail and item then
+        local bonus = item.bonus and item.bonus[1]
+        detail = bonus and table.concat(bonus, " ") or item.questEffect or item.worn or item.type
+      end
+      out[#out + 1] = { { C.dim, "             " .. row.seller .. (detail and (" · " .. detail) or " · stats pending") } }
+    end
+    local links = {}
+    if page > 1 then links[#links + 1] = { "Previous", function() display(page - 1) end } end
+    if last < #matches then links[#links + 1] = { "Next", function() display(page + 1) end } end
+    M.viewOut(out, links)
+    if M.cfg.window and M.cfg.tabs then M.tabShow("view") end
+  end
+  display(1)
+end
+
+function M.questTimes(args)
+  if args == "refresh" then
+    if not M.inGame(M.lastStatusPrompt or M.lastPromptText) then return say("not in the game yet") end
+    return M.sendOwn("quest timer", false)
+  end
+  if args ~= "" then return say("sbo quest times [refresh]") end
+  local nowT, quests = os.time(), {}
+  for id, quest in pairs(M.quests or {}) do
+    if quest.active ~= false then
+      local deadline = tonumber(quest.deadline)
+      quests[#quests + 1] = { id = id, name = quest.name or ("Quest #" .. id), deadline = deadline and deadline > 0 and deadline or nil }
+    end
+  end
+  table.sort(quests, function(a, b)
+    if a.deadline ~= b.deadline then return (a.deadline or math.huge) < (b.deadline or math.huge) end
+    return a.name < b.name
+  end)
+  local width = M.cfg.window and M.viewCols() or columns("main")
+  local nextQuest = M.questNextText()
+  local out = { header("quest", "", width, "Quest times"),
+    { { C.key, "Next request  " }, { C.num, nextQuest or "unknown · sbo quest times refresh" } } }
+  local function clock(seconds)
+    if seconds <= 0 then return "expired" end
+    if seconds >= 3600 then return M.shortDur(seconds) end
+    return ("%d:%02d"):format(math.floor(seconds / 60), seconds % 60)
+  end
+  for _, quest in ipairs(quests) do
+    local seconds = quest.deadline and quest.deadline - nowT
+    out[#out + 1] = { { C.item, "#" .. quest.id .. " " .. quest.name .. "  " },
+      { seconds and seconds <= 0 and C.minus or C.num, seconds and clock(seconds) or "no timer shown" } }
+  end
+  M.viewOut(out)
+end
+
 M.CMDS = {
   { name = "status", min = 3, desc = "show storage sizes, SQLite row counts and planner status", run = M.showStatus },
   { name = "go", args = "{what}|gate|resume", desc = "to a trainer, shop, quest, NPC, place, room #, bookmark or where-is feature - the quickest estimated route",
@@ -27411,6 +27711,9 @@ M.CMDS = {
       run = function(r) return M.classLearn(r) end },
   } },
   { name = "quest", desc = "the quest panel: pin quests, go to the next step", run = function() return M.questShow() end, subs = {
+    { name = "shop", args = "[sync|affordable|upgrades|filters]", desc = "compare and search quest-point items",
+      run = function(r) return M.questShop(r) end },
+    { name = "times", args = "[refresh]", desc = "quest deadlines and the next request timer", run = M.questTimes },
     { name = "pin", args = "{id|all}", desc = "put quests on the quest HUD", run = function(r) return legacy("quest pin " .. r) end },
     { name = "unpin", args = "{id|all}", desc = "take them off", run = function(r) return legacy("quest unpin " .. r) end },
     { name = "mark", args = "{mark name}", desc = "put a mark on the quest panel (what mark info says about it)", run = function(r) return M.markPin(r) end },
@@ -28086,6 +28389,7 @@ function M.stopAll()
 
   if M.routeJob then M.routeJob = nil; report("Planner") end
   if M.bossStop() then report("BOSS") end
+  if M.questShopPending then M.questShopPending = nil; report("QUEST SHOP") end
   if M.stopHerbalEat() then report("HERBALISM") end
   if M.vendorStop("Bazaar search stopped.") then stopped = true end
   if M.stopCorpseLoot("stopped") then stopped = true end
@@ -29246,6 +29550,7 @@ function M.questClock()
 end
 
 function M.teardown()
+  M.questShopPending = nil
   M.stopHerbalEat()
   M.preparedExit, M.preparedByRoom = nil, nil
   M.routeJob = nil

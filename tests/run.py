@@ -7749,6 +7749,76 @@ def bar_from_gmcp():
 
 
 @test
+def quest_shop_captures_links_and_filters_affordable_upgrades():
+    o = Oven()
+    o.lua("""
+      local function item(name, itemType)
+        sbo.remember({name=name, type=itemType, level=20, affects={{"ar-torso","10"}}, worn="on the body"})
+      end
+      item("a breastplate with its full name", "armor")
+      item("an expensive cuirass", "armor")
+      item("a utility box", "container")
+      SAYS, SENT = {}, {}
+      send = function(cmd) SENT[#SENT + 1] = cmd; sbo.onSend(nil, cmd) end
+      sbo.lastStatusPrompt = "<100hp 100sp 100st>"
+      gmcp = {room={info={num="200"}}, char={worth={qp=500}}}
+      sbo.cfg.window = false
+      sbo.cfg.promptPattern = "<%d+hp"
+      sbo.learnStart = function(entries) QUEUE = entries end
+      sbo.command("quest shop sync")
+      assert(SENT[1] == "help 2428" and sbo.cap.kind == "help")
+      for _, hash in ipairs({"aa11", "bb22", "cc33", "aa11"}) do
+        mxp = {send = {command = "check eqlookup " .. hash}}
+        sbo.onMxpSend()
+      end
+    """)
+    o.feed("[2428 ] LIST OF QUEST ITEMS", "NAME", "Available from First Seller",
+           "a breastplate with its 300 qp", "an expensive cuirass 501 qp", "a utility box 200 qp",
+           "Available from Second Seller", "a breastplate with its 250 qp", "SEE ALSO:",
+           "<100hp 100sp 100st>")
+    o.lua("""
+      for id, timer in pairs(timers) do if timer[1] == 0.4 then timers[id] = nil; timer[2]() end end
+      assert(#QUEUE == 3 and QUEUE[1].cmd == "check eqlookup aa11")
+      local catalog = sbo.questShopCatalog()
+      assert(#catalog.rows == 4 and catalog.rows[4].hash == "aa11")
+      sbo.questShopRememberLink("aa11", "a breastplate with its full name")
+      sbo.upgradeStock = function() return {wearing={{name="equipped"}}} end
+      sbo.rawUpgradeRows = function(metric)
+        local function upgrade(name)
+          return {item=sbo.items[name], old={value=5, location="torso"}, value=15, delta=10, wearable=true, unknown={}}
+        end
+        return metric == "ar" and {upgrade("a breastplate with its full name"), upgrade("an expensive cuirass")} or {}
+      end
+      sbo.viewOut = function(rows) OUT = rows end
+      sbo.command('quest shop affordable upgrades type armor seller "second seller" attr ar-*')
+      assert(#OUT == 4 and OUT[3][3][2] == "a breastplate with its full name")
+      assert(OUT[3][1][2]:match("250") and OUT[4][1][2]:find("(+10)",1,true))
+      sbo.command("quest shop affordable upgrades")
+      assert(#OUT == 6, "both sellers are shown, the 501-QP cuirass is omitted")
+      sbo.command("quest shop find utility box")
+      assert(OUT[3][3][2] == "a utility box")
+    """)
+
+
+@test
+def quest_times_uses_active_deadlines_and_request_reply():
+    o = Oven()
+    o.lua("""
+      sbo.cfg.window = false
+      sbo.viewOut = function(rows) OUT = rows end
+      sbo.quests = {["2"] = {name="later", deadline=os.time()+120},
+        ["1"] = {name="soon", deadline=os.time()+60}, ["3"] = {name="old", active=false}}
+    """)
+    o.block(["You are unburdened by any timer and may request a new quest."])
+    o.lua("""
+      sbo.command("quest times")
+      assert(OUT[2][2][2] == "ready")
+      assert(OUT[3][1][2]:find("#1 soon",1,true) and OUT[4][1][2]:find("#2 later",1,true))
+      assert(#OUT == 4)
+    """)
+
+
+@test
 def shop_and_quest_id_like_look():
     o = Oven()
     for cmd, kind in [("sh id 9", "item"), ("shop identify 3", "item"), ("quest id 2", "item"), ("q id 2", "item"), ("que ident 12", "item"),
