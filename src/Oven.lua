@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.226"
+M.version = "1.99.227"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -8411,7 +8411,7 @@ end
 
 -- a link the game sent (Mudlet's mxp.send event): while an eqdb list comes in, keep each result's lookup
 function M.onMxpSend()
-  local cap = M.cap
+  local cap = M.questShopMxpCap or M.cap
   local questShop = M.isQuestShopHelp(cap)
   if not questShop and (not M.eqdbAt or os.time() - M.eqdbAt > 30) then return end
   local found
@@ -12367,7 +12367,7 @@ end
 function M.start(kind, target, cmd)
   M.cap = { kind = kind, target = target, cmd = cmd, plain = {}, decho = {}, lastAt = now(),
             hasLayout = M.formatters[kind] ~= nil, room = M.capRoomNow() }
-  if kind == "help" then M.cap.gag = M.cfg.helpWindow
+  if kind == "help" then M.cap.gag = M.cfg.helpWindow and not M.isQuestShopHelp(M.cap)
   else M.cap.gag = M.cfg.main == "replace" and M.cap.hasLayout end
   -- formatting off: read it, show nothing of Oven's - the game's text stays as it is
   if not M.cfg.enabled then M.cap.gag, M.cap.readOnly = false, true end
@@ -15468,8 +15468,13 @@ function M.finish(reason)
     table.remove(cap.plain); table.remove(cap.decho)
   end
 
-  if cap.kind == "help" then
-    pcall(M.questShopCapture, cap)
+  if M.isQuestShopHelp(cap) then
+    -- Mudlet dispatches queued MXP events after the text and prompt triggers.
+    M.questShopMxpCap = cap
+    tempTimer(0, function()
+      if M.questShopMxpCap == cap then M.questShopMxpCap = nil end
+      pcall(M.questShopCapture, cap)
+    end)
   elseif cap.kind == "item" and not cap.quiet then
     local hash = tostring(cap.cmd or ""):match("^check eqlookup (%x+)$")
     if hash and M.dbRow("SELECT key FROM kv WHERE key = 'questshop:catalog'") then
@@ -27416,7 +27421,7 @@ function M.questShopCapture(cap)
     if M.questShopPending ~= sync then return end
     M.questShopPending = nil
     if not linked then
-      return say(#rows .. " quest shop listings saved · couldn't match the item links; check MXP and run sbo quest shop sync again")
+      return say(#rows .. " quest shop listings saved · received " .. #(cap.questShopLinks or {}) .. " item links for " .. #rows .. " listings")
     end
     local busy = M.busyWhy(M.lastStatusPrompt or M.lastPromptText)
     if busy then return say("quest shop catalog saved · item lookup paused: " .. busy) end

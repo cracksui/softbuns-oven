@@ -7765,18 +7765,22 @@ def quest_shop_captures_links_and_filters_affordable_upgrades():
       sbo.cfg.window = false
       sbo.cfg.promptPattern = "<%d+hp"
       sbo.learnStart = function(entries) QUEUE = entries end
+      sbo.cfg.helpWindow = true
       sbo.command("quest shop sync")
       assert(SENT[1] == "help 2428" and sbo.cap.kind == "help")
-      for _, hash in ipairs({"aa11", "bb22", "cc33", "aa11"}) do
-        mxp = {send = {command = "check eqlookup " .. hash}}
-        sbo.onMxpSend()
-      end
+      assert(not sbo.cap.gag, "keep the original clickable help in the main console")
     """)
     o.feed("[2428 ] LIST OF QUEST ITEMS", "NAME", "Available from First Seller",
            "a breastplate with its 300 qp", "an expensive cuirass 501 qp", "a utility box 200 qp",
            "Available from Second Seller", "a breastplate with its 250 qp", "SEE ALSO:",
            "<100hp 100sp 100st>")
     o.lua("""
+      assert(sbo.cap == nil, "the prompt has finished the text capture")
+      for _, hash in ipairs({"aa11", "bb22", "cc33", "aa11"}) do
+        mxp = {send = {href = "check eqlookup " .. hash}}
+        handlers["mxp.send"]()
+      end
+      for id, timer in pairs(timers) do if timer[1] == 0 then timers[id] = nil; timer[2]() end end
       for id, timer in pairs(timers) do if timer[1] == 0.4 then timers[id] = nil; timer[2]() end end
       assert(#QUEUE == 3 and QUEUE[1].cmd == "check eqlookup aa11")
       local catalog = sbo.questShopCatalog()
