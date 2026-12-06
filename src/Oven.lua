@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.232"
+M.version = "1.99.233"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -7949,6 +7949,11 @@ function M.itemUsable(it, atLevel, restrictionOnly)
           end
         elseif what == "current location" then return false, "only in " .. val
         elseif what == "alignment" then have = tonumber(((M.gmcpGet and M.gmcpGet("char.status")) or {}).align)
+        elseif what == "archon-level" or what == "archon level" then
+          local total = tonumber(c.total)
+          have = total and total < 241 and 0 or tonumber(c.archonLevel)
+          if have == nil and (c.class or ""):lower() == "archon" then have = tonumber(c.level) end
+          if have == nil then return false, "archon level unknown (type score)" end
         elseif what == "level" then
           have = lvl
         else have = tonumber(((c.stats or {})[what] or {}).cur) end
@@ -11258,7 +11263,10 @@ function M.updateMaxes(raw)
     M.cfg.char = M.cfg.char or {}
     local c = M.cfg.char
     if sc.info["Class Level"] then c.level = tonumber(sc.info["Class Level"]) end
-    if sc.info["Total Level"] then c.total = tonumber(sc.info["Total Level"]) end
+    if sc.info["Total Level"] then
+      c.total = tonumber(sc.info["Total Level"])
+      c.archonLevel = tonumber(sc.info["Archon Level"] or sc.info["Archon level"])
+    end
     if sc.info["Class"] then c.class = sc.info["Class"] end
     if sc.info["Race"] then c.race = sc.info["Race"] end
     if sc.path and #sc.path > 0 then c.path = sc.path end

@@ -6291,14 +6291,16 @@ def vendor_upgrades_uses_every_candidate():
       sbo.cfg.char = { total = 234, combat = { damage = 168, accuracy = 75 } }
       sbo.cfg.maxes = { hp = 1653 }
       sbo.cfg.arLoc = { torso = 52, arms = 33 }
-      local function armor(name, ar, relics, affects)
+      local function armor(name, ar, relics, affects, extra)
         sbo.remember({ name = name, type = "armor", worn = "on the body", level = 110,
-          ar = ar, relicAffects = relics, affects = affects })
+          ar = ar, relicAffects = relics, affects = affects, extra = extra })
       end
       armor("worn breastplate", 22)
       armor("a New Kolvir breastplate", 16)
       armor("Divusmors' Clawguards", 20, nil, {{"ar-torso", "5"}})
       armor("the claws of a dracolich", 23, { { "hp", "3" } })
+      armor("an archon claw breastplate", 30, nil, nil,
+        {{"Requires", {{"white", "archon-level greater than or equal to 61"}}}})
       sbo.eqNames = { "worn breastplate" }
       sbo.combatModel = function() error("raw Bazaar comparisons must not call the combat model") end
       sent = {}
@@ -6328,6 +6330,7 @@ def vendor_upgrades_uses_every_candidate():
       end
     """)
     o.lua("startVendor()")
+    assert o.ev("sbo.vendorSearch.names['an archon claw breastplate']") is None
     o.feed(
         "* Item 'Divusmors' Clawguards' [240,000 gp], found with vendor #38: 'A Shop', leased by Seller.",
         "* Item 'Divusmors' Clawguards' [2,000,000 gp], found with vendor #39: 'Another Shop', leased by Seller.",
@@ -6918,6 +6921,12 @@ def items_you_cant_use():
     eq(o.ev("U('level greater than or equal to 175')"), "false|level greater than or equal to 175", "explicit minimum is enforced")
     o.lua("WRAPS = { name = 'wraps', extra = { { 'Requires', { { 'white', 'Mark of Ferocity equal to True' } } }, { 'Max level', { { 'cyan', '60' }, { 'dim_grey', '  (Enforced)' } } } } }")
     eq(o.ev("select(2, sbo.itemUsable(WRAPS))"), "max level 60", "Max level 60: not at 151")
+    req = "U('archon-level greater than or equal to 61')"
+    eq(o.ev(req), "false|archon-level greater than or equal to 61", "non-Archon has rank zero")
+    o.lua('sbo.updateMaxes({"Class Level: 60    Total Level: 241", "Class: archon    Alignment: 996"})')
+    eq(o.ev(req), "false|archon-level greater than or equal to 61", "below the required rank")
+    o.lua('sbo.updateMaxes({"Class Level: 61    Total Level: 241", "Class: archon    Alignment: 996"})')
+    eq(o.ev(req), "true|nil", "exactly the required rank")
 
 
 @test
