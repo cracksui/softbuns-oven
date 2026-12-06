@@ -289,6 +289,17 @@ impl Planner {
         let map = &self.map;
         let mut graph = Graph::default();
         let mut hubs = HashSet::new();
+        let mut recall_hubs: HashSet<_> = request.dynamic.iter()
+            .filter(|leg| leg.kind == Kind::Recall).map(|leg| leg.to).collect();
+        // Snapshot commands are hex encoded. A secured home exit uses "oven-home:".
+        const HOME_EXIT_PREFIX: &str = "6f76656e2d686f6d653a";
+        for leg in &map.services {
+            if leg.kind == Kind::Portal && leg.command.starts_with(HOME_EXIT_PREFIX)
+                && (leg.from == request.here || recall_hubs.contains(&leg.from))
+            {
+                recall_hubs.insert(leg.to);
+            }
+        }
         for (wild, room, enter, exit) in &map.gates {
             let mut leg = Leg::new(*wild, *room, Kind::Step, 1, request.typical, WALK_SECONDS);
             leg.command.clone_from(enter);
@@ -333,6 +344,11 @@ impl Planner {
         if map.rooms.contains_key(&request.here) { trees.push((request.here, false, None)); }
         for &target in &request.targets {
             if map.rooms.contains_key(&target) { trees.push((target, true, None)); }
+        }
+        for id in recall_hubs {
+            if id != request.here && map.rooms.get(&id).is_some_and(|r| !r.wild) {
+                trees.push((id, false, None));
+            }
         }
         for id in hubs {
             if let Some(info) = map.rooms.get(&id).filter(|r| !r.wild) {
@@ -627,7 +643,11 @@ impl Graph {
 pub(super) fn run(file: &Path, live: bool) -> Result<(), ErrorBox> {
     let mut planner = Planner::load(file)?;
     let mut output = io::BufWriter::new(io::stdout().lock());
-    writeln!(output, "snapshot-ready")?;
+    if live {
+        writeln!(output, "snapshot-ready recall-hubs")?;
+    } else {
+        writeln!(output, "snapshot-ready")?;
+    }
     output.flush()?;
     for line in io::stdin().lock().lines() {
         let line = line?;

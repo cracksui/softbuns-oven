@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.237"
+M.version = "1.99.238"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -15266,6 +15266,7 @@ function M.onLineWork()
     if stopped then pcall(M.wieldNote, stopped, false) end
   end
   if line:match("^You dismount from ") or line:match("^You hitch ") or line:match("^You mount .-, and start riding") then pcall(M.mountLine, line) end
+  if M.homeExitPending then pcall(M.homeExitLine, line) end
   if M.wayAttempt then pcall(M.wayResponse, line) end
   if line:match("^You attempt to open the %a+ %a+, but it is locked%.") then pcall(M.doorLocked, line) end
   if M.walk and M.walk.clicked and trim(line) == "You cannot move in that direction." then
@@ -16156,6 +16157,7 @@ function M.onRoom()
     return M.stopOceanWalk(T and "sbo go" or "map double-click", previous, id, dir,
       T and T.targets or {w.clicked})
   end
+  if M.homeExitPending then M.homeExitRoom(id) end
   if T and T.teleport then M.tripTeleportArrival(id) end
   -- walking: arrived where the next step should take us?
   if w then
@@ -20554,7 +20556,10 @@ function M.routeWorkerRequest(request, done, snapshot)
     if type(spawn) ~= "function" or not io.exists(executable) then return done() end
     local function read(chunk)
       if owner[key] ~= W or type(chunk) ~= "string" then return end
-      if snapshot and chunk:match("^snapshot%-ready%s*$") then return end
+      if snapshot and (chunk:match("^snapshot%-ready%s*$") or chunk:match("^snapshot%-ready recall%-hubs%s*$")) then
+        snapshot.recallHubs = chunk:find("recall-hubs", 1, true) ~= nil
+        return
+      end
       local finish = W.reply
       W.reply = nil
       if finish then finish(chunk:gsub("[\r\n]+$", "")) end
@@ -20651,13 +20656,16 @@ function M.routeSnapshotBuild()
       return not M.deathArrival(to) and not M.worldgateWay(from, to, cmd, circles)
         and (M.wayCommand(cmd) or M.WAY_DIRS[tostring(cmd):lower()])
     end
+    local homes = M.homeExitRows()
     local function mappedExit(from, cmd, to, locked)
-      if to and not locked then row("exit", from, to, hex(M.DIR_SHORT[cmd] or cmd)) end
+      if to and not locked and not (homes[from] and homes[from].dest == to) then
+        row("exit", from, to, hex(M.DIR_SHORT[cmd] or cmd))
+      end
     end
     for id in pairs(getRooms() or {}) do
       id = tonumber(id)
       if id then
-        row("room", id, getRoomArea(id) or 0, roomLocked(id) and 1 or 0, M.isWildRoom(id) and 1 or 0)
+        row("room", id, getRoomArea(id) or 0, roomLocked(id) and 1 or 0, not homes[id] and M.isWildRoom(id) and 1 or 0)
         for cmd, to in pairs(getRoomExits(id) or {}) do mappedExit(id, cmd, tonumber(to), hasExitLock(id, cmd)) end
         for cmd, to in pairs(getSpecialExitsSwap(id) or {}) do
           to = tonumber(to)
@@ -20695,6 +20703,10 @@ function M.routeSnapshotBuild()
           edge.fareDelay or 0, #S.links)
       end
       slice()
+    end
+    for from, home in pairs(homes) do
+      if not roomExists(from) then row("room", from, 0, 0, 0) end
+      row("portal", from, home.dest, typical, M.HOME_EXIT_SECONDS, 0, 0, hex(home.cmd))
     end
     for _, r in ipairs(M.dbRows("SELECT room, cmd, dest FROM room_enters")) do
       local cmd = tostring(r.cmd or ""):lower()
@@ -20796,6 +20808,7 @@ function M.routeSnapshotPlan(here, targets, used, stats)
     return p and p.map == "Alyria"
   end
   if not onAlyria(here) then return end
+  if not S.recallHubs and M.isWildRoom(here) and M.homeExitRows()[here] then return end
   for _, target in ipairs(targets) do if not onAlyria(tonumber(target)) then return end end
   for _, stamp in pairs(M.runRefused or {}) do
     if os.time() - stamp <= M.RUN_REFUSED_FOR then return end
@@ -20812,6 +20825,7 @@ function M.routeSnapshotPlan(here, targets, used, stats)
     line = line .. "|" .. table.concat({kind, from, to, string.format("%.17g", cost), seconds, 0, 0, cmd or "-"}, " ")
   end
   for _, recall in ipairs(M.recallOptions(here, used)) do
+    if not S.recallHubs then return end
     if onAlyria(recall.to) then
       option("recall", here, recall.to, 0, M.TRIP_SECONDS[recall.kind], recall.kind == "defaultrecall" and "default")
     end
@@ -21503,6 +21517,34 @@ function M.stepBlockLearn(room, id, cmd)
     pcall(M.mapLearned)
   end
 end
+M.HOME_EXIT_SECONDS = 3
+function M.homeExitRows()
+  local exits = {}
+  for _, row in ipairs(M.dbRows("SELECT room, cmd, dest FROM room_enters WHERE cmd LIKE 'oven-home:%%' ORDER BY last DESC, cmd")) do
+    local dir = tostring(row.cmd):match("^oven%-home:(%a+)$")
+    local from, dest = tonumber(row.room), tonumber(row.dest)
+    if from and dest and not exits[from] and M.DIR_OPP[dir] and roomExists(dest) then
+      exits[from] = { cmd = row.cmd, dest = dest }
+    end
+  end
+  return exits
+end
+
+function M.noteHomeExit(previous, info, step)
+  local home = previous and previous.home
+  local from, dest = previous and tonumber(previous.num), tonumber(info.num)
+  if type(home) ~= "table" or home.type ~= "player-home" or info.home
+      or not step or step.room ~= from or not dest or dest <= 0 then return end
+  local dir = M.DIR_SHORT[step.dir] or step.dir
+  local exits = previous.exits
+  if not M.DIR_OPP[dir] or type(exits) ~= "table" or tonumber(exits[dir]) ~= dest then return end
+  local cmd = "oven-home:" .. dir
+  local saved = M.dbRow("SELECT dest FROM room_enters WHERE room = %s AND cmd = %s", from, cmd)
+  if saved and tonumber(saved.dest) == dest then return end
+  M.dbx("INSERT OR REPLACE INTO room_enters (room, cmd, dest, last) VALUES (%s, %s, %s, %s)", from, cmd, dest, os.time())
+  M.roomGraphCache = nil
+end
+
 function M.wayRoom()
   M.roomSeq = (M.roomSeq or 0) + 1
   local info = M.gmcpGet and M.gmcpGet("room.info")
@@ -21514,6 +21556,7 @@ function M.wayRoom()
   if not prev or prev.room == id then return end
   if prev.info then
     pcall(M.gateNote, prev.info, info)
+    pcall(M.noteHomeExit, prev.info, info, M.stepPending)
     local dir = M.exitTo(prev.info.exits, id)
     local A = M.wayAttempt
     if dir and A and A.from == prev.room and A.dir == dir and roomExists(prev.room) then
@@ -22898,6 +22941,7 @@ function M.roomGraph()
   local C = M.roomGraphCache
   if C and os.time() - C.at < M.ROOM_GRAPH_AGE then return C end
   local fwd, rev, locked = {}, {}, {}
+  local homes = M.homeExitRows()
   local circles = M.worldgateCircles()
   local okR, rooms = pcall(getRooms)
   for id in pairs(okR and type(rooms) == "table" and rooms or {}) do
@@ -22909,13 +22953,16 @@ function M.roomGraph()
       local okE, ex = pcall(getRoomExits, id)
       for dir, to in pairs(okE and type(ex) == "table" and ex or {}) do
         local okX, xl = pcall(hasExitLock, id, dir)
-        if tonumber(to) and not (okX and xl) then out[#out + 1] = { tonumber(to), M.DIR_SHORT[dir] or dir } end
+        if tonumber(to) and not (okX and xl) and not (homes[id] and homes[id].dest == tonumber(to)) then
+          out[#out + 1] = { tonumber(to), M.DIR_SHORT[dir] or dir }
+        end
       end
       local okS, sp = pcall(getSpecialExitsSwap, id)
       for cmd, to in pairs(okS and type(sp) == "table" and sp or {}) do
         local okX, xl = pcall(hasSpecialExitLock, id, tonumber(to), cmd)
         -- (one learned from something typed that isn't a way - giv tok gan, y - left out)
-        if tonumber(to) and not (okX and xl) and not M.deathArrival(tonumber(to))
+        if tonumber(to) and not (okX and xl) and not (homes[id] and homes[id].dest == tonumber(to))
+            and not M.deathArrival(tonumber(to))
             and not M.worldgateWay(id, tonumber(to), cmd, circles)
             and (M.wayCommand(cmd) or M.WAY_DIRS[tostring(cmd):lower()]) then out[#out + 1] = { tonumber(to), cmd } end
       end
@@ -23022,7 +23069,7 @@ function M.recallListLines(lines)
         local x, y = (inside or ""):match("%[(%d+), (%d+)%]")
         local parts = {}
         for part in (inside or ""):gsub("%[.-%]", ""):gmatch("[^,]+") do part = trim(part); if part ~= "" then parts[#parts + 1] = part end end
-        pts[tonumber(n)] = { name = parts[1], x = tonumber(x), y = tonumber(y) }
+        pts[tonumber(n)] = { name = parts[1], x = tonumber(x), y = tonumber(y), home = rest:match("^Player%-home") ~= nil }
       end
     end
     local d = t:match("^%* Your default recall point is: #(%d+)")
@@ -23114,7 +23161,8 @@ function M.recallOptions(here, used)
     if not used[kind] and (kind ~= "recall" or M.recallReady()) then
       local point = M.recallPointFor(kind, here)
       local land = point and M.recallPointRoom(point, kind)
-      if land and land ~= here and (not place or M.placeKey(land) ~= place) then
+      if land and land ~= here and (not place or M.placeKey(land) ~= place)
+          and (not point.home or M.homeExitRows()[land]) then
         out[#out + 1] = { kind = kind, to = land, name = point.name }
       end
     end
@@ -23390,13 +23438,13 @@ function M.planTrip(here, targets, used, trace, stats, memo)
   -- a run room nets a gain, and a plan that counted that would run on and on for it)
   local runEntry = a["@run:paved road"] or b["@run:paved road"] or a["@run"] or b["@run"]
   local runSt = math.max(M.RUN_ST_FLOOR, (runEntry and (runEntry.n or 0) >= 2) and runEntry.avg or typical * 0.15)
-  local nodes, adj = {}, {}
+  local nodes, adj, homes = {}, {}, M.homeExitRows()
   local function node(id)
     id = tonumber(id)
     if not id then return nil end
     if not nodes[id] then
       local p = M.worldPos(id)
-      local wild = M.isWildRoom(id)
+      local wild = not homes[id] and M.isWildRoom(id)
       nodes[id] = { id = id, wild = wild, onMap = roomExists(id), map = p and p.map, x = p and p.x, y = p and p.y }
     end
     return nodes[id]
@@ -23458,8 +23506,16 @@ function M.planTrip(here, targets, used, trace, stats, memo)
   end
   -- recall, from where you are: to where recall list said it goes from here; clan gohall: to your hall (planned on
   -- from there)
+  local recallHubs = {}
   for _, recall in ipairs(M.recallOptions(here, used)) do
     edge(here, recall.to, 0, { kind = recall.kind, name = recall.name })
+    recallHubs[recall.to] = true
+  end
+  for from, home in pairs(homes) do
+    if from == here or recallHubs[from] then
+      edge(from, home.dest, typical, { kind = "step", cmd = home.cmd, seconds = M.HOME_EXIT_SECONDS })
+      recallHubs[home.dest] = true
+    end
   end
   local hall = tonumber(M.cfg.clanHall)
   local hz = type(info) == "table" and tonumber(info.num) == here and info.zone
@@ -23575,6 +23631,12 @@ function M.planTrip(here, targets, used, trace, stats, memo)
       local a1 = getRoomArea(r1)
       if r1 ~= here then local d, t = mapWalks(r1, false, a1); walks(r1, d, false, t) end
       if not isTarget[r1] then local d, t = mapWalks(r1, true, a1); walks(r1, d, true, t) end
+    end
+  end
+  for room in pairs(recallHubs) do
+    if room ~= here and nodes[room] and nodes[room].onMap and not nodes[room].wild then
+      local dist, tree = mapWalks(room, false)
+      walks(room, dist, false, tree)
     end
   end
   -- Short wilderness connectors on the same map, checked only on candidate routes.
@@ -23862,8 +23924,12 @@ function M.planLines(plan, separateWalks)
       -- a command that takes you somewhere (enter portal): to that place, or that map
       local q = M.worldPos(leg.to)
       local where = M.placeLabel(leg.to) or (q and string.format("%s [%d, %d]", q.map, q.x, q.y)) or name(leg.to)
-      local direction, prep = M.preparedCommand(leg.cmd)
-      line(prep and (prep .. " → " .. direction) or leg.cmd, name(leg.from), where)
+      local homeDir = leg.cmd:match("^oven%-home:(%a+)$")
+      if homeDir then line(homeDir, "your home", name(leg.to), "close and lock home")
+      else
+        local direction, prep = M.preparedCommand(leg.cmd)
+        line(prep and (prep .. " → " .. direction) or leg.cmd, name(leg.from), where)
+      end
     elseif k == "step" then
       if M.isWildRoom(leg.to) then line(leg.cmd, name(leg.from), "the wilds outside")
       else line(leg.cmd, name(leg.from), select(2, M.placeOf(leg.to)) or name(leg.to)) end
@@ -24254,6 +24320,60 @@ function M.tripTeleportArrival(id)
   tempTimer(0.3, wait.continue)
 end
 
+function M.homeExitFail(pending, reason)
+  if M.homeExitPending ~= pending then return end
+  M.homeExitPending = nil
+  if pending.timer then killTimer(pending.timer) end
+  if M.trip ~= pending.trip then return end
+  M.trip = nil
+  M.notifyWalk("stopped at the home door · " .. reason)
+end
+
+function M.homeExitSend(pending, phase, cmd)
+  if M.homeExitPending ~= pending or M.trip ~= pending.trip then return end
+  if pending.timer then killTimer(pending.timer) end
+  pending.phase = phase
+  pending.timer = tempTimer(6, function()
+    M.homeExitFail(pending, "couldn't confirm '" .. cmd .. "'")
+  end)
+  M.traceRouteStep(cmd, pending.to)
+  M.sendOwn(cmd, false)
+end
+
+function M.homeExitRoom(id)
+  local pending = M.homeExitPending
+  if M.trip ~= pending.trip then return M.homeExitFail(pending) end
+  if pending.phase == "leave" and id == pending.from then return end
+  if id ~= pending.to then return M.homeExitFail(pending, "arrived in an unexpected room") end
+  if pending.phase == "leave" then
+    pending.phase = "arrived"
+    tempTimer(0, function()
+      M.homeExitSend(pending, "close", "close " .. pending.door)
+    end)
+  end
+end
+
+function M.homeExitLine(raw)
+  local pending = M.homeExitPending
+  if M.trip ~= pending.trip then return M.homeExitFail(pending) end
+  local text = trim(raw):lower()
+  if pending.phase == "leave" and text == "you cannot move in that direction." then
+    return M.homeExitFail(pending, "the exit was refused")
+  end
+  if M.mapRoom ~= pending.to then return end
+  if pending.phase == "close" and (text == "you close the door." or text == "the door is already closed.") then
+    pending.phase = "closed"
+    return tempTimer(0, function()
+      M.homeExitSend(pending, "lock", "lock " .. pending.door)
+    end)
+  end
+  if pending.phase == "lock" and (text:match("^you lock the door with .+%.$") or text == "the door is already locked.") then
+    killTimer(pending.timer)
+    M.homeExitPending = nil
+    return tempTimer(0, pending.done)
+  end
+end
+
 function M.legStart(leg, T)
   T.leg = (T.leg or 0) + 1
   local mine = T.leg
@@ -24314,7 +24434,16 @@ function M.legStart(leg, T)
     end)
     return
   elseif k == "step" then
-    return M.walkDirs({ leg.cmd }, cont, leg.to)
+    local dir = leg.cmd:match("^oven%-home:(%a+)$")
+    if not dir then return M.walkDirs({ leg.cmd }, cont, leg.to) end
+    local back = M.DIR_OPP[dir]
+    if not back or M.mapRoom ~= leg.from then
+      M.trip = nil
+      return M.notifyWalk("stopped: couldn't verify the home exit")
+    end
+    local pending = { trip = T, from = leg.from, to = leg.to, door = M.DIR_LONG[back], done = cont }
+    M.homeExitPending = pending
+    return M.homeExitSend(pending, "leave", dir)
   elseif k == "unknownin" then
     M.trip = nil
     local q = M.worldPos(M.mapRoom)

@@ -9584,7 +9584,9 @@ def default_and_nearest_recalls_use_separate_commands_and_landings():
       assert(sbo.recallPointRoom(sbo.recallReading.default, 'recall') == nil)
       sbo.rememberRecallPoint('recall', sbo.recallReading, 500)
       assert(sbo.planTrip(10, {501}, {}).legs[1].kind == 'recall')
+      sbo.noteHomeExit({num=600, home={type='player-home'}, exits={n=601}}, {num=601}, {room=600, dir='north'})
       local plan = sbo.planTrip(10, {601}, {})
+      assert(plan.legs[2].cmd == 'oven-home:n')
       assert(plan.legs[1].kind == 'defaultrecall')
       local rustPlan = sbo.routeSnapshotDecode('route 3 0 0|Recall 10 600 0 0 3 0 0 default',
         {}, 10, {600})
@@ -9607,6 +9609,50 @@ def default_and_nearest_recalls_use_separate_commands_and_landings():
       assert(SENT[#SENT] == 'recall list')
       RECALL_LIST()
       assert(sbo.recallPointRoom(sbo.recallReading.default, 'defaultrecall') == 600)
+    """)
+
+
+@test
+def secure_home_exit_waits_for_close_and_lock_before_continuing():
+    o = Oven()
+    o.lua("""
+      SENT, CONT = {}, 0
+      sbo.sendOwn = function(cmd) SENT[#SENT + 1] = cmd end
+      sbo.tripContinue = function() CONT = CONT + 1 end
+      function START()
+        sbo.mapRoom = 20014234
+        sbo.trip = { used = {} }
+        sbo.legStart({kind="step", cmd="oven-home:n", from=20014234, to=63916}, sbo.trip)
+      end
+      function NEXT()
+        for id, timer in pairs(timers) do
+          if timer[1] == 0 then timers[id] = nil; timer[2](); return end
+        end
+      end
+      START()
+      assert(table.concat(SENT,",") == "n")
+      sbo.homeExitRoom(20014234)
+      assert(#SENT == 1)
+      sbo.mapRoom = 63916
+      sbo.homeExitRoom(63916)
+      NEXT()
+      assert(table.concat(SENT,",") == "n,close south")
+      assert(CONT == 0)
+      sbo.homeExitLine("You close the door.")
+      NEXT()
+      assert(table.concat(SENT,",") == "n,close south,lock south")
+      assert(CONT == 0)
+      sbo.homeExitLine("You lock the door with a key for Visage's Player Homes - New Rigel Home.")
+      NEXT()
+      assert(CONT == 1)
+      START()
+      sbo.mapRoom = 63916
+      sbo.homeExitRoom(63916)
+      NEXT()
+      local pending = sbo.homeExitPending
+      timers[pending.timer][2]()
+      assert(not sbo.trip and not sbo.homeExitPending and CONT == 1)
+      assert(SENT[#SENT] == 'close south')
     """)
 
 
