@@ -10394,22 +10394,27 @@ def limbo_recovers_from_a_stall_without_repeating_the_route():
       TICK()
       assert(table.concat(sent, ",") == "n,s,e")
       TICK()
-      assert(sbo.limbo.waiting)
-      TICK()
+      assert(sbo.limbo.phase == "verify")
       assert(table.concat(sent, ",") == "n,s,e,look")
       sbo.limboLine(" A Maze of Twisty Passages          N")
       TICK()
-      assert(table.concat(sent, ",") == "n,s,e,look,w")
+      assert(table.concat(sent, ",") == "n,s,e,look,e")
+      TICK()
+      ROOM({n_realnum=21, e_realnum=23, w_realnum=30})
+      assert(not sbo.limboMap.rooms[22][2].blocked and sbo.limbo.lastDeferred:find("e from room #22"))
+      TICK()
+      assert(table.concat(sent, ",") == "n,s,e,look,e,look,w")
       ROOM({}, "Ethereal Void")
       assert(not sbo.limbo and not sbo.limboMap)
     """)
 
 
 @test
-def limbo_walks_past_180_moves_and_waits_at_a_closed_cycle():
+def limbo_walks_past_180_moves_and_stops_at_a_closed_cycle():
     o = Oven()
     o.lua("""
-      sent = {}
+      sent, messages = {}, {}
+      sbo.log = function(text) messages[#messages + 1] = text end
       sbo.sendOwn = function(cmd) sent[#sent + 1] = cmd end
       function ROOM(id, exits)
         gmcp.room = {info={num=id, name="A Maze of Twisty Passages", zone="Limbo Maze", exits=exits}}
@@ -10433,15 +10438,11 @@ def limbo_walks_past_180_moves_and_waits_at_a_closed_cycle():
       TICK()
       assert(sent[221] == "w")
       ROOM(1, {e_realnum=2})
-      assert(sbo.limbo.waiting and sbo.limbo.roomsSeen == 221)
-      TICK()
+      assert(sbo.limbo.phase == "refresh" and sbo.limbo.roomsSeen == 221)
       assert(sent[222] == "look")
       ROOM(1, {e_realnum=2})
-      TICK()
-      assert(sent[223] == "look" and sbo.limbo.waiting)
-      ROOM(1, {e_realnum=2, d_realnum=222})
-      TICK()
-      assert(sent[224] == "down")
+      assert(not sbo.limbo and #sent == 222)
+      assert(messages[#messages]:find("no reachable unexplored exits at room #1", 1, true))
     """)
 
 
@@ -10498,7 +10499,75 @@ def limbo_backtracks_through_confirmed_passages_to_reach_a_frontier():
       STEP()
       assert(table.concat(SENT, ",") == "e,e,s", table.concat(SENT, ","))
       ROOM(4, {})
-      assert(sbo.limbo.waiting)
+      assert(sbo.limbo.phase == "refresh")
+    """)
+
+
+@test
+def limbo_distinguishes_identical_rooms_with_known_destinations():
+    o = Oven()
+    o.lua("""
+      sent = {}
+      sbo.sendOwn = function(cmd) sent[#sent + 1] = cmd end
+      local function report()
+        gmcp.room = {info={num=-99, name="A Maze of Twisty Passages", zone="Limbo Maze",
+          exits={n_realnum=21, e_realnum=23}}}
+        sbo.limboRoom()
+      end
+      report()
+      sbo.startLimbo()
+      timers[sbo.limbo.timer][2]()
+      report()
+      assert(sbo.limbo.room == 22 and not sbo.limbo.move.confirmed)
+      sbo.limboLine(" A Maze of Twisty Passages          N")
+      assert(sbo.limbo.room == 21 and sbo.limbo.roomsSeen == 2)
+      assert(sbo.limboMap.rooms[22][1].confirmed and sbo.limboMap.rooms[22][1].to == 21)
+      assert(not sbo.limboMap.rooms[21][1].confirmed)
+    """)
+
+
+@test
+def limbo_explores_visible_exits_with_hidden_destinations():
+    o = Oven()
+    o.lua("""
+      sent, messages = {}, {}
+      sbo.log = function(text) messages[#messages + 1] = text end
+      sbo.sendOwn = function(cmd) sent[#sent + 1] = cmd end
+      gmcp.room = {info={num=-99, zone="Limbo Maze", name="A Maze of Twisty Passages", exits={n=-99}}}
+      sbo.startLimbo()
+      local first = sbo.limbo.room
+      timers[sbo.limbo.timer][2]()
+      assert(sent[1] == "n")
+      gmcp.room.info = {num=-99, zone="Limbo Maze", name="A Maze of Twisty Passages", exits={e=-99}}
+      sbo.limboRoom()
+      assert(sbo.limbo.room ~= first and sbo.limbo.room < 0)
+      assert(sbo.limboMap.rooms[first][1].confirmed)
+      timers[sbo.limbo.timer][2]()
+      assert(sent[2] == "e")
+      timers[sbo.limbo.timer][2]()
+      assert(sent[3] == "look")
+      timers[sbo.limbo.timer][2]()
+      assert(not sbo.limbo and #sent == 3)
+      assert(messages[#messages]:find("couldn't verify e after look", 1, true))
+    """)
+
+
+@test
+def limbo_accepts_a_late_arrival_without_retrying_from_the_new_room():
+    o = Oven()
+    o.lua("""
+      sent = {}
+      sbo.sendOwn = function(cmd) sent[#sent + 1] = cmd end
+      gmcp.room = {info={num=10, zone="Limbo Maze", exits={n_realnum=11}}}
+      sbo.startLimbo()
+      timers[sbo.limbo.timer][2]()
+      timers[sbo.limbo.timer][2]()
+      assert(table.concat(sent, ",") == "n,look")
+      gmcp.room.info = {num=11, zone="Limbo Maze", exits={d=-99}}
+      sbo.limboRoom()
+      assert(sbo.limbo.room == 11 and sbo.limboMap.rooms[10][1].confirmed)
+      timers[sbo.limbo.timer][2]()
+      assert(table.concat(sent, ",") == "n,look,down")
     """)
 
 
