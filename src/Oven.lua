@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.229"
+M.version = "1.99.230"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -12098,29 +12098,67 @@ function M.onCombatRound()
   if F.timer then killTimer(F.timer) end
   F.timer = tempTimer(10, function() F.timer = nil; if M.fights[key] == F then M.fightSummary(nil, F) end end)
   pcall(M.drawCombatBar)
-  if not M.cfg.combatLines or not M.cfg.enabled then return end
-  local segs = { { C.dim, "⚔ " }, { hpCol(pct), M.enemyBar(pct, 8) },
-                 { hpCol(pct), string.format(" %d%%", pct) } }
-  M.combatHpChange(F, segs)
-  segs[#segs + 1] = { C.item, "  " .. r.opponent_name }
-  local mine, theirs = {}, {}
-  local function add(list, k, word, col) if n(k) > 0 then list[#list + 1] = { col, n(k) .. " " .. word } end end
-  add(mine, "you_hit", "hit", C.plus); add(mine, "you_miss", "missed", C.dim); add(mine, "opponent_defends", "blocked", C.dim)
-  add(theirs, "opponent_hits", "hit", C.minus); add(theirs, "opponent_misses", "missed", C.dim); add(theirs, "you_defend", "defended", C.plus)
-  local function list(label, l)
-    if #l == 0 then return end
-    segs[#segs + 1] = { C.dim, "   " .. label .. " " }
-    for i, x in ipairs(l) do
-      if i > 1 then segs[#segs + 1] = { C.dim, " · " } end
-      segs[#segs + 1] = x
+  F.round, F.warning = r, nil
+  M.drawCombatRound(F)
+end
+
+function M.drawCombatRound(F)
+  if not M.cfg.combatLines or not M.cfg.enabled or not F.round then return end
+  local r = F.round
+  local segs = { { C.title, string.format("Round %d:", F.rounds) } }
+  local function outcomes(label, hits, misses, defenses, hitColor, defense)
+    segs[#segs + 1] = { C.dim, "\n" .. label }
+    segs[#segs + 1] = { hitColor, (tonumber(hits) or 0) .. " hit" }
+    segs[#segs + 1] = { C.dim, " · " .. (tonumber(misses) or 0) .. " missed" }
+    if (tonumber(defenses) or 0) > 0 then
+      segs[#segs + 1] = { C.dim, " · " .. defenses .. " " .. defense }
     end
   end
-  list("you", mine); list("it", theirs)
+  outcomes("Enemy: ", r.opponent_hits, r.opponent_misses, r.you_defend, C.minus, "blocked")
+  if F.warning then segs[#segs + 1] = { "magenta", " · " .. F.warning } end
+  outcomes("You:   ", r.you_hit, r.you_miss, r.opponent_defends, C.plus, "blocked")
+  local pct = F.lastPct
+  segs[#segs + 1] = { C.dim, "\n⚔ " }
+  segs[#segs + 1] = { hpCol(pct), M.enemyBar(pct, 8) }
+  segs[#segs + 1] = { hpCol(pct), string.format(" %d%%", pct) }
+  M.combatHpChange(F, segs)
+  segs[#segs + 1] = { C.item, "  " .. F.name }
   local _, eta = M.fightMomentum(F)
-  segs[#segs + 1] = { C.dim, string.format("   round %d", F.rounds) }
-  if eta then segs[#segs + 1] = { C.dim, string.format(" · ~%d to go", eta) } end
+  if eta then segs[#segs + 1] = { C.dim, string.format("   ~%d to go", eta) } end
   reachSegs(F, segs)
   M.combatLine(F, segs)
+end
+
+function M.combatWarning(name, action)
+  local F = (M.fights or {})[name:lower()]
+  if not F then return false end
+  if F.warning ~= action then
+    F.warning = action
+    M.drawCombatRound(F)
+  end
+  return true
+end
+
+function M.onOpponentCasting()
+  local event = G("char.opponent_casting")
+  local name = type(event) == "table" and tostring(event.opponent_casting or ""):match("^Opponent (.+) casts$")
+  if name then M.combatWarning(name, "begins casting a spell") end
+end
+
+function M.combatWarningLine(raw)
+  if not M.cfg.enabled or not M.cfg.combatLines then return end
+  local text = trim(raw)
+  local name = text:match("^(.+) begins casting a spell%.%.%.$")
+  if name then return M.combatWarning(name, "begins casting a spell") end
+  name = text:match("^Hidden in the shadows, (.+) prepares to strike you%.$")
+  if name then
+    M.combatWarning(name, "prepares to strike")
+    if selectSection(0, ulen(raw)) then
+      setFgColor(M.roleRGB("magenta"))
+      deselect()
+      resetFormat()
+    end
+  end
 end
 
 -- a line in the game text, above the prompt
@@ -12153,8 +12191,7 @@ local function promptText(t)
   return pat ~= "" and t:match(pat) ~= nil
 end
 
--- the fight's line, kept up to date: while nothing but prompts and blank lines has come in since
--- the last one, it's taken out and drawn again at the bottom, so a fight is one line, not one per round
+-- Replace the current round display when only prompts or blank lines follow it.
 function M.combatLine(F, segs, final)
   if M.inLine then
     tempTimer(0, function() M.combatLine(F, segs, final) end)
@@ -12167,15 +12204,16 @@ function M.combatLine(F, segs, final)
       local last = getLineNumber("main")
       if type(last) ~= "number" or last < L.n or last - L.n > 8 then return end
       local lines = getLines("main", L.n, last + 1)
-      if type(lines) ~= "table" or lines[1] ~= L.text then return end
-      for i = 2, #lines do
+      if type(lines) ~= "table" then return end
+      for i, text in ipairs(L.lines) do if lines[i] ~= text then return end end
+      for i = #L.lines + 1, #lines do
         local t = lines[i] or ""
         if t:match("%S") and not promptText(t) then return end
       end
       -- bottom up: the blank lines after it, then the line itself (prompts stay)
       for i = #lines - 1, 1, -1 do
         local t = lines[i] or ""
-        if i == 1 or not t:match("%S") then moveCursor("main", 0, L.n + i - 1); deleteLine("main") end
+        if i <= #L.lines or not t:match("%S") then moveCursor("main", 0, L.n + i - 1); deleteLine("main") end
       end
       moveCursorEnd("main")
     end)
@@ -12188,7 +12226,9 @@ function M.combatLine(F, segs, final)
   pcall(function()
     moveCursorEnd("main")
     local ln = getLineNumber("main")
-    if type(ln) == "number" and ln >= 1 then M.liveCombat = { F = F, n = ln - 1, text = table.concat(plain) } end
+    local lines = {}
+    for text in (table.concat(plain) .. "\n"):gmatch("([^\n]*)\n") do lines[#lines + 1] = text end
+    if type(ln) == "number" and ln >= #lines then M.liveCombat = { F = F, n = ln - #lines, lines = lines } end
   end)
 end
 
@@ -12292,6 +12332,7 @@ function M.gmcpHandlersList()
   return {
     registerAnonymousEventHandler("gmcp.char.quests", function() pcall(M.onGmcpQuests) end),
     registerAnonymousEventHandler("gmcp.char.combat_mxp", function() pcall(M.onCombatRound) end),
+    registerAnonymousEventHandler("gmcp.char.opponent_casting", function() pcall(M.onOpponentCasting) end),
     registerAnonymousEventHandler("gmcp.char.status", function() pcall(M.onFightStatus) end),
     registerAnonymousEventHandler("gmcp.room.info", function() pcall(M.onFightRoom) end),
     -- a new connection: read your aliases again at its first prompt
@@ -15184,6 +15225,9 @@ function M.onLineWork()
   if M.limbo or M.limboMap then M.limboLine(line) end
   local cap = M.cap
   pcall(M.dummyNoteLine, line)
+  if line:find(" begins casting a spell", 1, true) or line:find(" prepares to strike you.", 1, true) then
+    pcall(M.combatWarningLine, line)
+  end
   -- the game's sounds (MSP lines): played, and off the screen
   if line:find("!!", 1, true) then
     local okS, was = pcall(M.soundLine, line)

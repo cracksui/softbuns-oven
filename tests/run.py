@@ -9735,7 +9735,7 @@ def combat_mxp_lines():
     o.L.execute("runTimers()")
     out = list(o.ev("OUT").values())
     eq(len(out), 3, f"two rounds and a summary: {out}")
-    assert "a mental patient" in out[0] and "27%" in out[0] and "you 1 hit" in out[0] and "it 1 missed" in out[0], out[0]
+    assert "a mental patient" in out[0] and "27%" in out[0] and "You:   1 hit" in out[0] and "Enemy: 0 hit · 1 missed" in out[0], out[0]
     assert 0 <= out[1].find("5% -22%") < out[1].find("a mental patient"), out[1]
     assert "92%" not in out[1] and "out of reach" in out[1], out[1]
     assert "slain" in out[2] and "2 rounds" in out[2] and "you hit 3/5" in out[2] and "it hit 1/3" in out[2], out[2]
@@ -9771,6 +9771,36 @@ def combat_mxp_lines():
 
 
 @test
+def combat_warnings_follow_the_named_opponent():
+    o = Oven()
+    o.lua('''OUT = {}
+      decho = function(_, text) OUT[#OUT + 1] = text:gsub("<[^>]+>", "") end
+      gmcp.char = {}
+      selectSection = function() return false end
+      function round(name)
+        gmcp.char.combat_mxp = { opponent_name = name, opponent_hp_percent = 50 }
+        handlers["gmcp.char.combat_mxp"]()
+      end
+      round("Sir Tristan")
+      round("the cloaker")
+      gmcp.char.opponent_casting = {opponent_casting = "Opponent Sir Tristan casts"}
+      handlers["gmcp.char.opponent_casting"]()
+      assert(OUT[#OUT]:find("begins casting a spell", 1, true))
+      assert(OUT[#OUT]:find("Sir Tristan", 1, true))
+      local n = #OUT
+      sbo.combatWarningLine("Sir Tristan begins casting a spell...")
+      assert(#OUT == n, "GMCP and text describe the same cast")
+      sbo.combatWarningLine("Hidden in the shadows, the cloaker prepares to strike you.")
+      assert(OUT[#OUT]:find("prepares to strike", 1, true))
+      assert(OUT[#OUT]:find("the cloaker", 1, true))
+      round("Sir Tristan")
+      assert(not OUT[#OUT]:find("begins casting", 1, true))
+      assert(OUT[#OUT]:find("Round 2:", 1, true) < OUT[#OUT]:find("Enemy:", 1, true))
+      assert(OUT[#OUT]:find("Enemy:", 1, true) < OUT[#OUT]:find("You:", 1, true))
+      assert(OUT[#OUT]:find("You:", 1, true) < OUT[#OUT]:find("⚔", 1, true))''')
+
+
+@test
 def combat_line_in_place():
     o = Oven()
     # a fake main window: decho appends to BUF, the last entry is the line being written
@@ -9789,7 +9819,7 @@ def combat_line_in_place():
     buf = [x for x in o.ev("BUF").values() if x.strip()]
     fights = [x for x in buf if x.startswith("⚔")]
     eq(len(fights), 1, f"one line for the fight: {buf}")
-    assert "50%" in fights[0] and "-20%" in fights[0] and "round 3" in fights[0] and "~3 to go" in fights[0], fights[0]
+    assert "50%" in fights[0] and "-20%" in fights[0] and "Round 3:" in buf and "~3 to go" in fights[0], fights[0]
     assert "<281hp" in buf[0], f"the prompt stays: {buf}"
     # other game text in between: a new line from then on
     o.lua('GAME("A mental patient screams in pain."); ROUND(40, 3)')
