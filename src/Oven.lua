@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.224"
+M.version = "1.99.225"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -2646,7 +2646,7 @@ function M.formatters.skills(raw, width, redraw)
   local tr = M.parseTrain(raw)
   if tr then
     local out, prac = {}, tr.prac or 0
-    local total, estimated = 0, false
+    local total, estimated, amounts = 0, false, {}
     local nameW = 0
     for _, r in ipairs(tr.rows) do nameW = math.max(nameW, ulen(r.name)) end
     local gw = width >= 80 and 10 or 6
@@ -2669,12 +2669,20 @@ function M.formatters.skills(raw, width, redraw)
         local cost = sessions * r.cost
         local estimate = remaining ~= gain
         total, estimated = total + cost, estimated or estimate
-        row[#row + 1] = { C.dim, "   to max " .. (estimate and "~" or "") .. commaNum(cost) .. " pr" }
+        row[#row + 1] = { C.dim, "   to max " }
+        amounts[row] = (estimate and "~" or "") .. commaNum(cost)
       end
       out[#out + 1] = row
     end
-    out[#out + 1] = { { C.rule, string.rep("─", math.min(width, nameW + 13 + gw + 25)) } }
-    out[#out + 1] = { { C.key, "Total to max  " }, { C.num, (estimated and "~" or "") .. commaNum(total) }, { C.dim, " pr" } }
+    local totalText = (estimated and "~" or "") .. commaNum(total)
+    local formatAmount = "%" .. #totalText .. "s"
+    for row, amount in pairs(amounts) do
+      row[#row + 1] = { C.num, formatAmount:format(amount) }
+      row[#row + 1] = { C.dim, " pr" }
+    end
+    local amountStart = nameW + 13 + gw + 7 + #"   to max "
+    out[#out + 1] = { { C.rule, string.rep("─", math.min(width, amountStart + #totalText + #" pr")) } }
+    out[#out + 1] = { { C.key, pad("Total to max", amountStart) }, { C.num, totalText }, { C.dim, " pr" } }
     out[#out + 1] = { { C.dim, "Cost per session · ~ estimate at current rate · HP/SP/ST gain 10 per session" } }
     return out, "Train  (" .. prac .. " practices)"
   end

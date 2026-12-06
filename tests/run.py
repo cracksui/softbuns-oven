@@ -2973,11 +2973,24 @@ def training_cost_breakdowns():
       assert(utf8.len(text) <= 57 and not text:find("ABJ", 1, true), text)
       local base, mastery, grandmastery = sbo.skillTrainingCosts(70, {practice = 2, trainCap = 75})
       assert(base == 10 and mastery == "–" and grandmastery == "–")
-      local train = TEXT({"You have 100 practice sessions.", "Attribute Name Current Stat Practice Cost",
-        "personality 8/10 80", "luck 9/10 80", "hp 1646/2000 30", "sp 1833/2000 27", "st 1990/2000 20"})
+      local rawTrain = {"You have 100 practice sessions.", "Attribute Name Current Stat Practice Cost",
+        "personality 8/10 80", "luck 9/10 80", "hp 1646/2000 30", "sp 1833/2000 27", "st 1990/2000 20"}
+      local train = TEXT(rawTrain)
       assert(train:find("to max ~160 pr", 1, true) and train:find("to max 80 pr", 1, true)
         and train:find("to max ~1,080 pr", 1, true) and train:find("to max ~459 pr", 1, true)
         and train:find("to max 20 pr", 1, true) and train:find("Total to max ~1,799 pr", 1, true), train)
+      local unitsColumn, count
+      for _, row in ipairs(sbo.formatters.skills(rawTrain, 78)) do
+        local line = ""
+        for _, seg in ipairs(row) do line = line .. seg[2] end
+        local beforeUnits = line:match("^(.*%d) pr$")
+        if beforeUnits then
+          unitsColumn = unitsColumn or utf8.len(beforeUnits)
+          assert(utf8.len(beforeUnits) == unitsColumn, line)
+          count = (count or 0) + 1
+        end
+      end
+      assert(count == 6)
     """)
 
 
