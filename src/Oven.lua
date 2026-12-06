@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.228"
+M.version = "1.99.229"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -11433,9 +11433,7 @@ function M.drawCombatBar()
   local function col(p) p = tonumber(p) or 0; return p >= 70 and C.plus or (p >= 35 and C.title or C.minus) end
   local pctv = tonumber(cur.lastPct) or 0
   local segs = { { C.dim, "⚔ " }, { col(pctv), M.enemyBar(pctv, 8) }, { col(pctv), string.format(" %3d%%", pctv) } }
-  local d = cur.drop
-  if d and d > 0 then segs[#segs + 1] = { C.plus, " ▼" .. d }
-  elseif d and d < 0 then segs[#segs + 1] = { C.minus, " ▲" .. -d } end
+  M.combatHpChange(cur, segs)
   segs[#segs + 1] = { C.item, "  " .. cur.name }
   -- out of reach: right after the name, where it's seen
   if (cur.range or 0) > 0 and (cur.dist or 0) > cur.range then
@@ -12046,11 +12044,12 @@ function M.fightMomentum(F)
   return F.drop, eta
 end
 
--- "▼9" (it lost 9% this round) / "▲3" (it healed); nothing when it didn't change
-local function dropSegs(F, segs)
+-- The change in the opponent's reported HP percentage since its previous update.
+function M.combatHpChange(F, segs)
   local d = F.drop
-  if d and d > 0 then segs[#segs + 1] = { C.plus, " ▼" .. d }
-  elseif d and d < 0 then segs[#segs + 1] = { C.minus, " ▲" .. -d } end
+  if d and d ~= 0 then
+    segs[#segs + 1] = { d > 0 and C.plus or C.minus, string.format(" %+d%%", -d) }
+  end
 end
 
 local function reachSegs(F, segs)
@@ -12102,7 +12101,7 @@ function M.onCombatRound()
   if not M.cfg.combatLines or not M.cfg.enabled then return end
   local segs = { { C.dim, "⚔ " }, { hpCol(pct), M.enemyBar(pct, 8) },
                  { hpCol(pct), string.format(" %d%%", pct) } }
-  dropSegs(F, segs)
+  M.combatHpChange(F, segs)
   segs[#segs + 1] = { C.item, "  " .. r.opponent_name }
   local mine, theirs = {}, {}
   local function add(list, k, word, col) if n(k) > 0 then list[#list + 1] = { col, n(k) .. " " .. word } end end

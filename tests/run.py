@@ -9736,7 +9736,7 @@ def combat_mxp_lines():
     out = list(o.ev("OUT").values())
     eq(len(out), 3, f"two rounds and a summary: {out}")
     assert "a mental patient" in out[0] and "27%" in out[0] and "you 1 hit" in out[0] and "it 1 missed" in out[0], out[0]
-    assert 0 <= out[1].find("5%") < out[1].find("a mental patient"), out[1]
+    assert 0 <= out[1].find("5% -22%") < out[1].find("a mental patient"), out[1]
     assert "92%" not in out[1] and "out of reach" in out[1], out[1]
     assert "slain" in out[2] and "2 rounds" in out[2] and "you hit 3/5" in out[2] and "it hit 1/3" in out[2], out[2]
     # the dummy fight, as recorded: you hit, you miss... then flee east - no char.status at all
@@ -9789,7 +9789,7 @@ def combat_line_in_place():
     buf = [x for x in o.ev("BUF").values() if x.strip()]
     fights = [x for x in buf if x.startswith("⚔")]
     eq(len(fights), 1, f"one line for the fight: {buf}")
-    assert "50%" in fights[0] and "▼20" in fights[0] and "round 3" in fights[0] and "~3 to go" in fights[0], fights[0]
+    assert "50%" in fights[0] and "-20%" in fights[0] and "round 3" in fights[0] and "~3 to go" in fights[0], fights[0]
     assert "<281hp" in buf[0], f"the prompt stays: {buf}"
     # other game text in between: a new line from then on
     o.lua('GAME("A mental patient screams in pain."); ROUND(40, 3)')
@@ -9830,7 +9830,7 @@ def combat_bar():
     eq(o.ev("sbo.cbar.y < 900 - 20"), True, "above the prompt bar")
     o.lua('gmcp.char.combat_mxp.opponent_hp_percent = 50; gmcp.char.combat_mxp.distance_to_opponent = 3; handlers["gmcp.char.combat_mxp"]()')
     bar = o.ev("BARS.ovenCombatBarLabel")
-    assert "▼12" in bar and "OUT OF REACH (3 › 2)" in bar and "~5 to go" in bar, bar
+    assert "-12%" in bar and "OUT OF REACH (3 › 2)" in bar and "~5 to go" in bar, bar
     o.lua('ROUND("a wolf", 30, 0)')
     bar = o.ev("BARS.ovenCombatBarLabel")
     assert bar.index("a wolf") < bar.index("others:") < bar.index("a mental patient 50%"), f"the latest in full, the other compressed: {bar}"
