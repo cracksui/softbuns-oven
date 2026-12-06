@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.223"
+M.version = "1.99.224"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -2646,6 +2646,7 @@ function M.formatters.skills(raw, width, redraw)
   local tr = M.parseTrain(raw)
   if tr then
     local out, prac = {}, tr.prac or 0
+    local total, estimated = 0, false
     local nameW = 0
     for _, r in ipairs(tr.rows) do nameW = math.max(nameW, ulen(r.name)) end
     local gw = width >= 80 and 10 or 6
@@ -2665,12 +2666,15 @@ function M.formatters.skills(raw, width, redraw)
         local gain = vitals[r.name] and 10 or 1  -- HELP 1144
         local remaining = r.max - r.cur
         local sessions = math.ceil(remaining / gain)
-        local estimate = remaining ~= gain and "~" or ""
-        row[#row + 1] = { C.dim, "   to max " .. estimate .. commaNum(sessions * r.cost) .. " pr" }
+        local cost = sessions * r.cost
+        local estimate = remaining ~= gain
+        total, estimated = total + cost, estimated or estimate
+        row[#row + 1] = { C.dim, "   to max " .. (estimate and "~" or "") .. commaNum(cost) .. " pr" }
       end
       out[#out + 1] = row
     end
-    blank(out)
+    out[#out + 1] = { { C.rule, string.rep("─", math.min(width, nameW + 13 + gw + 25)) } }
+    out[#out + 1] = { { C.key, "Total to max  " }, { C.num, (estimated and "~" or "") .. commaNum(total) }, { C.dim, " pr" } }
     out[#out + 1] = { { C.dim, "Cost per session · ~ estimate at current rate · HP/SP/ST gain 10 per session" } }
     return out, "Train  (" .. prac .. " practices)"
   end
