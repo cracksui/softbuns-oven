@@ -62,8 +62,13 @@ class Oven:
         self.L.execute(src)
         # as if the session's alias list had been read (game_aliases tests that part)
         self.L.execute("sbo.cfg.samples = false; sbo.aliasesAsked = true")
-        # (recall cooling down: a trip doesn't ask recall list first - the recall tests set it ready)
-        self.L.execute("sbo.cfg.recallReadyAt = os.time() + 10^9")
+        # Route fixtures skip recall-list probes unless the test opts into recall.
+        self.L.execute("""local disabled = os.time() + 10^9
+          sbo.cfg.recallReadyAt = disabled
+          local ask = sbo.recallToAsk
+          sbo.recallToAsk = function(used)
+            return sbo.cfg.recallReadyAt ~= disabled and ask(used)
+          end""")
         self.sbo = self.L.globals().sbo
 
     def lua(self, code):
@@ -9448,7 +9453,7 @@ def recall_from_recall_list():
     # cooling down: none
     o.feed("'Word of recall' cannot be used again for another 2min 5s.")
     eq(o.ev("sbo.cfg.recallReadyAt - T0"), 125, "the time left read")
-    eq(o.ev("sbo.planTrip(10, { 501 }, {})"), None, "cooling down: no recall")
+    eq(o.ev("sbo.planTrip(10, { 501 }, {}).legs[1].kind"), "defaultrecall", "spell cooldown leaves the plain recall option")
     o.lua("T0 = T0 + 126; sbo.recallReading.at = T0")
     # sbo go: recall list asked first (the plan's more than a walk here), then the plan
     o.lua("""SENT = {}; sbo.sendOwn = function(c) SENT[#SENT+1] = c end; LOGS = {}; sbo.log = function(m) LOGS[#LOGS+1] = m end
@@ -9466,6 +9471,58 @@ def recall_from_recall_list():
     o.set_gmcp("char.cast_finished", '{ casting_completed = "\'word of recall\' cast successful" }')
     o.lua("sbo.onGmcpCastFinished()")
     eq(o.ev("sbo.cfg.recallReadyAt - T0"), 600, "a recall that worked: 10 minutes")
+
+
+@test
+def default_and_nearest_recalls_use_separate_commands_and_landings():
+    o = Oven()
+    o.lua("""MAPSTUB({ [10] = {}, [500] = { n = 501 }, [501] = {}, [600] = { n = 601 }, [601] = {} })
+      getRoomArea = function(id) return math.floor(id / 10) end
+      getRoomAreaName = function(id) return 'Area ' .. id end
+      getRoomName = function(id) return id == 500 and 'Sanctuary' or 'room ' .. id end
+      searchRoom = function(q) return q == 'Sanctuary' and { [500] = 'Sanctuary' } or {} end
+      sbo.travelLinks = function() return {} end
+      sbo.signposts = function() return {} end
+      sbo.mapRoom = 10
+      gmcp.room = { info = { num = '10', wilds = 'false' } }
+      sbo.characterName = 'visage'
+      sbo.cfg.recallReadyAt = nil
+      function RECALL_LIST()
+        sbo.recallListLines({
+          '[1 ] Nearest recall point (Sanctuary)',
+          "[2 ] Player-home ( 4 Pratt Street , Visage's Player Homes - New Rigel Home, 4 rooms [801, 545])",
+          [[* Your default recall point is: #2: "Visage's Player Homes - New Rigel Home".]]
+        })
+      end
+      RECALL_LIST()
+      sbo.rememberRecallPoint('defaultrecall', sbo.recallReading.default, 600)
+      assert(sbo.recallPointRoom(sbo.recallReading.default, 'recall') == nil)
+      sbo.rememberRecallPoint('recall', sbo.recallReading, 500)
+      assert(sbo.planTrip(10, {501}, {}).legs[1].kind == 'recall')
+      local plan = sbo.planTrip(10, {601}, {})
+      assert(plan.legs[1].kind == 'defaultrecall')
+      local rustPlan = sbo.routeSnapshotDecode('route 3 0 0|Recall 10 600 0 0 3 0 0 default',
+        {}, 10, {600})
+      assert(rustPlan.legs[1].kind == 'defaultrecall')
+      SENT = {}
+      sbo.sendOwn = function(cmd) SENT[#SENT + 1] = cmd end
+      sbo.trip = { targets = {600}, used = {}, legs = 0 }
+      sbo.legStart(plan.legs[1], sbo.trip)
+      assert(SENT[1] == 'recall' and sbo.trip.used.defaultrecall and not sbo.trip.used.recall)
+      sbo.characterName = 'another'
+      assert(not sbo.recallPointFor('defaultrecall', 10))
+      RECALL_LIST()
+      assert(not sbo.recallPointRoom(sbo.recallReading.default, 'defaultrecall'))
+      sbo.trip, sbo.recallPending, sbo.recallReading = nil, nil, nil
+      sbo.onSend(nil, 'recall')
+      centerview = function() end
+      sbo.mapRoomId = function() return 600 end
+      sbo.onRoom()
+      for id, timer in pairs(timers) do if timer[1] == 0 then timers[id] = nil; timer[2]() end end
+      assert(SENT[#SENT] == 'recall list')
+      RECALL_LIST()
+      assert(sbo.recallPointRoom(sbo.recallReading.default, 'defaultrecall') == 600)
+    """)
 
 
 @test

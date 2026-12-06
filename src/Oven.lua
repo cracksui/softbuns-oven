@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.231"
+M.version = "1.99.232"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -12337,8 +12337,8 @@ function M.gmcpHandlersList()
     registerAnonymousEventHandler("gmcp.room.info", function() pcall(M.onFightRoom) end),
     -- a new connection: read your aliases again at its first prompt
     registerAnonymousEventHandler("sysConnectionEvent", function() M.aliasesRead, M.aliasesAsked = nil, nil; M.stopLimbo(); M.limboMap = nil; M.stopMobWait() end),
-    registerAnonymousEventHandler("sysDisconnectionEvent", function() M.bossStop(); M.characterName = nil; M.vendorStop(nil, true) end),
-    registerAnonymousEventHandler("sysConnectionEvent", function() M.bossStop(); M.characterName = nil; M.vendorStop(nil, true) end),
+    registerAnonymousEventHandler("sysDisconnectionEvent", function() M.bossStop(); M.characterName, M.recallReading, M.recallPending = nil, nil, nil; M.vendorStop(nil, true) end),
+    registerAnonymousEventHandler("sysConnectionEvent", function() M.bossStop(); M.characterName, M.recallReading, M.recallPending = nil, nil, nil; M.vendorStop(nil, true) end),
     registerAnonymousEventHandler("gmcp.char.status", function() pcall(M.onGmcpStatus) end),
     -- HP / SP / ST as they change (mid-fight too): redraw the bar
     registerAnonymousEventHandler("gmcp.char.vitals", function() if M.cfg.bar then pcall(M.drawBar) end end),
@@ -12481,8 +12481,14 @@ function M.onSend(_, cmd)
   pcall(M.stepWatch, cmd)
   M.wayAttempt = nil
   M.typedSend = not (own and own > 0)
-  if trim(tostring(cmd or "")):lower() == M.RECALL_CMD and not M.recallPending and M.recallReading and M.recallReading.room == M.mapRoom then
-    M.recallPending = { from = M.mapRoom, name = M.recallReading.name, at = os.time() }
+  if M.recallPending and not M.recallPending.done then M.recallPending = nil end
+  if not M.recallPending then
+    local command = trim(tostring(cmd or "")):lower()
+    local kind = command == M.RECALL_CMD and "recall" or command == "recall" and "defaultrecall"
+    local point = kind and M.recallPointFor(kind, M.mapRoom)
+    if point or (kind == "defaultrecall" and M.mapRoom) then
+      M.recallPending = { from = M.mapRoom, point = point, kind = kind, at = os.time() }
+    end
   end
   if own and own > 0 then M.ownCmds[cmd] = (own > 1) and (own - 1) or nil
   else
@@ -16146,9 +16152,21 @@ function M.onRoom()
   if M.recallPending and M.recallPending.from ~= id then
     local P = M.recallPending
     M.recallPending = nil
-    if P.name then
-      M.cfg.recallPoints = M.cfg.recallPoints or {}
-      if M.cfg.recallPoints[P.name] ~= id then M.cfg.recallPoints[P.name] = id; M.saveSettings() end
+    if os.time() - P.at <= 30 then
+      if P.point then
+        M.rememberRecallPoint(P.kind, P.point, id)
+      elseif P.kind == "defaultrecall" and not P.done and M.characterName then
+        local character = M.characterName
+        tempTimer(0, function()
+          if M.mapRoom ~= id or M.characterName ~= character or M.trip or M.rlWait then return end
+          M.recallRefresh(function()
+            local point = M.recallPointFor("defaultrecall", id)
+            if point and M.mapRoom == id and M.characterName == character then
+              M.rememberRecallPoint("defaultrecall", point, id)
+            end
+          end)
+        end)
+      end
     end
     if P.done then tempTimer(1, function() pcall(P.done) end) end
   end
@@ -20680,7 +20698,7 @@ function M.routeSnapshotPlan(here, targets, used, stats)
   if not S.palette then return end
   if M.cellRoom("Alyria", 0, 0) ~= S.offset then M.routeSnapshotChanged(); return end
   for flag in pairs(used) do
-    if flag ~= "noGates" and flag ~= "noSailing" and flag ~= "recall" and flag ~= "clan" then return end
+    if flag ~= "noGates" and flag ~= "noSailing" and flag ~= "recall" and flag ~= "defaultrecall" and flag ~= "clan" then return end
   end
   local function onAlyria(id)
     local p = M.worldPos(id)
@@ -20702,12 +20720,9 @@ function M.routeSnapshotPlan(here, targets, used, stats)
   local function option(kind, from, to, cost, seconds, cmd)
     line = line .. "|" .. table.concat({kind, from, to, string.format("%.17g", cost), seconds, 0, 0, cmd or "-"}, " ")
   end
-  local R = M.recallReading
-  if not used.recall and M.recallReady() and R and R.room == here and os.time() - R.at <= M.RECALL_READ_FRESH then
-    local dest = M.recallPointRoom(R)
-    local place = dest and M.placeKey(dest)
-    if dest and dest ~= here and (not place or place ~= M.placeKey(here)) and onAlyria(dest) then
-      option("recall", here, dest, 0, M.TRIP_SECONDS.recall)
+  for _, recall in ipairs(M.recallOptions(here, used)) do
+    if onAlyria(recall.to) then
+      option("recall", here, recall.to, 0, M.TRIP_SECONDS[recall.kind], recall.kind == "defaultrecall" and "default")
     end
   end
   local info = M.gmcpGet("room.info")
@@ -20732,7 +20747,7 @@ function M.routeSnapshotPlan(here, targets, used, stats)
   end
   local started = stats and now()
   local ok, reply = coroutine.yield({snapshot = S, line = line, noSailing = used.noSailing})
-  local plan = ok and M.routeSnapshotDecode(reply, S, here, targets, R and R.name, age, used.noSailing)
+  local plan = ok and M.routeSnapshotDecode(reply, S, here, targets, nil, age, used.noSailing)
   if stats and plan then stats.snapshot = (now() - started) * 1000 end
   return plan
 end
@@ -20808,8 +20823,10 @@ function M.routeSnapshotDecode(reply, S, here, targets, recall, age, noSailing)
       leg.name, leg.rooms = unhex(command), n
       if not leg.name then return end
     elseif kind == "Recall" then
-      if not recall then return end
-      leg.name = recall
+      leg.kind = command == "default" and "defaultrecall" or "recall"
+      local point = M.recallPointFor(leg.kind, from)
+      leg.name = point and point.name or recall
+      if not leg.name then return end
     elseif kind == "Gate" then
       if not age then return end
       leg.age = age
@@ -21960,7 +21977,7 @@ function M.recallLine(l)
   M.recallCooling(m * 60 + sec)
   -- refused in the middle of a trip: planned again from here, without it
   local P, T = M.recallPending, M.trip
-  if P and P.name and T then
+  if P and P.kind == "recall" and T then
     M.recallPending = nil
     T.used.recall = true
     say(string.format("travel: word of recall is cooling down (%s) - planning again without it", rest))
@@ -22121,7 +22138,7 @@ M.RUN_REFUSED_FOR = 600
 M.TRIP_WALK_SECONDS = 0.4
 M.TRIP_RUN_SECONDS = 1 / 12
 M.TRIP_REST_RATE = 5
-M.TRIP_SECONDS = { recall = 3, clan = 5, gate = 3, ["Iron Worm"] = 12, balloon = 20, passage = 30 }
+M.TRIP_SECONDS = { recall = 3, defaultrecall = 3, clan = 5, gate = 3, ["Iron Worm"] = 12, balloon = 20, passage = 30 }
 M.PLAN_RUN_GUESS = 5         -- and a run whose end is worked out, not yet run: this many more (it may stop a little off)
 
 -- what terrain costs to walk, learned: { mount = { [terrain] = { avg, n } }, foot = … } (runs: "@run", a room)
@@ -22887,20 +22904,18 @@ function M.mapGates()
   return out
 end
 
--- Recall: where it goes is what recall list says, where you stand - "[1 ] Nearest recall point (Sanctuary in
--- Maldra Keep)" (the nearest from here), or a point of your own ("[2 ] Inn ( , The Crazy Hermit's Shack, 1 room
--- [1300, 688])"); "* Your default recall point is: #1". So a trip recalls only from where you are, with recall list
--- read there a moment before; the room each point lands you in is learned the first time (and looked for on the
--- map by its name before that)
+-- Read the room's nearest point and the character's selected default from the same reply.
 M.RECALL_READ_FRESH = 120
 function M.recallListLines(lines)
-  local pts, def = {}, nil
+  local pts, def, nearest = {}, nil, nil
   for _, l in ipairs(lines or {}) do
     local t = trim(l)
     local n, rest = t:match("^%[%s*(%d+)%s*%]%s*(.+)$")
     if n then
       local near = rest:match("^Nearest recall point %((.-)%)")
-      if near then pts[tonumber(n)] = { name = near, nearest = true }
+      if near then
+        nearest = { name = near, nearest = true }
+        pts[tonumber(n)] = nearest
       else
         local inside = rest:match("%((.*)%)")
         local x, y = (inside or ""):match("%[(%d+), (%d+)%]")
@@ -22912,16 +22927,59 @@ function M.recallListLines(lines)
     local d = t:match("^%* Your default recall point is: #(%d+)")
     if d then def = tonumber(d) end
   end
-  if not def or not pts[def] then return end
-  M.recallReading = { room = M.mapRoom, at = os.time(), name = pts[def].name, nearest = pts[def].nearest, x = pts[def].x, y = pts[def].y }
+  if not def then return end
+  local reading = nearest or {}
+  reading.room, reading.at, reading.character = M.mapRoom, os.time(), M.characterName
+  if pts[def] == nearest then
+    reading.default = nearest and { name = nearest.name, nearest = true }
+  else
+    reading.default = pts[def]
+  end
+  M.recallReading = reading
   local W = M.rlWait
   if W then M.rlWait = nil; pcall(W.fn) end
 end
 M.addBlockReader("recall_list", "*", function(b) M.recallListLines(b.lines) end)
 -- the room a recall point lands you in: learned, else a room of that name on the map ("Sanctuary in Maldra Keep":
 -- a Sanctuary in Maldra Keep; an inn: the room by its name nearest its place)
-function M.recallPointRoom(R)
-  local known = tonumber(((M.cfg.recallPoints or {})[R.name or ""]))
+local function recallPointKey(point)
+  return table.concat({ point.name or "", point.x or "", point.y or "" }, "\n")
+end
+
+function M.recallPointFor(kind, here)
+  local R = M.recallReading
+  if not R or R.character ~= M.characterName or R.room ~= here or os.time() - R.at > M.RECALL_READ_FRESH then return end
+  local point = kind == "defaultrecall" and R.default or kind == "recall" and R
+  if point and point.name then return point end
+end
+
+function M.rememberRecallPoint(kind, point, id)
+  local character = M.characterName
+  if not character then
+    if kind ~= "recall" or not point.name then return end
+    M.cfg.recallPoints = M.cfg.recallPoints or {}
+    if M.cfg.recallPoints[point.name] == id then return end
+    M.cfg.recallPoints[point.name] = id
+  else
+    local row = M.dbGet("recall:" .. character .. ":" .. kind) or {}
+    local key = recallPointKey(point)
+    if row[key] == id then return end
+    row[key] = id
+    M.dbSet("recall:" .. character .. ":" .. kind, row)
+    return
+  end
+  M.saveSettings()
+end
+
+function M.recallPointRoom(R, kind)
+  kind = kind or "recall"
+  local character = M.characterName
+  local known
+  if character then
+    known = tonumber((M.dbGet("recall:" .. character .. ":" .. kind) or {})[recallPointKey(R)])
+  elseif kind == "recall" then
+    known = tonumber((M.cfg.recallPoints or {})[R.name or ""])
+  end
   if known then return known end
   if not R.name then return nil end
   local room, area = R.name:match("^(.-) in (.+)$")
@@ -22947,10 +23005,28 @@ function M.recallRefresh(fn)
   M.sendOwn("recall list", false)
   tempTimer(5, function() if M.rlWait == W then M.rlWait = nil; pcall(fn) end end)
 end
--- is recall worth asking about here: ready, not used on this trip, and not read here a moment ago
+function M.recallOptions(here, used)
+  local out = {}
+  if not M.recallPointFor("recall", here) and not M.recallPointFor("defaultrecall", here) then return out end
+  local place = M.placeKey(here)
+  for _, kind in ipairs({ "recall", "defaultrecall" }) do
+    if not used[kind] and (kind ~= "recall" or M.recallReady()) then
+      local point = M.recallPointFor(kind, here)
+      local land = point and M.recallPointRoom(point, kind)
+      if land and land ~= here and (not place or M.placeKey(land) ~= place) then
+        out[#out + 1] = { kind = kind, to = land, name = point.name }
+      end
+    end
+  end
+  return out
+end
+
+-- Read again when either recall command could contribute a route.
 function M.recallToAsk(used)
+  used = used or {}
   local R = M.recallReading
-  return M.recallReady() and not (used or {}).recall and not (R and R.room == M.mapRoom and os.time() - R.at <= M.RECALL_READ_FRESH)
+  return (not used.defaultrecall or (M.recallReady() and not used.recall))
+    and not (R and R.character == M.characterName and R.room == M.mapRoom and os.time() - R.at <= M.RECALL_READ_FRESH)
 end
 
 -- clan gohall refused where you are ("Magical transport to your clan hall from this location is considered
@@ -23268,12 +23344,8 @@ function M.planTrip(here, targets, used, trace, stats, memo)
   end
   -- recall, from where you are: to where recall list said it goes from here; clan gohall: to your hall (planned on
   -- from there)
-  local R = M.recallReading
-  if not used.recall and M.recallReady() and R and R.room == here and os.time() - R.at <= M.RECALL_READ_FRESH then
-    local land = M.recallPointRoom(R)
-    -- (not to a point in the place you're in: a walk there is all it would save, and recall's gone for 10 minutes)
-    local samePlace = land and M.placeKey(land) ~= nil and M.placeKey(land) == M.placeKey(here)
-    if land and land ~= here and not samePlace then edge(here, land, 0, { kind = "recall", name = R.name }) end
+  for _, recall in ipairs(M.recallOptions(here, used)) do
+    edge(here, recall.to, 0, { kind = recall.kind, name = recall.name })
   end
   local hall = tonumber(M.cfg.clanHall)
   local hz = type(info) == "table" and tonumber(info.num) == here and info.zone
@@ -23593,7 +23665,7 @@ function M.legFare(leg)
 end
 
 local function approvalKey(leg)
-  if leg.kind == "recall" or leg.kind == "clan" then return leg.kind .. ":" .. leg.to end
+  if leg.kind == "recall" or leg.kind == "defaultrecall" or leg.kind == "clan" then return leg.kind .. ":" .. leg.to end
   if M.legFare(leg) > 0 then return leg.link.key or ("ride:" .. leg.from .. ":" .. leg.to) end
 end
 
@@ -23687,8 +23759,9 @@ function M.planLines(plan, separateWalks)
       else line("run " .. leg.name, name(leg.from), runEnd(leg.to), leg.guess and "its first time: where it ends is learned" or nil) end
     elseif k == "whereout" then
       line("out", name(leg.from), "the wilds outside", "the way the game gives: where is exit")
-    elseif k == "recall" then
-      line("recall", name(leg.from), tostring(leg.name), "recall list: from here")
+    elseif k == "recall" or k == "defaultrecall" then
+      line(k == "recall" and "word of recall" or "recall", name(leg.from), tostring(leg.name),
+        k == "recall" and "recall list: nearest" or "recall list: default")
     elseif k == "clan" then
       line("clan gohall", name(leg.from), "your clan hall")
     elseif k == "teleport" then
@@ -23921,7 +23994,7 @@ function M.tripContinueInner()
     end
     T.recallAsked = T.recallAsked or {}
     local reading = M.recallReading
-    if reading and reading.room == here and os.time() - reading.at <= M.RECALL_READ_FRESH then
+    if reading and reading.character == M.characterName and reading.room == here and os.time() - reading.at <= M.RECALL_READ_FRESH then
       T.recallAsked[pk] = true
     end
     if not only and M.recallToAsk(T.used) and not T.recallAsked[pk] then
@@ -24133,16 +24206,22 @@ function M.legStart(leg, T)
     local q = M.worldPos(M.mapRoom)
     return M.notifyWalk(string.format("at %s's spot%s - its way in isn't known yet: step in (Oven learns it), then sbo go again",
       M.placeLabel(leg.to) or ("#" .. leg.to), q and string.format(" (%d,%d)", q.x, q.y) or ""))
-  elseif k == "recall" or k == "clan" then
-    if k == "recall" then T.used.recall = true else T.used.clan = true end
-    local from, name = M.mapRoom, leg.name
-    M.recallPending = { from = from, name = k == "recall" and name or nil, done = cont, at = os.time() }
-    local cmd = k == "recall" and M.RECALL_CMD or "clan gohall"
+  elseif k == "recall" or k == "defaultrecall" or k == "clan" then
+    T.used[k] = true
+    local point = k ~= "clan" and M.recallPointFor(k, M.mapRoom) or nil
+    M.recallPending = { from = M.mapRoom, kind = k, point = point, done = cont, at = os.time() }
+    local cmd = k == "recall" and M.RECALL_CMD or k == "defaultrecall" and "recall" or "clan gohall"
     M.traceRouteStep(cmd, leg.to)
-    M.sendOwn(cmd, false)
     local P = M.recallPending
+    M.sendOwn(cmd, false)
     tempTimer(30, function()
-      if M.recallPending == P then M.recallPending = nil; if M.trip == T then M.notifyWalk((k == "recall" and "recall" or "clan gohall") .. " didn't take you anywhere - planning again"); M.tripContinue() end end
+      if M.recallPending ~= P then return end
+      M.recallPending = nil
+      if M.trip == T then
+        T.rest = nil
+        M.notifyWalk(cmd .. " didn't take you anywhere - planning again")
+        M.tripContinue()
+      end
     end)
     return
   elseif k == "gate" then
