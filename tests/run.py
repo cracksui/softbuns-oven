@@ -8239,6 +8239,34 @@ def trips_dont_loop():
 
 
 @test
+def clan_gohall_no_hall_clears_cached_landing_and_replans():
+    o = Oven()
+    o.lua("""
+      sbo.cfg.clanHall, sbo.mapRoom = 999, 10
+      local f = assert(io.open(getMudletHomeDir() .. "/oven_record.txt", "w"))
+      f:write("===== saved | cmd=clan gohall | room=999")
+      f:close()
+      sbo.trip = { targets = {500}, used = {}, legs = 0, rest = {at = 999} }
+      CONT = 0
+      sbo.tripContinue = function() CONT = CONT + 1 end
+      sbo.sendOwn = function(cmd) assert(cmd == 'clan gohall') end
+      sbo.legStart({kind='clan', from=10, to=999}, sbo.trip)
+    """)
+    o.feed("Your clan doesn't have a clan hall.")
+    o.lua("""
+      assert(sbo.cfg.clanHall == false and not sbo.recallPending and not sbo.trip.rest)
+      sbo.clanHallImport()
+      assert(sbo.cfg.clanHall == false and not sbo.clanHallLink())
+      runTimers()
+      assert(CONT == 1 and sbo.trip.used.clan)
+      gmcp.room = {info={home={type='clanhall'}}}
+      sbo.clanHallNoteSend('clan gohall')
+      sbo.clanHallNoteRoom(1001)
+      assert(sbo.cfg.clanHall == 1001)
+    """)
+
+
+@test
 def aardwolf_prompt():
     # Aardwolf's prompt, "[*Daily Blessing*] [889/889hp 1037/1328mn 982/990mv 0qt 6tnl] >": recognised as a prompt
     # there (not Materia Magica's <...>), its pools and their maximums on the bar, quest time and tnl at the end

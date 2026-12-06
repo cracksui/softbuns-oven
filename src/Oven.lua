@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.235"
+M.version = "1.99.236"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -15274,7 +15274,11 @@ function M.onLineWork()
   if M.trip and trim(line) == "You need a sailing vessel to go there." then M.sailingRefused() end
   if line:find("The Rune Mayor's destination of choice is ", 1, true) then pcall(M.mayorDestinationLine, line) end
   if M.travel then pcall(M.travelLine, line) end
-  if M.recallPending and line:find("considered cross-zone", 1, true) then pcall(M.gohallRefused) end
+  if line:find("Your clan doesn't have a clan hall.", 1, true) and trim(line) == "Your clan doesn't have a clan hall." then
+    pcall(M.gohallRefused, true)
+  elseif M.recallPending and line:find("considered cross-zone", 1, true) then
+    pcall(M.gohallRefused)
+  end
   if M.eqdbAt and not cap then
     local okE, done = pcall(M.eqdbLine, line)
     if okE and done then pcall(M.recordLine, line, false); return end
@@ -21392,7 +21396,8 @@ function M.clanHallNoteRoom(id)
 end
 -- (from the recordings, once: the room a clan gohall took you to)
 function M.clanHallImport()
-  if M.cfg.clanHall then return end
+  -- false records the game's explicit no-hall reply. Do not revive an older room.
+  if M.cfg.clanHall ~= nil then return end
   for _, f in ipairs({ "oven_record.txt", "oven_record.old.txt" }) do
     local fh = io.open(getMudletHomeDir() .. "/" .. f, "r")
     if fh then
@@ -23116,17 +23121,30 @@ function M.recallToAsk(used)
     and not (R and R.character == M.characterName and R.room == M.mapRoom and os.time() - R.at <= M.RECALL_READ_FRESH)
 end
 
--- clan gohall refused where you are ("Magical transport to your clan hall from this location is considered
--- cross-zone"): not planned from this zone again; the trip goes on without it
-function M.gohallRefused()
+-- A cross-zone refusal applies to the departure zone. An absent hall removes the destination.
+function M.gohallRefused(noHall)
   local P, T = M.recallPending, M.trip
+  if noHall then
+    M.clanGoAt = nil
+    if M.cfg.clanHall ~= false then
+      M.cfg.clanHall, M.cfg.clanCrossZone = false, nil
+      M.saveSettings()
+    end
+    if P and P.kind ~= "clan" then return end
+  else
+    local info = M.gmcpGet and M.gmcpGet("room.info")
+    local zone = type(info) == "table" and info.zone
+    if zone then
+      M.cfg.clanCrossZone = M.cfg.clanCrossZone or {}
+      M.cfg.clanCrossZone[zone] = true
+      M.saveSettings()
+    end
+  end
   M.recallPending = nil
-  local info = M.gmcpGet and M.gmcpGet("room.info")
-  local zone = type(info) == "table" and info.zone
-  if zone then M.cfg.clanCrossZone = M.cfg.clanCrossZone or {}; M.cfg.clanCrossZone[zone] = true; M.saveSettings() end
   if T and P then
-    T.used.clan = true
-    M.notifyWalk("clan gohall won't go from here (cross-zone) - another way")
+    T.used.clan, T.rest = true, nil
+    M.notifyWalk(noHall and "your clan has no hall · planning another way"
+      or "clan gohall won't go from here (cross-zone) - another way")
     tempTimer(0.5, function() if M.trip == T then M.tripContinue() end end)
   end
 end
