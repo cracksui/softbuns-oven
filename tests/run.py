@@ -1606,6 +1606,54 @@ def hidden_rooms_mapped():
 
 
 @test
+def limbo_entry_clears_only_its_old_map_and_waits_for_a_placeable_room():
+    o = Oven()
+    o.lua("""
+      local areas = { ["Oven: Limbo Maze"] = 37, ["Keepsake"] = 38 }
+      local rooms = { [999] = 37, [100] = 38 }
+      local nextArea, deleted = 40, {}
+      getAreaTable = function() return areas end
+      addAreaName = function(name) nextArea = nextArea + 1; areas[name] = nextArea; return nextArea end
+      deleteArea = function(id)
+        deleted[#deleted + 1] = id
+        for name, area in pairs(areas) do if area == id then areas[name] = nil end end
+        for room, area in pairs(rooms) do if area == id then rooms[room] = nil end end
+      end
+      roomExists = function(id) return rooms[tonumber(id)] ~= nil end
+      addRoom = function(id) rooms[id] = 0 end
+      setRoomArea = function(id, area) rooms[id] = area end
+      getRoomArea = function(id) return rooms[tonumber(id)] end
+      setRoomName = function() end
+      setRoomCoordinates = function() end
+      centerview = function(id) CENTER = id end
+      local function widget()
+        return {shown = true, show = function(self) self.shown = true end, hide = function(self) self.shown = false end}
+      end
+      sbo.mapWidget, sbo.worldLabel = widget(), widget()
+      sbo.mapMode, sbo.mapRoom, sbo.mapSearchFocus = "world", 100, 100
+      gmcp.room = {info={num=-99, zone="Limbo Maze", name="A Maze of Twisty Passages", exits={n=-99}, wilds="false"}}
+      sbo.onRoom()
+      assert(deleted[1] == 37 and not rooms[999] and rooms[100] == 38)
+      assert(sbo.mapMode == "local" and not sbo.mapWidget.shown and not sbo.worldLabel.shown)
+      assert(not sbo.mapRoom and not sbo.mapSearchFocus and not CENTER)
+      gmcp.room.info.exits = {e=-99, e_realnum=10602, w=-99, w_realnum=10600}
+      sbo.onRoom()
+      assert(CENTER == 2000010601 and sbo.mapWidget.shown)
+      local area = sbo.tempMap.area
+      sbo.onRoom()
+      sbo.startLimbo()
+      sbo.stopLimbo()
+      assert(#deleted == 1 and sbo.tempMap.area == area and rooms[CENTER] == area)
+      gmcp.room.info = {num=-99, zone="Ethereal Void", name="Ethereal Void", exits={}, wilds="false"}
+      sbo.onRoom()
+      assert(deleted[2] == area and rooms[100] == 38)
+      gmcp.room.info = {num=-99, zone="Limbo Maze", name="A Maze of Twisty Passages", exits={w_realnum=10988}, wilds="false"}
+      sbo.onRoom()
+      assert(sbo.tempMap.area ~= area and CENTER == 2000010989 and sbo.mapWidget.shown)
+    """)
+
+
+@test
 def world_map_follows_through_a_portal():
     o = Oven()
     o.lua("""DL = {}; downloadFile = function(path, url) DL[#DL+1] = url end

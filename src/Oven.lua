@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.234"
+M.version = "1.99.235"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -15995,10 +15995,11 @@ function M.tempOnRoom(info)
 end
 
 -- off the map: the temporary area, and every room in it
-function M.tempClear()
+function M.tempClear(zone)
   local T = M.tempMap
-  if T then
-    local name = PREFIX .. tostring(T.zone)
+  local target = zone or (T and T.zone)
+  if target then
+    local name = PREFIX .. tostring(target)
     local areas = getAreaTable()
     if areas[name] then
       local ok, result, err = pcall(deleteArea, areas[name])
@@ -16007,7 +16008,8 @@ function M.tempClear()
       end
     end
   end
-  M.tempMap, M.tempLastDir, M.roomGraphCache = nil, nil, nil
+  if not zone or (T and T.zone == zone) then M.tempMap, M.tempLastDir = nil, nil end
+  M.roomGraphCache = nil
   M.routeSnapshotChanged()
   pcall(updateMap)
   return true
@@ -16106,8 +16108,29 @@ M.addBlockReader("walk_arrival", "*", function(b, kinds)
 end)
 
 function M.onRoom()
+  local roomInfo = M.gmcpGet("room.info")
+  if type(roomInfo) == "table" and roomInfo.zone == "Limbo Maze" then
+    if not M.mapInLimbo then
+      M.mapRoom, M.mapCenter, M.mapSearchFocus = nil, nil, nil
+      M.mapAwaitLimboRoom = true
+      M.mapSetMode("local", true)
+      local ok, err = M.tempClear("Limbo Maze")
+      if not ok then
+        if err ~= M.mapLimboClearError then M.say("couldn't clear Limbo's temporary map · " .. tostring(err)) end
+        M.mapLimboClearError = err
+        return
+      end
+      M.mapInLimbo, M.mapLimboClearError = true, nil
+    end
+  elseif type(roomInfo) == "table" and roomInfo.zone and roomInfo.zone ~= "_empty" then
+    M.mapInLimbo, M.mapLimboClearError = nil, nil
+  end
   local id = M.mapRoomId()
   if not id then return end
+  if M.mapAwaitLimboRoom then
+    M.mapAwaitLimboRoom = nil
+    if M.mapMode == "local" and M.mapWidget then M.mapWidget:show() end
+  end
   local previous = M.mapRoom
   M.mapRoom = id
   local last = M.lastRoute
@@ -18454,7 +18477,12 @@ function M.mapSetMode(mode, auto)
   end
   if M.worldLabel then
     if mode == "world" then M.worldLabel:show(); if M.mapWidget then M.mapWidget:hide() end
-    else M.worldLabel:hide(); if M.mapWidget then M.mapWidget:show() end end
+    else
+      M.worldLabel:hide()
+      if M.mapWidget then
+        if M.mapAwaitLimboRoom then M.mapWidget:hide() else M.mapWidget:show() end
+      end
+    end
   end
   if M.mapModeButton then M.mapModeButton:echo(mode == "world" and "local" or "world") end
   if mode == "world" then M.worldDraw() else pcall(M.mapSearchLight) end
