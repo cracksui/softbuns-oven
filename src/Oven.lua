@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.230"
+M.version = "1.99.231"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -12048,7 +12048,7 @@ end
 function M.combatHpChange(F, segs)
   local d = F.drop
   if d and d ~= 0 then
-    segs[#segs + 1] = { d > 0 and C.plus or C.minus, string.format(" %+d%%", -d) }
+    segs[#segs + 1] = { d > 0 and C.minus or C.plus, string.format(" %+d%%", -d) }
   end
 end
 
