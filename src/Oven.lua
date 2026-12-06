@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.236"
+M.version = "1.99.237"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -22085,16 +22085,24 @@ end
 -- the wilds' rooms: numbered from a million up (Alyria's start at 1,060,834; the Faerie Plane's at 6,000,000)
 function M.isWildRoom(id) return (tonumber(id) or 0) >= 1000000 end
 
--- where a ride really lands (the worm to Sigil comes down at its south gate's signpost, out in the wilds - not in
--- the town): learned when you ride, and from your recordings; without it, a room of the place's area is guessed
+-- Balloon rides pass through airborne rooms on the destination's map before landing.
+local balloonPlatforms = { lowangen = 16091, ["new rigel"] = 62439, tellerium = 41504 }
+
+-- Other rides can learn their landing from game output or recordings.
 function M.rideKey(kind, dest) return (tostring(kind or "") .. "|" .. tostring(dest or "")):lower() end
 function M.rideLand(kind, dest)
-  local r = tonumber(((M.cfg.rideLands or {})[M.rideKey(kind, dest)]))
-  if r and roomExists(r) then return r end
+  local room
+  if kind == "balloon" then
+    room = balloonPlatforms[(dest or ""):lower()]
+  else
+    room = tonumber((M.cfg.rideLands or {})[M.rideKey(kind, dest)])
+  end
+  if room and roomExists(room) then return room end
 end
 function M.rideLandNote(kind, dest, room)
   room = tonumber(room)
   if not (kind and dest and room) then return end
+  if kind == "balloon" and room ~= balloonPlatforms[dest:lower()] then return end
   M.cfg.rideLands = M.cfg.rideLands or {}
   local k = M.rideKey(kind, dest)
   if M.cfg.rideLands[k] ~= room then M.cfg.rideLands[k] = room; M.saveSettings(); M.routeSnapshotChanged() end
@@ -22114,7 +22122,7 @@ end
 function M.rideLine(l)
   if not l:find("Iron Worm slams into the ground", 1, true) then return end
   local t, here = M.rideTicket, M.currentRoom()
-  if t and here then M.rideLandNote(t.kind, t.dest, here); M.rideTicket = nil end
+  if t and t.kind == "Iron Worm" and here then M.rideLandNote(t.kind, t.dest, here); M.rideTicket = nil end
 end
 -- the recordings, once: each token bought, then where the worm came down
 -- how far above your level you can wear things, from the game's own refusal: "A book of lottery tickets is level
@@ -22178,7 +22186,8 @@ function M.tripEdges(here, target, used)
   for _, L in ipairs(M.travelLinks()) do
     L.key = "ride:" .. L.shop .. ":" .. L.no
     if L.board and L.areaId and not used[L.key] and roomExists(L.shop) then
-      local land = M.rideLand(L.kind, L.dest) or areaRoom(L.area, L.areaId)
+      local land = M.rideLand(L.kind, L.dest)
+      if not land and L.kind ~= "balloon" then land = areaRoom(L.area, L.areaId) end
       if land and land ~= L.shop then
         L.land = land
         add({ from = L.shop, to = land, cmd = TRIP .. L.key, link = L,
@@ -24753,9 +24762,21 @@ function M.travelLine(l)
   end
   if T.stage == "buying" then
     if t:find("takes your payment and hands you", 1, true) then
-      T.stage, T.boardStep = "boarding", 1
-      T.rideFrom = getRoomArea(M.mapRoom or 0)
-      tempTimer(0.3, function() M.travelBoard() end)
+      if T.link.kind == "balloon" then
+        -- Buying the ticket launches the balloon. GMCP can arrive before the purchase text.
+        T.stage = "riding"
+        M.travelOnRoom(M.mapRoom)
+        tempTimer(90, function()
+          if M.travel ~= T then return end
+          M.travel, M.trip = nil, nil
+          M.finishRoute("Stopped", "The balloon landing wasn't detected.")
+          say("travel: couldn't confirm the balloon landing")
+        end)
+      else
+        T.stage, T.boardStep = "boarding", 1
+        T.rideFrom = getRoomArea(M.mapRoom or 0)
+        tempTimer(0.3, function() M.travelBoard() end)
+      end
     elseif t:match("^You can't afford") or t:match("^You don't have enough") or t:match("can't afford") then
       M.travel, M.trip = nil, nil
       M.finishRoute("Stopped", "Not enough available gold for the " .. T.link.kind .. ".")
@@ -24781,26 +24802,33 @@ end
 -- a room change while travelling: down to Ganuk → give the token; landed elsewhere → walk on
 function M.travelOnRoom(id)
   local T = M.travel
-  if not T then return end
-  if T.stage == "boarding" and T.waitRoom and id ~= T.waitRoom then
+  if not T or not id then return end
+  local L = T.link
+  if L.kind == "balloon" then
+    if T.stage ~= "riding" or id ~= L.land then return end
+    if M.rideTicket and M.rideTicket.kind == "balloon" then M.rideTicket = nil end
+  elseif T.stage == "boarding" and T.waitRoom and id ~= T.waitRoom then
     T.waitRoom = nil
     tempTimer(0.5, function() M.travelBoard() end)
-  elseif (T.stage == "riding" or T.stage == "boarding") and T.rideFrom and getRoomArea(id) ~= T.rideFrom and not T.waitRoom then
-    M.travel = nil
-    if not T.link.mayor or getRoomArea(id) == T.link.areaId then
-      pcall(M.rideLandNote, T.link.kind, T.link.dest, id)
-    else
-      say("travel: the mayor's token landed outside " .. T.link.dest .. "; check the current destination")
-    end
-    local more = T.plan and T.plan.legs[T.leg + 1]
-    if more then
-      if more.link.kind == "recall" then say("travel: landed - out toward the " .. more.link.dest .. ", then recall")
-      else say("travel: landed - on to " .. more.link.shopName .. " for the " .. more.link.kind .. " to " .. more.link.dest) end
-      tempTimer(1, function() M.travelStart(T.plan, T.target, T.leg + 1) end)
-    else
-      say("travel: landed - on to " .. (getRoomName(T.target) or ("#" .. T.target)))
-      tempTimer(1, function() if M.trip then M.tripContinue() else M.mapWalkTo(T.target) end end)
-    end
+    return
+  elseif not ((T.stage == "riding" or T.stage == "boarding") and T.rideFrom
+      and getRoomArea(id) ~= T.rideFrom and not T.waitRoom) then
+    return
+  end
+  M.travel = nil
+  if not L.mayor or getRoomArea(id) == L.areaId then
+    pcall(M.rideLandNote, L.kind, L.dest, id)
+  else
+    say("travel: the mayor's token landed outside " .. L.dest .. "; check the current destination")
+  end
+  local more = T.plan and T.plan.legs[T.leg + 1]
+  if more then
+    if more.link.kind == "recall" then say("travel: landed - out toward the " .. more.link.dest .. ", then recall")
+    else say("travel: landed - on to " .. more.link.shopName .. " for the " .. more.link.kind .. " to " .. more.link.dest) end
+    tempTimer(1, function() M.travelStart(T.plan, T.target, T.leg + 1) end)
+  else
+    say("travel: landed - on to " .. (getRoomName(T.target) or ("#" .. T.target)))
+    tempTimer(1, function() if M.trip then M.tripContinue() else M.mapWalkTo(T.target) end end)
   end
 end
 

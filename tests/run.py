@@ -2302,7 +2302,7 @@ def travel_by_ganuk():
     text = "\n".join(o.ev("LOGS").values())
     assert "run townb" in text and "rooms of wilds" not in text, text
     # chained: the Worm to Lowangen, Gerry's balloon on to New Rigel (it takes off once bought)
-    o.lua("""CHAIN(4, { 700, 701, 702, 703, 16091 }, 'w'); CHAIN(5, { 62000, 62001, 62100 }, 's')
+    o.lua("""CHAIN(4, { 700, 701, 702, 703, 16091 }, 'w'); CHAIN(5, { 62439, 62001, 62100 }, 's')
       sbo.dbx("INSERT INTO shop_items (room, no, item, level, amount, cost, last) VALUES (10636, 1, 'A token for Lowangen passage', 25, 'No limit', 3625, 0)")
       sbo.dbx("INSERT INTO shops (room, name, last) VALUES (16091, %s, 0)", "Gerry's Hot Air Balloon Travels")
       sbo.dbx("INSERT INTO shop_items (room, no, item, level, amount, cost, last) VALUES (16091, 1, 'A ticket to New Rigel', 1, 'No limit', 2500, 0)")
@@ -9650,6 +9650,48 @@ def ride_landing_learned():
     # live: a token bought, the worm comes down, the next room is where
     o.lua("sbo.currentRoom = function() return 40835 end; sbo.rideTicketNote('a token for Tellerium passage'); sbo.rideLine('Before you can finish inhaling, the Iron Worm slams into the ground at break-neck speed.')")
     eq(o.ev("sbo.rideLand('Iron Worm', 'Tellerium')"), 40835, "learned as it happens")
+
+
+@test
+def balloon_travel_uses_ground_platforms_and_waits_through_airborne_rooms():
+    o = Oven()
+    o.lua("""
+      MAPSTUB({[62439]={}, [15897]={}, [15898]={}, [16091]={}, [41504]={}})
+      getRoomName = function(id) return id == 16091 and 'Lowangen Hot Air Balloon Platform' or 'room ' .. id end
+      getRoomArea = function(id) return id == 62439 and 21 or 44 end
+      sbo.cfg.rideLands = {['balloon|lowangen']=15897}
+      assert(sbo.rideLand('balloon', 'Lowangen') == 16091)
+      assert(sbo.rideLand('balloon', 'New Rigel') == 62439)
+      assert(sbo.rideLand('balloon', 'Tellerium') == 41504)
+      sbo.travelLinks = function()
+        return {{kind='balloon', shop=62439, shopName="Gellad's Balloonery", no=1, dest='Lowangen',
+          area='Lowangen', areaId=44, cost=2500, board={}}}
+      end
+      local edge = assert(sbo.tripEdges(62439, 16091, {})[1])
+      assert(edge.to == 16091 and edge.link.land == 16091)
+      sbo.mapRoom = 62439
+      sent, continued = {}, 0
+      sbo.sendOwn = function(cmd) sent[#sent + 1] = cmd end
+      sbo.tripContinue = function() continued = continued + 1 end
+      sbo.trip = {}
+      sbo.travelStart({legs={{link=edge.link}}}, 16091)
+      assert(sent[1] == 'shop buy 1')
+      sbo.travelLine('Gellad takes your payment and hands you a ticket to Lowangen.')
+      sbo.travelOnRoom(15897)
+      sbo.travelOnRoom(15898)
+      assert(sbo.travel.stage == 'riding' and #sent == 1 and continued == 0)
+      sbo.travelOnRoom(16091)
+      assert(not sbo.travel and sbo.cfg.rideLands['balloon|lowangen'] == 16091)
+      runTimers()
+      assert(continued == 1 and #sent == 1)
+      sbo.mapRoom = 62439
+      sbo.travelStart({legs={{link=edge.link}}}, 16091)
+      sbo.mapRoom = 16091
+      sbo.travelOnRoom(16091)
+      sbo.travelLine('Gellad takes your payment and hands you a ticket to Lowangen.')
+      runTimers()
+      assert(not sbo.travel and continued == 2)
+    """)
 
 
 @test
