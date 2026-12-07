@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.243"
+M.version = "1.99.244"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -23090,7 +23090,9 @@ M.TRIP_BRIDGE_STEPS = 280
 M.TRIP_BRIDGE_ATTEMPTS = 6
 M.TRIP_WATER_TILES = 16
 
--- A short crossing connects dry land to dry land. Count all water tiles in the leg.
+-- A short crossing ends on dry land. Count all water tiles in the leg. It may start in the water: only where you
+-- already are, afloat (a crossing stopped at open ocean) - the way back to shore; a dry start ruled that out and
+-- left only recall (2026-12-06)
 function M.wildWaterTiles(path, dry)
   local count = 0
   for i = 2, #path do
@@ -23099,7 +23101,7 @@ function M.wildWaterTiles(path, dry)
       if count > M.TRIP_WATER_TILES then return nil end
     end
   end
-  if count > 0 and (not dry.cost(path[1]) or not dry.cost(path[#path])) then return nil end
+  if count > 0 and not dry.cost(path[#path]) then return nil end
   return count
 end
 

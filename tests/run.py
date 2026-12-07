@@ -5022,7 +5022,10 @@ def wilderness_water_limit_rejects_long_and_landless_crossings():
       for i = 16, 19 do path[i] = i end
       assert(not sbo.wildWaterTiles(path, dry), "a 17-tile crossing is over the budget")
       land[1], land[2], land[10] = nil, true, true
-      assert(not sbo.wildWaterTiles(path, dry), "cannot start in water and cross more water")
+      -- starting in the water (afloat where a crossing stopped): back to land counts, up to the budget
+      assert(sbo.wildWaterTiles(path, dry) == 15, "may start in water when it ends on land")
+      land[2], land[10] = nil, nil
+      assert(not sbo.wildWaterTiles(path, dry), "from the water, still within 16 tiles")
       assert(sbo.wildWaterTiles({19, 20}, dry) == 0)
     """)
 
@@ -7009,6 +7012,17 @@ def item_lookup_shares_annwn_sources_and_updates_its_own_page():
       sbo.command("item a silver hook")
       assert(#DOWNLOADS == 2 and page(sbo.viewHist[sbo.viewPos]):find("drops from a guard", 1, true))
     """)
+
+
+@test
+def crossing_back_to_shore_from_the_water():
+    # afloat (a crossing stopped at open ocean): the way back to shore is a crossing that starts in the water; one that
+    # ends in the water still isn't (2026-12-06: from the sea there was no way but recall)
+    o = Oven()
+    o.lua("""DRY = { cost = function(c) return c >= 6 or nil end }""")
+    eq(o.ev("sbo.wildWaterTiles({0, 1, 2, 3, 4, 5, 6, 7}, DRY)"), 5, "from the water to the shore: 5 water tiles")
+    eq(o.ev("sbo.wildWaterTiles({7, 6, 5, 4}, DRY)"), None, "from the shore out to sea: not a crossing")
+    eq(o.ev("sbo.wildWaterTiles({6, 5, 4, 7}, DRY)"), 2, "shore to shore, as before")
 
 
 @test

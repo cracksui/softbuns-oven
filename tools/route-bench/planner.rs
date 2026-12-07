@@ -16,11 +16,12 @@ const WALK_SECONDS: f64 = 0.4;
 const REST_RATE: f64 = 5.0;
 const WATER_TILES: usize = 16;
 
+// A short crossing ends on dry land. It may start in the water: only where you already are, afloat (a crossing
+// stopped at open ocean, 2026-12-06) - the way back to shore, which a dry start ruled out, left only recall.
 fn water_tiles(cells: &[usize], indices: &[usize], land: &[u8]) -> Option<usize> {
     let dry = |cell: usize| land[indices[cell]] != 0;
     let count = cells[1..].iter().filter(|&&cell| !dry(cell)).count();
-    (count <= WATER_TILES
-        && (count == 0 || dry(cells[0]) && dry(*cells.last()?))).then_some(count)
+    (count <= WATER_TILES && (count == 0 || dry(*cells.last()?))).then_some(count)
 }
 
 const SHORT: usize = 120;
@@ -882,6 +883,36 @@ mod tests {
 
         let palette = planner.grids.get_mut(&1).unwrap().0.palette.as_mut().unwrap();
         palette.indices[1..18].fill(1);
+        planner.verify(&mut leg, SHORT);
+        assert!(!leg.stamina.is_finite());
+    }
+
+    #[test]
+    fn verifies_the_way_back_to_shore_from_the_water() {
+        // afloat at x 0, the shore at x 6 (water between): a crossing that starts in the water
+        let width = 8;
+        let mut indices = vec![1; width];
+        indices[6..].fill(0);
+        let grid = Grid {
+            width, height: 1, costs: Vec::new(), blocked: vec![0; width],
+            palette: Some(super::super::Palette {
+                indices, samples: vec![6, 0], costs: vec![1.0, 1.0], blocked_cells: Vec::new(),
+            }),
+        };
+        let mut planner = Planner {
+            map: MapSnapshot::default(),
+            grids: HashMap::from([(1, (grid, Search::new(width)))]),
+            roads: HashMap::new(),
+            terrain_flags: HashMap::from([(1, (vec![0, 0], vec![1, 0]))]),
+            ranges: Vec::new(),
+        };
+        planner.map.wilds.insert(1, Position { map: 1, x: 0, y: 0 });
+        planner.map.wilds.insert(2, Position { map: 1, x: 7, y: 0 });
+        let mut leg = Leg::new(1, 2, Kind::Wild, 7, 0.0, 0.0);
+        planner.verify(&mut leg, SHORT);
+        assert!(leg.stamina.is_finite() && leg.vessel && leg.steps == 7);
+        // and still not out to sea: a crossing that ends in the water
+        let mut leg = Leg::new(2, 1, Kind::Wild, 7, 0.0, 0.0);
         planner.verify(&mut leg, SHORT);
         assert!(!leg.stamina.is_finite());
     }
