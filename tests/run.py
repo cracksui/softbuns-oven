@@ -1093,6 +1093,7 @@ def rust_planner_waits_for_snapshot_and_restarts_once_without_lua_ranking():
       MAPSTUB({[1] = {e = 2}, [2] = {}})
       sbo.mapRoom = 1
       sbo.cfg.routeWorker = true
+      sbo.routeWorkerExecutable = function() return "/test/oven-route-worker" end
       sbo.cellRoom = function() return 1000000 end
       sbo.worldgateCells = function() end
       sbo.planTrip = function() error("Rust-enabled planning entered Lua ranking") end
@@ -1140,6 +1141,7 @@ def route_snapshot_returns_execution_legs_and_rejects_stale_map():
       hasExitLock = function() return LOCKED end
       sbo.mapRoom = 1
       sbo.cfg.routeWorker = true
+      sbo.routeWorkerExecutable = function() return "/test/oven-route-worker" end
       sbo.cfg.routeTrace = true
       sbo.routeSnapshotGeneration = 1
       sbo.routeSnapshot = {started = os.time(), generation = 1, offset = 1000000, palette = {0}, links = {}}
@@ -1163,8 +1165,37 @@ def route_snapshot_returns_execution_legs_and_rejects_stale_map():
       sbo.runRouteJob(PLAN)
       REPLY(true, reply)
       assert(not PLAN_OK and PLAN_RESULT == "the Rust route didn't match the live map")
+      sbo.waitForRouteSnapshot = function(_, cb) cb(false, "the new snapshot is unavailable") end
       sbo.runRouteJob(PLAN)
-      assert(not PLAN_OK and PLAN_RESULT == "the Rust worker is unavailable")
+      assert(not PLAN_OK and PLAN_RESULT == "the new snapshot is unavailable")
+    """)
+
+
+@test
+def windows_without_a_worker_still_plans_and_detects_an_installed_exe():
+    o = Oven()
+    o.lua(r"""
+      package.config = "\\" .. package.config:sub(2)
+      sbo.cfg.routeWorker = true
+      sbo.mapRoom = 1
+      local exists = io.exists
+      io.exists = function(path)
+        if path:find("oven-route-worker", 1, true) then
+          return INSTALLED and path:match("oven%-route%-worker%.exe$") ~= nil
+        end
+        return exists(path)
+      end
+      spawn = function() error("no worker should be spawned") end
+      sbo.planTrip = function(here, targets)
+        assert(here == 1 and targets[1] == 2)
+        return {legs={{kind="walk",from=here,to=targets[1]}}}
+      end
+      sbo.runRouteJob(function() OK, RESULT = sbo.callTripPlanner(1, {2}, {}) end)
+      assert(OK and RESULT.legs[1].to == 2 and not sbo.routeJob)
+      assert(sbo.cfg.routeWorker and not sbo.routeWorkerEnabled())
+      INSTALLED = true
+      assert(sbo.routeWorkerEnabled())
+      assert(sbo.routeWorkerExecutable():match("oven%-route%-worker%.exe$"))
     """)
 
 
@@ -5392,7 +5423,7 @@ def status_shows_storage_counts_and_worker_availability():
       sbo.command("status")
     """)
     text = "\n".join(o.ev("STATUS").values())
-    assert "Rust unavailable · trace on" in text
+    assert "Lua · Rust worker unavailable · trace on" in text
     assert re.search(r"Mudlet map +2\.0 KiB", text)
     assert re.search(r"World maps +1 · 4\.0 KiB", text)
     assert re.search(r"\bitems +1\b", text)

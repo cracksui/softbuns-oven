@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.240"
+M.version = "1.99.241"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -20557,14 +20557,24 @@ end
 
 -- sbo go, the go ▸ links, a double-click on the map: the plan to the cheapest of the targets (a room, or a list);
 -- a walk inside the place you're in just goes, anything more is shown and asked first ("y" goes, "n" stays)
--- The experimental Linux worker is installed separately in the profile directory.
+-- The optional worker is installed separately in the profile directory.
+function M.routeWorkerExecutable()
+  if type(spawn) ~= "function" then return end
+  local filename = package.config:sub(1, 1) == "\\" and "oven-route-worker.exe" or "oven-route-worker"
+  local path = getMudletHomeDir() .. "/" .. filename
+  if io.exists(path) then return path end
+end
+
+function M.routeWorkerEnabled()
+  return M.cfg.routeWorker and M.routeWorkerExecutable() ~= nil
+end
 function M.routeWorkerRequest(request, done, snapshot)
   local owner, key = snapshot or M, snapshot and "worker" or "routeWorker"
   local W = owner[key]
   if not W then
     W = {}
-    local executable = getMudletHomeDir() .. "/oven-route-worker"
-    if type(spawn) ~= "function" or not io.exists(executable) then return done() end
+    local executable = M.routeWorkerExecutable()
+    if not executable then return done(nil, nil, "the Rust worker is unavailable") end
     local function read(chunk)
       if owner[key] ~= W or type(chunk) ~= "string" then return end
       if snapshot and chunk:match("^snapshot%-ready%f[%W]") then
@@ -20628,8 +20638,7 @@ function M.routeSnapshotSoon()
   local current = M.routeSnapshot
   if current and current.generation == (M.routeSnapshotGeneration or 0)
       and (current.preparing or (current.palette and os.time() - current.started < M.ROOM_GRAPH_AGE)) then return end
-  if M.routeSnapshotTimer or M.routeSnapshotBuilding or type(spawn) ~= "function"
-      or not io.exists(getMudletHomeDir() .. "/oven-route-worker") then return end
+  if M.routeSnapshotTimer or M.routeSnapshotBuilding or not M.routeWorkerEnabled() then return end
   M.routeSnapshotTimer = tempTimer(1, function()
     M.routeSnapshotTimer = nil
     if M.cfg.routeWorker then M.routeSnapshotBuild() end
@@ -20827,7 +20836,7 @@ function M.routeSnapshotReady(S)
 end
 
 function M.waitForRouteSnapshot(job, done)
-  if type(spawn) ~= "function" or not io.exists(getMudletHomeDir() .. "/oven-route-worker") then
+  if not M.routeWorkerExecutable() then
     return done(false, "the Rust worker is unavailable")
   end
   local deadline = now() + 12
@@ -21137,7 +21146,7 @@ end
 
 function M.runRouteJob(fn, ...)
   if M.routeJob and coroutine.running() == M.routeJob.thread then return fn(...) end
-  if not M.cfg.routeWorker then
+  if not M.routeWorkerEnabled() then
     M.routeJob = nil
     return fn(...)
   end
@@ -21182,8 +21191,9 @@ function M.callTripPlanner(here, targets, used, trace, memo)
   local thread = coroutine.running()
   local job = M.routeJob
   local async = job and job.thread == thread
+  local native = async or M.routeWorkerEnabled()
   local ok, plan, reason
-  if M.cfg.routeWorker then
+  if native then
     if async then
       plan, reason = M.routeSnapshotPlan(here, targets, used, stats)
       ok = not reason
@@ -21203,7 +21213,7 @@ function M.callTripPlanner(here, targets, used, trace, memo)
         (now() - stats.started) * 1000, stats.snapshot)
       localTime = plan and "Rust built and ranked the route from the saved map snapshot" or "Rust planning ended"
     end
-    if M.cfg.routeWorker and not plan then localTime = reason or "Rust found no route" end
+    if native and not plan then localTime = reason or "Rust found no route" end
     say(detail .. " · " .. localTime)
     table.insert(stats.legs, 1, localTime)
     table.insert(stats.legs, 1, detail)
@@ -21236,7 +21246,7 @@ function M.goToInner(targets, arrived, onNoRoute, goalName, preferNearbyWalk, me
   local plan, fallback
   local trace = {}
   local gold = M.travelFunds()
-  if not M.cfg.routeWorker and preferNearbyWalk and #targets == 1 then plan = M.nearbyMappedWalk(here, targets[1]) end
+  if not (M.routeJob or M.routeWorkerEnabled()) and preferNearbyWalk and #targets == 1 then plan = M.nearbyMappedWalk(here, targets[1]) end
   if not plan then
     local batchSize = gateSite and #targets or M.GO_CANDIDATES
     for first = 1, #targets, batchSize do
@@ -21305,7 +21315,7 @@ function M.goToInner(targets, arrived, onNoRoute, goalName, preferNearbyWalk, me
     stays = ((type(info) == "table" and tostring(info.wilds) == "true") or M.isWildRoom(here)) and leg1.n <= M.GO_ASK_STEPS
     if not stays then
       local _, path = M.legPath(leg1)
-      if not path and not M.cfg.routeWorker and getPath(here, target) then path = speedWalkPath end
+      if not path and not (M.routeJob or M.routeWorkerEnabled()) and getPath(here, target) then path = speedWalkPath end
       if path then
         local hk = M.placeKey(here)
         stays = hk ~= nil
@@ -21448,7 +21458,7 @@ function M.mapMarkRoute(id)
   if not here or here == id then return M.mapShow(id) end
   return M.runRouteJob(function()
     if M.routeJob then M.routeJob.markPreview = true end
-    local plan = not M.cfg.routeWorker and M.nearbyMappedWalk(here, id)
+    local plan = not (M.routeJob or M.routeWorkerEnabled()) and M.nearbyMappedWalk(here, id)
     if not plan then
       local ok, candidate = M.callTripPlanner(here, { id }, {}, {})
       if ok then plan = candidate end
@@ -27836,7 +27846,7 @@ function M.showStatus()
     out[#out + 1] = { { C.dim, string.format("%-16s", label) }, { C.text, value } }
   end
   local home = getMudletHomeDir()
-  local ready = bytes(home .. "/oven-route-worker") ~= nil and type(spawn) == "function"
+  local ready = M.routeWorkerExecutable() ~= nil
   local worker = M.routeWorker and M.routeWorker.process
   local running
   if worker then
@@ -27851,12 +27861,13 @@ function M.showStatus()
     else workerStatus = "unavailable" end
   end
   local snap = M.routeSnapshot
-  if M.cfg.routeWorker and snap and snap.palette and snap.generation == (M.routeSnapshotGeneration or 0) then
+  if M.cfg.routeWorker and ready and snap and snap.palette and snap.generation == (M.routeSnapshotGeneration or 0) then
     workerStatus = "snapshot ready"
   elseif M.cfg.routeWorker and M.routeSnapshotBuilding then
     workerStatus = "building snapshot"
   end
-  line("Route planner", "Rust " .. workerStatus .. " · trace " .. on(M.cfg.routeTrace))
+  local planner = M.cfg.routeWorker and not ready and not running and "Lua · Rust worker unavailable" or "Rust " .. workerStatus
+  line("Route planner", planner .. " · trace " .. on(M.cfg.routeTrace))
   local room = M.currentRoom()
   line("Current room", room and ("#" .. room) or "unknown")
   out[#out + 1] = {}
