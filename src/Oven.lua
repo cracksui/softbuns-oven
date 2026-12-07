@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.255"
+M.version = "1.99.256"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -11584,19 +11584,24 @@ function M.roomFlagSegs(promptTags)
   return out
 end
 
-function M.barAffectsText()
+function M.barAffectsSegs()
   local counts = M.affectCounts or {}
-  if not counts.synced then return "Affects", C.slot end
-  local tone = counts.debuffs > 0 and C.minus or counts.expired > 0 and C.title or C.slot
-  return ("Affects %d exp · %d deb"):format(counts.expired, counts.debuffs), tone
+  local expired, debuffs = counts.expired or 0, counts.debuffs or 0
+  return {
+    { C.slot, "Affects " },
+    { expired > 0 and C.title or C.dim, tostring(expired) },
+    { C.dim, "/" },
+    { debuffs > 0 and C.minus or C.dim, tostring(debuffs) },
+  }
 end
 
 function M.drawBar()
   if not M.bar or not M.bar.rawEcho then return end
   M.barAffectsRange = nil
-  local affects, affectsColor = M.barAffectsText()
+  local affects = M.barAffectsSegs()
+  local affectsWidth = segLen(affects)
   local function placeAffects(start)
-    M.barAffectsRange = {first = start, last = start + ulen(affects)}
+    M.barAffectsRange = {first = start, last = start + affectsWidth}
   end
   local action, detail, color = M.actionStatus()
   local activity = M.actionSegs(action, detail, color)
@@ -11606,9 +11611,9 @@ function M.drawBar()
     -- drop the game's (black) text background so the bar's tint shows through
     local d = (M.lastPromptDecho or M.lastPromptText or ""):gsub("<(%d+,%d+,%d+):[%d,]+>", "<%1>")
     local plain = M.lastPromptText or ""
-    if ulen(plain) + ulen(affects) + 23 < barCols() then
+    if ulen(plain) + affectsWidth + 23 < barCols() then
       placeAffects(ulen(plain) + 3)
-      d = d .. M.segsToDecho({{{C.dim, "   "}, {affectsColor, affects}}})[1]
+      d = d .. M.drgb("dim") .. "   " .. M.segsToDecho({affects})[1]
     end
     activity = activity or {}
     addAll(activity, M.versionTag())
@@ -11704,8 +11709,8 @@ function M.drawBar()
     fixed = fixed + #v[1] + 2 + #(tostring(v[2]) .. "/" .. tostring(mx or v[2])) + 3
   end
   local cols = barCols()
-  local showAffects = fixed + ulen(affects) + 24 + #p.vals * 3 < cols
-  if showAffects then fixed = fixed + ulen(affects) + 3 end
+  local showAffects = fixed + affectsWidth + 24 + #p.vals * 3 < cols
+  if showAffects then fixed = fixed + affectsWidth + 3 end
   local room = math.floor((cols - fixed) / math.max(1, #p.vals))
   local gw = math.max(3, math.min(M.cfg.barWidth or 10, room))
   local head = segs
@@ -11725,7 +11730,7 @@ function M.drawBar()
     if p.ship then addAll(out, M.shipSegs(p.ship, gwidth)) end
     if showAffects then
       placeAffects(segLen(out))
-      out[#out + 1] = { affectsColor, affects }
+      addAll(out, affects)
       out[#out + 1] = { C.dim, "   " }
     end
     addAll(out, tail)
@@ -30727,7 +30732,7 @@ function M.affectPanelRead(lines)
   end
   S.effects, S.synced, S.syncError = fresh, true, nil
   S.readAt, S.readCount, S.readTimed = at, count, timed
-  M.affectPanelDraw()
+  pcall(M.affectPanelDraw)
   return true
 end
 
@@ -30847,19 +30852,38 @@ function M.affectPanelSync()
     if not M.affectPanel or M.affectPanel.hidden then say("affects: " .. reason) end
     return
   end
-  S.syncing, S.syncError = true, nil
-  M.affectPanelDraw()
-  M.quietly("aff all", "affects", function(lines)
-    if M.affectPanelState ~= S then return end
+  local read, timer
+  read = function(lines)
+    if M.affectPanelState ~= S or S.syncing ~= read then return end
+    if timer then killTimer(timer) end
     S.syncing = nil
-    if not M.affectPanelRead(lines) then
+    local ok, received = pcall(M.affectPanelRead, lines)
+    if not ok or not received then
       S.syncError = "No affect list received · try Sync again"
-      M.affectPanelDraw()
+      pcall(M.affectPanelDraw)
       if not M.affectPanel or M.affectPanel.hidden then say("affects: " .. S.syncError) end
     elseif not M.affectPanel or M.affectPanel.hidden then
       say(("affects: synced %d · %d timed"):format(S.readCount, S.readTimed))
     end
+  end
+  S.syncing, S.syncError = read, nil
+  timer = tempTimer(6, function()
+    if M.affectPanelState ~= S or S.syncing ~= read then return end
+    if M.quietNext and M.quietNext.fn == read then M.quietNext = nil end
+    if M.cap and M.cap.quietFn == read then M.cancelCapture() end
+    read(nil)
   end)
+  pcall(M.affectPanelDraw)
+  local ok = pcall(M.quietly, "aff all", "affects", read)
+  if not ok then
+    if M.quietNext and M.quietNext.fn == read then M.quietNext = nil end
+    if M.cap and M.cap.quietFn == read then M.cancelCapture() end
+    return read(nil)
+  end
+  -- A scripted send may skip the command event. Capture its incoming reply in that case.
+  if M.quietNext and M.quietNext.fn == read and not M.cap then
+    M.start("affects", "", "aff all")
+  end
 end
 
 local function act(row)
@@ -30906,7 +30930,7 @@ function M.affectPanelDraw()
   end
   if not M.affectPanel or M.affectPanel.hidden then return end
   local U = M.affectPanelUI
-  paint(U.sync, S.syncing and "Reading…" or "Sync", M.hex("title"), M.hex("surface"), M.hex("rule"))
+  paint(U.sync, "Sync", M.hex(S.syncing and "dim" or "title"), M.hex("surface"), M.hex("rule"))
   local status = "Click Sync to read your effects"
   if S.syncError then status = S.syncError
   elseif S.syncing then status = "Reading affects from the game…"

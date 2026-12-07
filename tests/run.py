@@ -3067,7 +3067,7 @@ def affects_badge_opens_single_line_rows_and_confirms_actions_from_game():
       sbo.lastPromptText = "<2400hp 1600sp 1400st>"
       sbo.showBar(true)
       local html = sbo.bar.html:gsub("<[^>]+>", "")
-      assert(html:find("ST ", 1, true) < html:find("Affects 0 exp · 2 deb", 1, true))
+      assert(html:find("ST ", 1, true) < html:find("Affects 0/2", 1, true))
       local range = assert(sbo.barAffectsRange)
       sbo.barClick({x = 4 + range.first * sbo.barCellWidth()})
       local updated
@@ -3085,7 +3085,7 @@ def affects_badge_opens_single_line_rows_and_confirms_actions_from_game():
       widgets[2].action.click()
       assert(#sent == 1 and sent[1] == "cast 'cure blindness'" and widgets[2].action.text:find("Waiting"))
       sbo.affectPanelEvent({target = "you", skill = "blindness"}, true)
-      assert(sbo.bar.html:find("Affects 0 exp · 1 deb", 1, true))
+      assert((sbo.bar.html:gsub("<[^>]+>", "")):find("Affects 0/1", 1, true))
       for _, widget in ipairs(widgets) do
         if widget.row and widget.row.name == "armor" then widget.name.click(); break end
       end
@@ -3144,6 +3144,38 @@ def affects_sync_reads_the_game_reply_and_reports_when_no_timers_are_present():
       runTimers()
       assert(SENT_AFFECTS == 2 and sbo.affectPanelUI.status.text:find("No affect list received"))
       assert(#sbo.affectPanelRows(os.time()) == 2)
+    """)
+
+
+@test
+def affects_sync_recovers_if_capture_is_cancelled_or_the_send_event_is_missing():
+    o = Oven()
+    o.lua("""
+      gmcp.char = {status = {state = "playing"}}
+      gmcp.room = {info = {num = "123"}}
+      SENT = 0
+      send = function(command)
+        if command == "aff all" then SENT = SENT + 1 end
+      end
+      sbo.affectPanelToggle()
+      assert(SENT == 1 and sbo.cap.quiet and sbo.cap.cmd == "aff all")
+      sbo.cancelCapture()
+      runTimers()
+      assert(not sbo.affectPanelState.syncing and not sbo.quietNext)
+      assert(sbo.affectPanelUI.status.text:find("No affect list received"))
+      sbo.affectPanelUI.sync.click()
+      assert(SENT == 2 and sbo.cap.quiet)
+    """)
+    o.feed("Displaying all affects and modifiers.",
+           "You are affected by the following:",
+           "Spell: armor - Level 240, modifies ar by 2 for 4 minutes.",
+           "[AFFECTS-LIST-ALL]")
+    o.lua("""
+      for id, timer in pairs(timers) do
+        if timer[1] == 0.3 then timers[id] = nil; timer[2]() end
+      end
+      assert(not sbo.affectPanelState.syncing)
+      assert(sbo.affectPanelUI.status.text:find("1 effects · 1 timed", 1, true))
     """)
 
 
