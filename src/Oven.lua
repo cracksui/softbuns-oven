@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.251"
+M.version = "1.99.252"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -499,6 +499,9 @@ M.PALETTE_RGB = {
   dim   = { 140, 140, 150 },  -- secondary notes, timestamps
   flag  = { 255, 145, 0 },    -- warnings and flags
   rare  = { 255, 70, 255 },   -- the rare things: an attribute gained on levelling
+  surface = { 21, 24, 30 },  -- compact panel rows
+  raised = { 36, 40, 50 },   -- section headings and panel controls
+  track = { 32, 35, 42 },    -- unfilled timer gauge
 }
 local C = {}
 for role, rgb in pairs(M.PALETTE_RGB) do
@@ -6990,6 +6993,7 @@ function M.noteAff(lines)
   end
   if any then
     M.aff = A
+    pcall(M.affectPanelRead, lines)
     if A.byspell then
       M.cfg.spellAffAff = M.cfg.spellAffAff or {}
       for sp, mods in pairs(A.byspell) do M.cfg.spellAffAff[sp] = mods end
@@ -9993,6 +9997,7 @@ function M.parseAbilityHelp(lines)
     if sp then a.skillpower = sp end
     local tags = t:match("^%*Tags:%s*(.+)$")
     if tags then a.tags = tags end
+    a.reagents = a.reagents or t:match("^%*Consumes (.-) when cast%.$")
   end
   if not a.name or not (a.types or a.practice or a.fullEfficacy or a.trainCap) then return nil end
   -- "PRESSURE POINTS" / "SITTING, RESTING…": the skill's name as you'd type it
@@ -10964,7 +10969,10 @@ function M.barHeight()
 end
 
 function M.layoutBar()
-  if not M.bar or not M.cfg.bar then return end
+  if not M.bar or not M.cfg.bar then
+    if M.affectBadge then M.affectBadge:hide() end
+    return
+  end
   local W, H = getMainWindowSize()
   local left, right = 0, 0
   local ok, b = pcall(getBorderSizes)
@@ -11008,7 +11016,8 @@ function M.layoutBar()
   end
   local inset = below and 0 or stopWidth
   M.bar:move(left + inset, barY)
-  M.bar:resize(W - left - right - inset, h)
+  local affectsWidth = M.affectBadgeLayout(W - right, barY, h, W - left - right - inset)
+  M.bar:resize(W - left - right - inset - affectsWidth, h)
   if combatOn then
     M.cbar:show(); M.cbar:move(left, barY - h); M.cbar:resize(W - left - right, h)
   elseif M.cbar then
@@ -11098,6 +11107,7 @@ function M.showBar(on)
   else
     if M.bar then M.bar:hide() end
     if M.sbar then M.sbar:hide() end
+    if M.affectBadge then M.affectBadge:hide() end
     M.hideBarStop()
     if M.sessTimer then killTimer(M.sessTimer); M.sessTimer = nil end
     if M.topTaken then setBorderTop(M.baseTop or 0); M.topTaken = nil end
@@ -11817,6 +11827,7 @@ end
 function M.onGmcpAffect()
   local a = G("char.affect_application_msg")
   if type(a) ~= "table" or a.target ~= "you" then return end
+  pcall(M.affectPanelEvent, a, false)
   -- hiding: "damage-backstab +172" (level 222) - what your next backstab gets for being hidden
   if a.skill == "hide" and a.modifies == "damage-backstab" and tonumber(a.modifier) then
     M.cfg.char = M.cfg.char or {}
@@ -12349,6 +12360,10 @@ function M.gmcpHandlersList()
     registerAnonymousEventHandler("gmcp.room.info", function() pcall(M.onFightRoom) end),
     -- a new connection: read your aliases again at its first prompt
     registerAnonymousEventHandler("sysConnectionEvent", function() M.aliasesRead, M.aliasesAsked = nil, nil; M.stopLimbo(); M.limboMap = nil; M.stopMobWait() end),
+    registerAnonymousEventHandler("sysDisconnectionEvent", function()
+      M.affectPanelState = nil
+      M.affectPanelDraw()
+    end),
     registerAnonymousEventHandler("sysDisconnectionEvent", function() M.bossStop(); M.characterName, M.recallReading, M.recallPending = nil, nil, nil; M.vendorStop(nil, true) end),
     registerAnonymousEventHandler("sysConnectionEvent", function() M.bossStop(); M.characterName, M.recallReading, M.recallPending = nil, nil, nil; M.vendorStop(nil, true) end),
     registerAnonymousEventHandler("gmcp.char.status", function() pcall(M.onGmcpStatus) end),
@@ -12371,6 +12386,9 @@ function M.gmcpHandlersList()
     registerAnonymousEventHandler("gmcp.room.info", function() pcall(M.wayRoom) end),
     registerAnonymousEventHandler("gmcp.room.info", function() M.limboRoom(); M.checkMobWaitRoom() end),
     registerAnonymousEventHandler("gmcp.char.affect_application_msg", function() pcall(M.onGmcpAffect) end),
+    registerAnonymousEventHandler("gmcp.char.affect_removal_msg", function()
+      pcall(M.affectPanelEvent, G("char.affect_removal_msg"), true)
+    end),
     registerAnonymousEventHandler("gmcp.char.lasttargeted", function() pcall(M.onGmcpTarget) end),
   }
 end
@@ -28388,6 +28406,8 @@ function M.questTimes(args)
 end
 
 M.CMDS = {
+  { name = "affects", args = "[sync|hide|action]", desc = "show buffs, debuffs and their timers",
+    run = function(r) return M.affectPanelCommand(r) end },
   { name = "status", min = 3, desc = "show storage sizes, SQLite row counts and planner status", run = function() return M.showStatus() end },
   { name = "go", args = "{what}|gate|resume", desc = "to a trainer, shop, quest, NPC, place, room #, bookmark or where-is feature - the quickest estimated route",
     run = function(r)
@@ -30442,9 +30462,10 @@ M.PANEL_DEFAULTS = {
   ovenHelp     = { x = "2%", y = "4%", w = "45%", h = "70%" },
   ovenMapPanel = { x = "-36%", y = "4%", w = "34%", h = "50%" },
   ovenTripPanel = { x = "-36%", y = "55%", w = "34%", h = "36%" },
+  ovenAffects = { x = "-345px", y = "-485px", w = 330, h = 415 },
 }
 function M.panelList()
-  local t = { { "ovenViewer", M.container }, { "ovenHelp", M.helpContainer }, { "ovenMapPanel", M.mapPanel }, { "ovenTripPanel", M.tripPanel } }
+  local t = { { "ovenViewer", M.container }, { "ovenHelp", M.helpContainer }, { "ovenMapPanel", M.mapPanel }, { "ovenTripPanel", M.tripPanel }, { "ovenAffects", M.affectPanel } }
   for _, tab in ipairs(M.TABS or {}) do
     if M.tabWins and M.tabWins[tab.key] then t[#t + 1] = { "ovenTab_" .. tab.key, M.tabWins[tab.key] } end
   end
@@ -30533,7 +30554,405 @@ function M.questClock()
   end, true)   -- repeating
 end
 
+do (function()
+local cures = {
+  blindness = "cure blindness", poison = "cure poison", disease = "cure disease", curse = "remove curse",
+}
+local hostile = {
+  pestilence = true, petrification = true, paralysis = true, slow = true, sleep = true,
+  ["faerie fire"] = true, web = true, traumatize = true, ["xorn blood"] = true,
+}
+local selfSpells = {
+  armor = true, levitation = true, glacierskin = true, ["keen insight"] = true,
+  ["mental clarity"] = true, ["sense life"] = true, phalanx = true, goliath = true,
+  ["spell shield"] = true, ["protection from evil"] = true, ["protection from good"] = true,
+  ["enhanced strength"] = true,
+}
+local ROW_HEIGHT = 24
+local GAME_MINUTE = 15 -- the recording shows 56 affect minutes elapsing in 14 wall-clock minutes
+local function state()
+  M.affectPanelState = M.affectPanelState or { effects = {}, pending = {} }
+  return M.affectPanelState
+end
+
+local function pins()
+  M.cfg.affectPins = M.cfg.affectPins or {}
+  local who = M.characterName or ""
+  M.cfg.affectPins[who] = M.cfg.affectPins[who] or {}
+  return M.cfg.affectPins[who]
+end
+
+local function nameKey(name) return trim(tostring(name or "")):lower() end
+local function customAction(name)
+  local actions = (M.cfg.affectActions or {})[M.characterName or ""]
+  return actions and actions[name]
+end
+local function selfBuffSpell(name)
+  local help = (M.cfg.abilities or {})[name]
+  return selfSpells[name] or (help and help.kind == "spell" and (help.tags or ""):match("%f[%a]Buff%f[%A]"))
+end
+local function section(name, source)
+  local custom = customAction(name)
+  if custom then return custom.group end
+  if cures[name] or hostile[name] or source == "room" or source == "enemy" then return "Debuffs" end
+  if source == "racial" or source == "gear" or source == "magic" then return "Always active" end
+  if selfBuffSpell(name) or source == "prof" or source == "proficiency" or source == "skill"
+      or name == "cunning strike" then return "Buffs" end
+  return "Other effects"
+end
+
+local function effect(name, source, seconds, old, at)
+  return { name = name, source = source, group = section(name, source),
+    deadline = seconds and (at + seconds), span = seconds and math.max(seconds, old and old.span or 0) }
+end
+
+function M.affectPanelRead(lines)
+  local S = state()
+  local fresh, valid, gear, at = {}, false, false, os.time()
+  for _, raw in ipairs(lines or {}) do
+    local t = trim(raw)
+    if t == "Displaying all affects and modifiers." or t:match("^You are affected by the following")
+        or t:match("^You are not affected") then valid = true end
+    if M.affEnchantSource(t) then gear = true end
+    if t == "Additional Modifiers:" then gear = false end
+    local racial = t:match("^Racial:%s+(.+)$")
+    if racial and not racial:find(" - Level", 1, true) then
+      for name in racial:gmatch("[^,]+") do
+        name = nameKey(name)
+        fresh[name] = effect(name, "racial", nil, nil, at)
+      end
+    end
+    local source, label = t:match("^(%a[%a ]-):%s+(.-)%s+%-%s+Level%s+%d+,")
+    if source then
+      local name = nameKey(label)
+      local minutes = tonumber(t:match("%sfor%s+(%d+)%s+minutes?%.?$"))
+      local seconds = tonumber(t:match("%sfor%s+(%d+)%s+seconds?%.?$"))
+      if minutes then seconds = minutes * GAME_MINUTE end
+      local old = S.effects[name]
+      if gear or (not seconds and source:lower() == "magic") then
+        if not fresh[name] then fresh[name] = effect(name, "gear", nil, nil, at) end
+      else
+        local row = effect(name, source:lower(), seconds, old, at)
+        if not row.deadline and old and old.deadline and old.deadline > at and not fresh[name] then
+          row.deadline, row.span = old.deadline, old.span
+        end
+        if not fresh[name] or row.deadline or fresh[name].group == "Always active" then fresh[name] = row end
+      end
+    end
+  end
+  if not valid then return false end
+  S.effects, S.synced = fresh, true
+  M.affectPanelDraw()
+  return true
+end
+
+function M.affectPanelEvent(a, removed)
+  if type(a) ~= "table" or a.target ~= "you" then return end
+  local name = nameKey(a.skill)
+  if name == "" then return end
+  local S = state()
+  if removed then
+    S.effects[name], S.pending[name] = nil, nil
+  else
+    local old, duration = S.effects[name], tonumber(a.duration)
+    local source = old and old.source or selfSpells[name] and "spell" or duration == -1 and "racial"
+    local seconds = duration and duration > 0 and duration * GAME_MINUTE or nil
+    -- Passive modifier updates can arrive with duration 0. Keep a timer already read for that effect.
+    if not seconds and old and old.deadline then return end
+    S.effects[name] = effect(name, source, seconds, nil, os.time())
+    S.pending[name] = nil
+  end
+  M.affectPanelDraw()
+end
+
+local function known(name)
+  return tonumber((((M.cfg.skills or {})[name]) or {}).lrnd or 0) > 0
+end
+
+function M.affectPanelRows(at)
+  local S, rows, expired, debuffs = state(), {}, 0, 0
+  local pinned = pins()
+  local function add(e, ended)
+    local left = e.deadline and e.deadline - at
+    local group = section(e.name, e.source)
+    local custom = customAction(e.name)
+    local remedy = cures[e.name]
+    local command, action
+    if group == "Debuffs" then
+      debuffs = debuffs + 1
+      action = "Cure"
+      if remedy and known(remedy) then command = "cast '" .. remedy .. "'" end
+    elseif group == "Buffs" and selfBuffSpell(e.name)
+        and e.name:match("^[%a][%a %-]*$") and known(e.name) then
+      command = "cast '" .. e.name .. "'"
+    end
+    command = custom and custom.command or command
+    if group == "Buffs" and command then action = ended and "Reapply" or "Refresh" end
+    local spell = command and command:match("^cast%s+'([^']+)'")
+    local help = spell and (M.cfg.abilities or {})[spell]
+    local reagents = help and help.reagents
+    if not reagents and spell == "cure blindness" then reagents = "1 water reagent, 1 runestone reagent" end
+    if ended then expired = expired + 1 end
+    rows[#rows + 1] = {name = e.name, group = group, left = left, span = e.span,
+      expired = ended, command = command, action = action, reagents = reagents, pinned = pinned[e.name] == true,
+      pending = (S.pending[e.name] or 0) > at}
+  end
+  for name, e in pairs(S.effects) do
+    if not e.deadline or e.deadline > at then add(e, false)
+    elseif pinned[name] then add(e, true) end
+  end
+  for name in pairs(pinned) do
+    if not S.effects[name] then add(effect(name, "spell", nil, nil, at), true) end
+  end
+  local order = { Debuffs = 1, Buffs = 2, ["Other effects"] = 3, ["Always active"] = 4 }
+  table.sort(rows, function(a, b)
+    if a.group ~= b.group then return order[a.group] < order[b.group] end
+    if a.expired ~= b.expired then return a.expired end
+    if a.left ~= b.left then return (a.left or math.huge) < (b.left or math.huge) end
+    return a.name < b.name
+  end)
+  return rows, expired, debuffs
+end
+
+local function escape(text)
+  return (text:gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;"))
+end
+
+local function label(name, x, width, parent, align)
+  local l = Geyser.Label:new({ name = name, x = x, y = 0, width = width, height = ROW_HEIGHT }, parent)
+  l.align = align or "AlignLeft"
+  return l
+end
+
+local function timerFill(role)
+  local r, g, b = M.roleRGB(role)
+  return string.format("rgb(%d,%d,%d)", math.floor(r * 0.27), math.floor(g * 0.27), math.floor(b * 0.27))
+end
+
+local function paint(l, text, fg, bg, border)
+  local css = "background:" .. bg .. "; color:" .. fg .. "; padding: 0 4px; " ..
+    "font-size: 10pt; qproperty-alignment: 'AlignVCenter | " .. l.align .. "';" ..
+    (border and ("border: 1px solid " .. border .. "; border-radius: 3px;") or "")
+  if l.affectCss ~= css then l:setStyleSheet(css); l.affectCss = css end
+  if l.affectText ~= text then l:echo("<nobr>" .. escape(text) .. "</nobr>"); l.affectText = text end
+end
+
+function M.affectPanelSync()
+  local S = state()
+  if S.syncing then return end
+  if M.quietNext or M.cap or M.busyWhy(M.lastStatusPrompt) then
+    return say("affects: use Sync when your current action finishes")
+  end
+  S.syncing = true
+  M.affectPanelDraw()
+  M.quietly("aff all", "affects", function(lines)
+    if M.affectPanelState ~= S then return end
+    S.syncing = nil
+    if not M.affectPanelRead(lines) then
+      M.affectPanelDraw()
+      say("affects: the game did not return an affect list")
+    end
+  end)
+end
+
+local function act(row)
+  if not row or not row.command or row.pending then return end
+  if not M.mayAutoSend() then return end
+  M.lastUserCmdAt = now()
+  state().pending[row.name] = os.time() + 10
+  M.affectPanelDraw()
+  M.sendOwn(row.command)
+end
+
+local function panelRow(i, parent)
+  local base = "ovenAffectRow" .. i
+  local box = Geyser.Container:new({name = base, x = 0, y = (i - 1) * ROW_HEIGHT,
+    width = "100%", height = ROW_HEIGHT}, parent)
+  local U = { box = box, name = label(base .. "Name", 2, "48%", box),
+    timer = label(base .. "Timer", "49%", "23%", box, "AlignCenter"),
+    action = label(base .. "Action", "73%", "26%", box, "AlignCenter") }
+  U.action:setClickCallback(function() act(U.row) end)
+  U.name:setClickCallback(function()
+    local row = U.row
+    if row and row.group == "Buffs" and row.command then
+      local p = pins()
+      p[row.name] = not p[row.name] or nil
+      M.saveSettings()
+      M.affectPanelDraw()
+    elseif U.toggle then
+      state().always = not state().always
+      M.affectPanelDraw()
+    end
+  end)
+  return U
+end
+
+function M.affectPanelDraw()
+  if not M.affectPanel and not M.affectBadge then return end
+  local S = state()
+  local rows, expired, debuffs = M.affectPanelRows(os.time())
+  if M.affectBadge then
+    local caption = "Affects · Sync"
+    if S.synced or #rows > 0 then
+      caption = (M.affectBadge.compact and "%d exp · %d deb" or "%d expired · %d debuffs"):format(expired, debuffs)
+    end
+    local tone = debuffs > 0 and M.hex("minus") or expired > 0 and M.hex("title") or M.hex("text")
+    paint(M.affectBadge, caption, tone, M.hex("surface"), M.hex("rule"))
+  end
+  if not M.affectPanel or M.affectPanel.hidden then return end
+  local U = M.affectPanelUI
+  paint(U.sync, S.syncing and "Reading…" or "Sync", M.hex("title"), M.hex("surface"), M.hex("rule"))
+  local groups = { Debuffs = {}, Buffs = {}, ["Other effects"] = {}, ["Always active"] = {} }
+  for _, row in ipairs(rows) do table.insert(groups[row.group], row) end
+  local n = 0
+  local function nextRow()
+    n = n + 1
+    if not U.rows[n] then U.rows[n] = panelRow(n, U.scroll) end
+    local slot = U.rows[n]
+    slot.box:show()
+    slot.row, slot.toggle = nil, nil
+    return slot
+  end
+  for _, group in ipairs({"Debuffs", "Buffs", "Other effects", "Always active"}) do
+    local list = groups[group]
+    if #list > 0 then
+      local slot = nextRow()
+      local always = group == "Always active"
+      slot.toggle = always
+      slot.name:resize("99%", ROW_HEIGHT)
+      slot.name:setToolTip(always and "Toggle permanent and equipped effects" or group)
+      paint(slot.name, (always and (S.always and "▾ " or "▸ ") or "") .. group,
+        group == "Debuffs" and M.hex("minus") or group == "Buffs" and M.hex("plus") or M.hex("text"), M.hex("raised"))
+      slot.timer:hide()
+      slot.action:hide()
+      if not always or S.always then
+        for _, row in ipairs(list) do
+          slot = nextRow()
+          slot.row = row
+          slot.name:resize("47%", ROW_HEIGHT)
+          local title = row.name:gsub("^%l", string.upper)
+          paint(slot.name, title .. (row.pinned and " ★" or ""), M.hex("text"), M.hex("surface"))
+          slot.name:setToolTip(title .. (row.group == "Buffs" and row.command and
+            (row.pinned and " · Click to unpin" or " · Click to pin for Reapply") or ""))
+          local fg, fill = M.hex("dim"), M.hex("track")
+          local time = row.expired and "Expired" or always and "Active" or "Unknown"
+          if not row.expired and row.left and row.left > 0 then
+            time = string.format("%d:%02d", math.floor(row.left / 60), row.left % 60)
+            local role = group == "Debuffs" and "minus" or row.left <= 60 and "title" or "key"
+            fg = M.hex(role)
+            local active, track = timerFill(role), M.hex("track")
+            local fraction = math.max(0, math.min(1, row.left / math.max(row.span or 1, 1)))
+            if fraction >= 0.999 then fill = active
+            elseif fraction > 0 then
+              fill = string.format("qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 %s,stop:%.4f %s,stop:%.4f %s,stop:1 %s)",
+                active, math.max(0, fraction - 0.001), active, fraction, track, track)
+            end
+          end
+          paint(slot.timer, time, fg, fill)
+          slot.timer:setToolTip(row.left and "Estimated real time remaining" or time)
+          slot.timer:show()
+          if row.action then
+            paint(slot.action, row.pending and "Waiting…" or row.action,
+              row.command and not row.pending and fg or M.hex("dim"), M.hex("surface"), M.hex("rule"))
+            slot.action:setToolTip(row.command and (row.command .. (row.reagents and (" · " .. row.reagents) or ""))
+              or "No known remedy available")
+            slot.action:show()
+          else slot.action:hide() end
+        end
+      end
+    end
+  end
+  if n == 0 then
+    local slot = nextRow()
+    slot.name:resize("99%", ROW_HEIGHT)
+    slot.name:setToolTip("")
+    paint(slot.name, S.synced and "No active effects" or "Click Sync to read affects", M.hex("dim"), M.hex("surface"))
+    slot.timer:hide()
+    slot.action:hide()
+  end
+  for i = n + 1, #U.rows do U.rows[i].box:hide() end
+end
+
+function M.affectPanelCommand(args)
+  if args == "" then return M.affectPanelToggle() end
+  if args == "sync" then return M.affectPanelSync() end
+  if args == "hide" then return M.affectPanelClose() end
+  local kind, name, command = args:match("^action%s+(%a+)%s+([^=]+)%s*=%s*(.+)$")
+  local group = kind == "cure" and "Debuffs" or kind == "refresh" and "Buffs"
+  if not group or not command or command:find("[;\r\n]") or trim(command) == "" or nameKey(name) == "" then
+    return say("sbo affects [sync|hide] · sbo affects action cure|refresh <effect> = <command> (use - to clear)")
+  end
+  local who = M.characterName or ""
+  M.cfg.affectActions = M.cfg.affectActions or {}
+  local actions = M.cfg.affectActions[who] or {}
+  M.cfg.affectActions[who] = actions
+  command = trim(command)
+  actions[nameKey(name)] = command ~= "-" and {group = group, command = command} or nil
+  if command == "-" and group == "Buffs" then pins()[nameKey(name)] = nil end
+  M.saveSettings()
+  M.affectPanelDraw()
+  say(command == "-" and "affect action cleared" or "affect action saved for " .. nameKey(name))
+end
+
+function M.affectPanelClose()
+  if M.affectPanel then M.affectPanel:hide() end
+end
+
+function M.affectPanelToggle()
+  if M.affectPanel and not M.affectPanel.hidden then return M.affectPanelClose() end
+  if not M.affectPanel then
+    if not (Adjustable and Adjustable.Container and Geyser and Geyser.ScrollBox) then
+      return say("affects: this Mudlet build has no adjustable scroll window")
+    end
+    M.affectPanel = Adjustable.Container:new({ name = "ovenAffects", titleText = M.panelTitle("Affects"),
+      x = "-345px", y = "-485px", width = 330, height = 415, adjLabelstyle = M.PANEL_STYLE,
+      titleTxtColor = M.hex("title") })
+    M.panelPlace("ovenAffects", M.affectPanel)
+    local inside = M.affectPanel.Inside or M.affectPanel
+    local sync = label("ovenAffectsSync", "-76px", 70, inside, "AlignCenter")
+    sync:setClickCallback(M.affectPanelSync)
+    local scroll = Geyser.ScrollBox:new({ name = "ovenAffectsScroll", x = 0, y = ROW_HEIGHT + 4,
+      width = "100%", height = "-1px" }, inside)
+    M.affectPanelUI = { sync = sync, scroll = scroll, rows = {} }
+  end
+  M.affectPanel:show()
+  M.affectPanelClock()
+  M.affectPanelDraw()
+  if not state().synced then M.affectPanelSync() end
+end
+
+function M.affectPanelClock()
+  if not M.affectClock then M.affectClock = tempTimer(1, function() pcall(M.affectPanelDraw) end, true) end
+end
+
+function M.affectBadgeLayout(rightEdge, y, height, available)
+  local width = math.max(146, math.ceil(M.barFontSize() * 16))
+  local compact = available < width + 300
+  if compact then width = 103 end
+  if available < width + 160 then
+    if M.affectBadge then M.affectBadge:hide() end
+    return 0
+  end
+  if not M.affectBadge then
+    M.affectBadge = label("ovenAffectsBadge", 0, width, nil, "AlignCenter")
+    M.affectBadge:setClickCallback(M.affectPanelToggle)
+    M.affectBadge:setToolTip("Open or close the Affects list")
+    M.affectBadge:setCursor("PointingHand")
+  end
+  M.affectBadge.compact = compact
+  M.affectBadge:move(rightEdge - width, y)
+  M.affectBadge:resize(width, height)
+  M.affectBadge:show()
+  M.affectPanelClock()
+  M.affectPanelDraw()
+  return width
+end
+end)() end
+
 function M.teardown()
+  if M.affectClock then killTimer(M.affectClock); M.affectClock = nil end
+  if M.affectBadge then M.affectBadge:hide() end
+  M.affectPanelClose()
   M.questShopPending = nil
   M.stopHerbalEat()
   M.preparedExit, M.preparedByRoom = nil, nil
@@ -30596,6 +31015,7 @@ function M.init()
         for _, c in ipairs(M.questCards or {}) do c:hide() end
         for _, labs in pairs(M.questLines or {}) do for _, lab in ipairs(labs) do M.hideQuestLine(lab) end end
         if M.mapPanel then M.mapPanel:hide() end
+        if M.affectBadge then M.affectBadge:hide() end
         if M.bar then M.bar:hide(); setBorderBottom(0) end
         if M.sbar then M.sbar:hide() end
         if M.topTaken then setBorderTop(M.baseTop or 0); M.topTaken = nil end
@@ -30608,6 +31028,8 @@ function M.init()
   M.handlers[#M.handlers + 1] = registerAnonymousEventHandler("sysWindowResizeEvent", function() M.layoutBar(); pcall(M.drawBar); pcall(M.layoutQuestHud) end)
   -- after a connect, once other UI packages have rearranged things: your panels back where you had them
   M.handlers[#M.handlers + 1] = registerAnonymousEventHandler("sysConnectionEvent", function()
+    M.affectPanelState = nil
+    M.affectPanelDraw()
     M.panelsHold = true
     tempTimer(3, function() pcall(M.panelsRestore); M.panelsHold = nil end)
   end)

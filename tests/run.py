@@ -3043,6 +3043,59 @@ def training_highlight_colors_preview_and_config():
 
 
 @test
+def affects_badge_opens_single_line_rows_and_confirms_actions_from_game():
+    o = Oven()
+    o.lua("""
+      sbo.characterName = "tester"
+      sbo.cfg.skills = {armor = {lrnd = 75}, ["cure blindness"] = {lrnd = 77}}
+      local at = os.time()
+      sbo.noteAff({
+        "You are affected by the following:",
+        "Racial: maladapted, aquatic",
+        "Spell: armor - Level 240, modifies ar by 2 for 4 minutes.",
+        "Spell: armor - Level 240, modifies ar-torso by 2.",
+        "Spell: blindness - Level 240, modifies none by 0.",
+        "Spell: pestilence - Level 240, modifies none by 0."
+      })
+      local rows, expired, debuffs = sbo.affectPanelRows(at)
+      assert(#rows == 5 and expired == 0 and debuffs == 2)
+      assert(rows[1].name == "blindness" and rows[1].command == "cast 'cure blindness'")
+      assert(rows[2].name == "pestilence" and not rows[2].command)
+      assert(rows[3].name == "armor" and rows[3].left == 60)
+      assert(sbo.affectBadgeLayout(1000, 740, 22, 1000) > 0)
+      assert(sbo.affectBadge.text:find("0 expired · 2 debuffs", 1, true))
+      sbo.affectBadge.click()
+      local widgets = sbo.affectPanelUI.rows
+      assert(widgets[2].name.text:find("Blindness") and widgets[2].timer.text:find("Unknown")
+        and widgets[2].action.text:find("Cure"))
+      assert(widgets[2].box.windows[1] == "ovenAffectRow2Name" and #widgets[2].box.windows == 3)
+      local sent = {}
+      sbo.sendOwn = function(command) sent[#sent + 1] = command end
+      widgets[2].action.click()
+      widgets[2].action.click()
+      assert(#sent == 1 and sent[1] == "cast 'cure blindness'" and widgets[2].action.text:find("Waiting"))
+      sbo.affectPanelEvent({target = "you", skill = "blindness"}, true)
+      assert(sbo.affectBadge.text:find("0 expired · 1 debuffs", 1, true))
+      for _, widget in ipairs(widgets) do
+        if widget.row and widget.row.name == "armor" then widget.name.click(); break end
+      end
+      local later, expiredLater = sbo.affectPanelRows(at + 80)
+      assert(expiredLater == 1 and later[2].name == "armor" and later[2].action == "Reapply")
+      sbo.affectPanelEvent({target = "you", skill = "armor", duration = 100}, false)
+      local after = sbo.affectPanelRows(os.time())
+      assert(after[2].action == "Refresh" and after[2].left >= 1499)
+      sbo.command("affects action cure pestilence = remedy")
+      local custom = sbo.affectPanelRows(os.time())
+      assert(custom[1].command == "remedy")
+      sbo.command("affects action cure pestilence = -")
+      custom = sbo.affectPanelRows(os.time())
+      assert(not custom[1].command)
+      sbo.command("affects hide")
+      assert(not sbo.affectPanel.shown)
+    """)
+
+
+@test
 def aff_all_formats_gear_enchantments_and_extra_modifiers():
     o = Oven()
     o.lua('sbo.cfg.promptPattern = "<%d+hp"')
