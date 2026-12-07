@@ -5272,6 +5272,45 @@ def map_exit_preparation_waits_for_reply_then_verifies_arrival():
 
 
 @test
+def route_barrier_keeps_the_goal_and_handles_the_doorway():
+    o = Oven()
+    o.lua("""
+      MAPSTUB({[1] = {e = 2}, [2] = {se = 3}, [3] = {sw = 4}, [4] = {}})
+      getRoomName = function(id) return "Room " .. id end
+      roomLocked = function() return false end
+      hasExitLock = function(room) return room == 2 end
+      local response = "route 1 1 0|Walk 1 2 1 1 1 0 0 - 2:65|Barrier 2 3 0 0 0 0 0 7365:4"
+      assert(not sbo.routeSnapshotDecode(response, {}, 1, {4}))
+      local plan = assert(sbo.routeSnapshotDecode(response, {}, 1, {4}, nil, nil, nil, true))
+      assert(plan.blockedGoal == 4 and #plan.legs == 2 and plan.legs[1].to == 2)
+      assert(not sbo.routeSnapshotDecode(response, {}, 1, {3}, nil, nil, nil, true))
+
+      local door = plan.legs[2]
+      local sent = {}
+      sbo.sendOwn = function(command) sent[#sent + 1] = command end
+      sbo.mapRoom = 2
+      gmcp.room = {info = {num = "2", exits = {se = -99}}}
+      sbo.trip = {}
+      sbo.legStart(door, sbo.trip)
+      assert(not sbo.trip and #sent == 0)
+
+      sbo.preparedByRoom = {[2] = {se = "say gate"}}
+      sbo.trip = {}
+      gmcp.room.info.exits.se = 3
+      sbo.legStart(door, sbo.trip)
+      assert(sent[1] == "se" and #sent == 1)
+      sbo.wrongDir("se")
+      for id, timer in pairs(timers) do if timer[1] == 0 then timers[id] = nil; timer[2]() end end
+      assert(sent[2] == "say gate")
+      sbo.preparedPrompt()
+      for id, timer in pairs(timers) do if timer[1] == 0 then timers[id] = nil; timer[2]() end end
+      assert(sent[3] == "se")
+      sbo.wrongDir("se")
+      assert(not sbo.trip and not sbo.dirWalk)
+    """)
+
+
+@test
 def map_exit_manager_adds_and_removes_exact_edges():
     o = Oven()
     o.lua("""

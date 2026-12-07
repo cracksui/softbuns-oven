@@ -50,7 +50,7 @@ struct RoomInfo {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
-    Walk, Wild, Step, Run, Ride, Portal, Recall, Clan, Gate, Teleport,
+    Walk, Wild, Step, Run, Ride, Portal, Recall, Clan, Gate, Teleport, Barrier,
 }
 
 #[derive(Clone)]
@@ -89,6 +89,7 @@ struct MapSnapshot {
     rooms: HashMap<Room, RoomInfo>,
     exits: Arcs,
     reverse: Arcs,
+    barriers: Arcs,
     wilds: HashMap<Room, Position>,
     gates: Vec<(Room, Room, String, String)>,
     services: Vec<Leg>,
@@ -98,7 +99,7 @@ struct MapSnapshot {
     run_statistics: HashMap<(Room, String), (usize, bool)>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Exclusions {
     runs: HashMap<Room, HashSet<String>>,
     steps: HashMap<Room, HashSet<String>>,
@@ -184,6 +185,12 @@ impl Planner {
                     let locked = number::<u8>(&mut f)? != 0;
                     let wild = number::<u8>(&mut f)? != 0;
                     map.rooms.insert(id, RoomInfo { area, locked, wild });
+                }
+                "barrier" => {
+                    let from = number(&mut f)?;
+                    let to = number(&mut f)?;
+                    let command = f.next().ok_or("missing barrier direction")?.into();
+                    map.barriers.entry(to).or_default().push((from, command));
                 }
                 "exit" => {
                     let from = number(&mut f)?;
@@ -483,6 +490,47 @@ impl Planner {
         None
     }
 
+    fn plan_barrier(&mut self, request: &Request) -> Option<(Vec<Leg>, Weight)> {
+        let mut goals: Vec<_> = request.targets.iter().copied().collect();
+        goals.sort_unstable();
+        let mut doors = HashMap::new();
+        for goal in goals {
+            let Some(info) = self.map.rooms.get(&goal).filter(|r| !r.wild) else { continue };
+            let area = info.area;
+            let mut visited = HashSet::from([goal]);
+            let mut pending = VecDeque::from([goal]);
+            while let Some(to) = pending.pop_front() {
+                let approaches = self.map.barriers.get(&to).into_iter().flatten().map(|arc| (arc, true))
+                    .chain(self.map.reverse.get(&to).into_iter().flatten().map(|arc| (arc, false)));
+                for ((from, command), locked) in approaches {
+                    let from = *from;
+                    if request.excluded.step(from, command) { continue; }
+                    if locked {
+                        doors.entry(from).or_insert_with(|| {
+                            let mut leg = Leg::new(from, to, Kind::Barrier, 0, 0.0, 0.0);
+                            leg.command = format!("{command}:{goal}");
+                            leg
+                        });
+                    }
+                    if self.map.rooms.get(&from).is_some_and(|room| room.area == area && !room.wild)
+                        && visited.insert(from)
+                    {
+                        pending.push_back(from);
+                    }
+                }
+            }
+        }
+        if doors.is_empty() { return None; }
+        let approach = Request {
+            targets: doors.keys().copied().collect(), dynamic: request.dynamic.clone(),
+            excluded: request.excluded.clone(), ..*request
+        };
+        let (mut legs, weight) = self.plan(&approach)?;
+        let at = legs.last().map_or(request.here, |leg| leg.to);
+        legs.push(doors.remove(&at)?);
+        Some((legs, weight))
+    }
+
     fn plan(&mut self, request: &Request) -> Option<(Vec<Leg>, Weight)> {
         self.add_positions(std::iter::once(request.here).chain(request.targets.iter().copied())
             .chain(request.dynamic.iter().flat_map(|leg| [leg.from, leg.to])));
@@ -677,7 +725,7 @@ pub(super) fn run(file: &Path, live: bool) -> Result<(), ErrorBox> {
     let mut planner = Planner::load(file)?;
     let mut output = io::BufWriter::new(io::stdout().lock());
     if live {
-        writeln!(output, "snapshot-ready recall-hubs constraints")?;
+        writeln!(output, "snapshot-ready recall-hubs constraints barriers")?;
     } else {
         writeln!(output, "snapshot-ready")?;
     }
@@ -732,9 +780,11 @@ pub(super) fn run(file: &Path, live: bool) -> Result<(), ErrorBox> {
         }
         let mut dynamic = Vec::new();
         let mut excluded = Exclusions::default();
+        let mut barriers = false;
         for piece in pieces {
             let mut f = piece.split_whitespace();
             let option = f.next();
+            if option == Some("barriers") { barriers = true; continue; }
             if option == Some("avoid") {
                 let kind = f.next().ok_or("missing excluded leg type")?;
                 let from = number(&mut f)?;
@@ -760,7 +810,7 @@ pub(super) fn run(file: &Path, live: bool) -> Result<(), ErrorBox> {
         }
         let request = Request { here, targets, stamina: (stamina >= 0.0).then_some(stamina),
             budget: (budget >= 0.0).then_some(budget), typical, run_stamina, dynamic, excluded };
-        if let Some((legs, cost)) = planner.plan(&request) {
+        if let Some((legs, cost)) = if barriers { planner.plan_barrier(&request) } else { planner.plan(&request) } {
             write!(output, "route {:.8} {:.8} {:.8}", cost.seconds, cost.stamina, cost.fare)?;
             for leg in legs {
                 write!(output, "|{:?} {} {} {}", leg.kind, leg.from, leg.to, leg.steps)?;
@@ -828,6 +878,35 @@ mod tests {
         assert!(planner.plan(&req).is_some());
         req.excluded.steps.entry(2).or_default().insert("65".into());
         assert!(planner.plan(&req).is_none());
+    }
+
+    #[test]
+    fn walks_to_the_reachable_side_of_a_known_barrier() {
+        let mut planner = Planner {
+            map: MapSnapshot::default(), grids: HashMap::new(), roads: HashMap::new(),
+            terrain_flags: HashMap::new(), ranges: Vec::new(),
+        };
+        for id in 1..=4 {
+            planner.map.rooms.insert(id, RoomInfo { area: 1, locked: false, wild: false });
+        }
+        planner.map.exits.insert(1, vec![(2, "65".into())]);
+        planner.map.reverse.insert(2, vec![(1, "65".into())]);
+        planner.map.barriers.insert(4, vec![(2, "7365".into())]);
+        planner.map.reverse.insert(3, vec![(4, "7377".into())]);
+        let mut req = request();
+        assert!(planner.plan(&req).is_none());
+        let (legs, weight) = planner.plan_barrier(&req).unwrap();
+        assert_eq!(legs.iter().map(|l| (l.kind, l.from, l.to)).collect::<Vec<_>>(),
+            [(Kind::Walk, 1, 2), (Kind::Barrier, 2, 4)]);
+        assert_eq!(legs[1].command, "7365:3");
+        assert_eq!(weight.seconds, WALK_SECONDS);
+        req.here = 2;
+        assert_eq!(planner.plan_barrier(&req).unwrap().0.len(), 1);
+        req.excluded.steps.insert(2, HashSet::from(["7365".into()]));
+        assert!(planner.plan_barrier(&req).is_none());
+        req.excluded = Exclusions::default();
+        req.dynamic.push(Leg::new(2, 3, Kind::Portal, 1, 1.0, WALK_SECONDS));
+        assert!(planner.plan(&req).is_some());
     }
 
     #[test]

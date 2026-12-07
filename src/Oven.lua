@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.249"
+M.version = "1.99.250"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -16219,6 +16219,9 @@ function M.onRoom()
   end
   if M.dirWalk and M.dirWalk.at ~= id then
     local W = M.dirWalk
+    if W.barrier and id ~= W.expected then
+      return M.stopRouteBarrier(W.barrier, "reached unexpected room #" .. id)
+    end
     if W.prepared and W.expected and id ~= W.expected then
       return M.stopPreparedExit(W.prepared, "reached #" .. id .. ", expected #" .. W.expected)
     end
@@ -16489,24 +16492,28 @@ function M.preparedCommand(cmd)
   return tostring(cmd):match("^oven%-prep:(%a+)%s+(.+)$")
 end
 
+function M.savedExitPreparation(from, dir)
+  local saved = M.preparedByRoom
+  if not saved then
+    saved = {}
+    for _, row in ipairs(M.dbRows("SELECT room, cmd FROM room_enters WHERE cmd LIKE 'oven-prep:%%'")) do
+      local room = tonumber(row.room)
+      local direction, command = M.preparedCommand(row.cmd)
+      if room and direction then
+        saved[room] = saved[room] or {}
+        saved[room][direction] = command
+      end
+    end
+    M.preparedByRoom = saved
+  end
+  return saved[from] and saved[from][dir]
+end
+
 function M.walkCommand(owner, cmd, from, active, sendStep)
   local dir, prep = M.preparedCommand(cmd)
-  if not prep and M.WAY_DIRS[cmd] then
-    local saved = M.preparedByRoom
-    if not saved then
-      saved = {}
-      for _, row in ipairs(M.dbRows("SELECT room, cmd FROM room_enters WHERE cmd LIKE 'oven-prep:%%'")) do
-        local room = tonumber(row.room)
-        local direction, command = M.preparedCommand(row.cmd)
-        if room and direction then
-          saved[room] = saved[room] or {}
-          saved[room][direction] = command
-        end
-      end
-      M.preparedByRoom = saved
-    end
+  if not prep and not owner.skipPreparation and M.WAY_DIRS[cmd] then
     dir = M.DIR_SHORT[cmd] or cmd
-    prep = saved[from] and saved[from][dir]
+    prep = M.savedExitPreparation(from, dir)
   end
   owner.prepared = prep
   if not prep then return sendStep(cmd) end
@@ -16534,6 +16541,7 @@ function M.preparedPrompt()
 end
 
 function M.stopPreparedExit(command, reason)
+  if M.dirWalk and M.dirWalk.barrier then return M.stopRouteBarrier(M.dirWalk.barrier, "'" .. command .. "' · " .. reason) end
   M.preparedExit, M.walk, M.dirWalk, M.trip = nil, nil, nil, nil
   M.notifyWalk("stopped: '" .. command .. "' · " .. reason)
 end
@@ -16591,12 +16599,13 @@ function M.shoreNeed(W)
 end
 
 -- (dirs: the game's text, or a list - a step may be a command: enter portal)
-function M.walkDirs(dirs, done, expected)
+function M.walkDirs(dirs, done, expected, barrier, skipPreparation)
   local list = {}
   if type(dirs) == "table" then for i, d in ipairs(dirs) do list[i] = d end
   else for d in tostring(dirs or ""):gmatch("[^,%s]+") do list[#list + 1] = d:lower() end end
   if #list == 0 then return false end
-  M.dirWalk = { dirs = list, i = 1, done = done, at = M.mapRoom, started = now(), expected = expected }
+  M.dirWalk = { dirs = list, i = 1, done = done, at = M.mapRoom, started = now(), expected = expected,
+    barrier = barrier, skipPreparation = skipPreparation }
   M.dirWalkStep()
   return true
 end
@@ -16638,6 +16647,7 @@ function M.dirWalkStep()
     tempTimer(6, function()
       if not active() then return end
       if W.prepared then return M.stopPreparedExit(W.prepared, "didn't reach the next room") end
+      if W.barrier then return M.routeBarrierRefused(W, "no movement") end
       M.dirWalk = nil
       if M.rejectTripExit(W.at, d, W.expected) then return end
       M.trip = nil
@@ -20659,6 +20669,7 @@ function M.routeWorkerRequest(request, done, snapshot)
       if snapshot and chunk:match("^snapshot%-ready%f[%W]") then
         snapshot.recallHubs = chunk:find("recall-hubs", 1, true) ~= nil
         snapshot.constraints = chunk:find("constraints", 1, true) ~= nil
+        snapshot.barriers = chunk:find("barriers", 1, true) ~= nil
         return
       end
       local finish = W.reply
@@ -20786,7 +20797,15 @@ function M.routeSnapshotBuild()
       id = tonumber(id)
       if id then
         row("room", id, getRoomArea(id) or 0, roomLocked(id) and 1 or 0, not homes[id] and M.isWildRoom(id) and 1 or 0)
-        for cmd, to in pairs(getRoomExits(id) or {}) do mappedExit(id, cmd, tonumber(to), hasExitLock(id, cmd)) end
+        for cmd, to in pairs(getRoomExits(id) or {}) do
+          to = tonumber(to)
+          local locked = hasExitLock(id, cmd)
+          if to and locked and not (homes[id] and homes[id].dest == to) then
+            row("barrier", id, to, hex(M.DIR_SHORT[cmd] or cmd))
+          else
+            mappedExit(id, cmd, to, locked)
+          end
+        end
         for cmd, to in pairs(getSpecialExitsSwap(id) or {}) do
           to = tonumber(to)
           if to and way(id, to, cmd) then mappedExit(id, cmd, to, hasSpecialExitLock(id, to, cmd)) end
@@ -21064,6 +21083,10 @@ function M.routeSnapshotPlan(here, targets, used, stats, retried)
     table.sort(exclusions)
     line = line .. "|" .. table.concat(exclusions, "|")
   end
+  if used.barriers then
+    if not S.barriers then return nil end
+    line = line .. "|barriers"
+  end
   local started = stats and now()
   local ok, reply = coroutine.yield({snapshot = S, line = line, noSailing = used.noSailing})
   if stats then stats.snapshot = (stats.snapshot or 0) + (now() - started) * 1000 end
@@ -21078,12 +21101,12 @@ function M.routeSnapshotPlan(here, targets, used, stats, retried)
     return nil, reply
   end
   if reply == "no-route" then return nil end
-  local plan = M.routeSnapshotDecode(reply, S, here, targets, nil, age, used.noSailing)
+  local plan = M.routeSnapshotDecode(reply, S, here, targets, nil, age, used.noSailing, used.barriers)
   if not plan then return nil, "the Rust route didn't match the live map" end
   return plan
 end
 
-function M.routeSnapshotDecode(reply, S, here, targets, recall, age, noSailing)
+function M.routeSnapshotDecode(reply, S, here, targets, recall, age, noSailing, barriers)
   if type(reply) ~= "string" then return end
   local seconds, cost, gold = reply:match("^route (%S+) (%S+) ([^|%s]+)")
   seconds, cost, gold = tonumber(seconds), tonumber(cost), tonumber(gold)
@@ -21093,13 +21116,13 @@ function M.routeSnapshotDecode(reply, S, here, targets, recall, age, noSailing)
     return (text:gsub("(%x%x)", function(s) return string.char(tonumber(s, 16)) end))
   end
   local dirs = {"n", "s", "e", "w", "ne", "nw", "se", "sw"}
-  local at, legs = here, {}
+  local at, legs, blockedGoal = here, {}
   local grid, dry, lastMap
   for part in reply:gmatch("|([^|]+)") do
     local kind, from, to, n, st, secs, fare, vessel, command, steps =
       part:match("^(%a+) (%d+) (%d+) (%d+) (%S+) (%S+) (%S+) ([01]) (%S+)%s*(.*)$")
     from, to, n, st, secs, fare = tonumber(from), tonumber(to), tonumber(n), tonumber(st), tonumber(secs), tonumber(fare)
-    if not (kind and from == at and to and n and st and secs and fare) then return end
+    if blockedGoal or not (kind and from == at and to and n and st and secs and fare) then return end
     local leg = {kind = kind:lower(), from = from, to = to, cost = st, seconds = secs, n = n}
     if kind == "Walk" then
       local last, count = from, 0
@@ -21148,6 +21171,13 @@ function M.routeSnapshotDecode(reply, S, here, targets, recall, age, noSailing)
     elseif kind == "Step" or kind == "Portal" then
       leg.kind, leg.cmd = "step", unhex(command)
       if not leg.cmd then return end
+    elseif kind == "Barrier" and barriers then
+      local code, goal = command:match("^(%x+):(%d+)$")
+      leg.cmd = unhex(code)
+      blockedGoal = tonumber(goal)
+      local exits = roomExists(from) and getRoomExits(from)
+      if not blockedGoal or not leg.cmd or not M.DIR_LONG[leg.cmd] or not exits
+          or tonumber(exits[M.DIR_LONG[leg.cmd]] or exits[leg.cmd]) ~= to then return end
     elseif kind == "Ride" then
       leg.link = S.links[tonumber(command)]
       if not leg.link or leg.link.shop ~= from or leg.link.land ~= to or M.legFare(leg) ~= fare then return end
@@ -21168,7 +21198,9 @@ function M.routeSnapshotDecode(reply, S, here, targets, recall, age, noSailing)
     legs[#legs + 1], at = leg, to
   end
   for _, target in ipairs(targets) do
-    if at == tonumber(target) then return {legs = legs, cost = cost, seconds = seconds, gold = gold} end
+    if (blockedGoal or at) == tonumber(target) then
+      return {legs = legs, cost = cost, seconds = seconds, gold = gold, blockedGoal = blockedGoal}
+    end
   end
 end
 
@@ -21360,6 +21392,10 @@ function M.goToInner(targets, arrived, onNoRoute, goalName, preferNearbyWalk, me
     say("no way known yet - checking where the worldgates are (time)")
     return M.worldgateRefresh(function() M.goToNow(targets, arrived, onNoRoute, goalName, preferNearbyWalk, memo); M.goGateChecked = nil end)
   end
+  if not plan and M.routeJob and not gateSite then
+    local ok, approach = M.callTripPlanner(here, targets, {barriers = true, noGates = noGates}, trace, memo)
+    if ok then plan = approach end
+  end
   if not plan then
     M.recordRouteFailure(here, targets, trace)
     if onNoRoute then return onNoRoute() end
@@ -21380,7 +21416,7 @@ function M.goToInner(targets, arrived, onNoRoute, goalName, preferNearbyWalk, me
     return say("you're already there")
   end
   plan.gateSite = gateSite
-  local target = plan.legs[#plan.legs].to
+  local target = plan.blockedGoal or plan.legs[#plan.legs].to
   local accepted = { target }
   if goalName then
     for _, id in ipairs(targets) do if id ~= target then accepted[#accepted + 1] = id end end
@@ -21407,7 +21443,7 @@ function M.goToInner(targets, arrived, onNoRoute, goalName, preferNearbyWalk, me
     return M.tripStart(accepted, M.tripApproval(plan), nil, arrived, goalName, plan)
   end
   -- more than a walk here: where recall goes from here, first (recall list), then planned again
-  if M.recallToAsk({}) and not recallAsked then
+  if not plan.blockedGoal and M.recallToAsk({}) and not recallAsked then
     M.goRecallAsked = true
     return M.recallRefresh(function() M.goToNow(targets, arrived, onNoRoute, goalName, preferNearbyWalk, memo); M.goRecallAsked = nil end)
   end
@@ -22255,6 +22291,12 @@ function M.doorLocked(l)
     M.say(string.format("the %s %s here is locked - routes go around it until you've been through it", word, what))
     local active = M.walk or M.dirWalk
     if active and active.prepared then return M.stopPreparedExit(active.prepared, "the " .. what .. " is still locked") end
+    if active and active.barrier then return M.routeBarrierRefused(active, "the " .. what .. " is locked") end
+    if active and M.trip and M.routeWorkerEnabled() then
+      local trip = M.trip
+      M.walk, M.dirWalk, trip.rest = nil, nil, nil
+      return tempTimer(0, function() if M.trip == trip then M.tripContinue() end end)
+    end
     if M.walk then M.walk = nil; M.notifyWalk("stopped: a locked " .. what .. " - sbo go again for another way") end
   end
 end
@@ -22806,6 +22848,7 @@ function M.wrongDir(dir)
   local room = M.mapRoom
   local active = M.walk or M.dirWalk
   if active and active.prepared then return M.stopPreparedExit(active.prepared, "the move was refused") end
+  if active and active.barrier then return M.routeBarrierRefused(active, "the move was refused") end
   local w = M.walk
   local command = w and w.clicked and w.dirs[w.step]
   if command and (M.DIR_SHORT[command] or command) == d and w.from == room then
@@ -24256,6 +24299,9 @@ function M.planLines(plan, separateWalks)
     elseif k == "gate" then
       local q = M.worldPos(leg.to)
       line("enter gate", name(leg.from), (M.worldgateZone(leg.to) or "?") .. (q and string.format(" [%d, %d]", q.x, q.y) or ""), "the worldgate")
+    elseif k == "barrier" then
+      local prep = M.savedExitPreparation(leg.from, leg.cmd)
+      line("check " .. leg.cmd, name(leg.from), name(leg.to), prep and ("if blocked, try " .. prep) or "stop here if blocked")
     elseif k == "unknownin" then
       local q = M.worldPos(leg.from)
       line("step in", q and string.format("%s [%d, %d]", q.map, q.x, q.y) or name(leg.from),
@@ -24498,6 +24544,13 @@ function M.tripContinueInner()
       return M.recallRefresh(function() if M.trip == T then M.tripContinue() end end)
     end
   end
+  if not plan and M.routeJob then
+    local used = {}
+    for key, value in pairs(T.used) do used[key] = value end
+    used.barriers = true
+    local ok, approach = M.callTripPlanner(here, T.targets, used)
+    if ok then plan = approach end
+  end
   if not plan or not plan.legs[1] then
     M.trip = nil
     return M.notifyWalk(T.runInterrupted and "stopped: the run was cut short and there's no alternate route from here - sbo go resume"
@@ -24690,6 +24743,27 @@ function M.homeExitLine(raw)
   end
 end
 
+function M.routeBarrierRefused(walk, reason)
+  local leg = walk.barrier
+  if walk.skipPreparation and M.mapRoom == leg.from and M.savedExitPreparation(leg.from, leg.cmd) then
+    local trip = M.trip
+    M.dirWalk = nil
+    return tempTimer(0, function()
+      if trip and M.trip == trip and M.mapRoom == leg.from and not M.dirWalk then
+        M.walkDirs({leg.cmd}, walk.done, leg.to, leg, false)
+      end
+    end)
+  end
+  return M.stopRouteBarrier(leg, reason)
+end
+
+function M.stopRouteBarrier(leg, reason)
+  M.preparedExit, M.dirWalk, M.trip = nil, nil, nil
+  local room = roomExists(leg.from) and getRoomName(leg.from) or "the exit"
+  M.notifyWalk(string.format("stopped at %s (#%d) · %s toward #%d · %s",
+    trim(room), leg.from, M.DIR_LONG[leg.cmd] or leg.cmd, leg.to, reason))
+end
+
 function M.legStart(leg, T)
   T.leg = (T.leg or 0) + 1
   local mine = T.leg
@@ -24749,6 +24823,14 @@ function M.legStart(leg, T)
       cont()
     end)
     return
+  elseif k == "barrier" then
+    local info = M.gmcpGet("room.info")
+    local exits = type(info) == "table" and tonumber(info.num) == leg.from and info.exits
+    local open = type(exits) == "table" and tonumber(exits[leg.cmd]) == leg.to
+    if not open and not M.savedExitPreparation(leg.from, leg.cmd) then
+      return M.stopRouteBarrier(leg, "mapped exit is locked or blocked · no saved exit handler")
+    end
+    return M.walkDirs({leg.cmd}, cont, leg.to, leg, open)
   elseif k == "step" then
     local dir = leg.cmd:match("^oven%-home:(%a+)$")
     if not dir then return M.walkDirs({ leg.cmd }, cont, leg.to) end
