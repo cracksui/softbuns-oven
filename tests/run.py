@@ -7037,6 +7037,43 @@ def crossing_to_hellbent_is_not_capped():
 
 
 @test
+def walk_rests_on_the_shore_before_water():
+    # 2026-12-07: walking water costs more and resting in it is slower - short of stamina for the water ahead,
+    # sbo go rests on the shore first, then steps in
+    o = Oven()
+    o.lua("""
+      -- x 0-1 land, 2-4 water (25 st a step), 5 land
+      sbo.worldPos = function() return {map = "Alyria", x = X, y = 0} end
+      local function grid(dryOnly) return {img = {}, w = 10, h = 1,
+        cost = function(c) if c <= 1 or c == 5 then return 2 end; if not dryOnly then return 25 end end} end
+      sbo.gridCosts = function(_, dryOnly) return grid(dryOnly) end
+      sbo.stMax = function() return 1400 end
+      sbo.mounted = function() return false end
+      ST = 50
+      sbo.stNow = function() return ST end
+      RESTS = {}
+      sbo.stRest = function(need, fn, what) RESTS[#RESTS + 1] = {need, what}; ST = need; fn() end
+      SENT = {}
+      sbo.sendOwn = function(cmd) SENT[#SENT + 1] = cmd end
+      gmcp = {room = {}}
+      sbo.trip = {targets = {1}, used = {}}
+      X = 0
+      sbo.walkDirs({"e", "e", "e", "e", "e"})
+      sbo.dirWalk.wildOnly = true
+    """)
+    eq(o.ev("#RESTS"), 0, "not at the shore yet: no rest")
+    eq(o.ev("#SENT"), 1)
+    o.lua("X = 1; sbo.dirWalkStep()")
+    eq((o.ev("#RESTS"), o.ev("RESTS[1][1]"), o.ev("RESTS[1][2]")), (1, 107, "on the shore before the water"),
+       "75 st of water ahead (x 1.15 + 20): rest to 107 on land")
+    eq(o.ev("#SENT"), 2, "then steps into the water")
+    o.lua("X = 2; sbo.dirWalkStep()")
+    eq(o.ev("#RESTS"), 1, "in the water: no rest")
+    o.lua("ST = 1000; X = 0; sbo.walkDirs({'e', 'e'}); sbo.dirWalk.wildOnly = true; X = 1; sbo.dirWalkStep()")
+    eq(o.ev("#RESTS"), 1, "enough stamina: no rest")
+
+
+@test
 def every_go_has_a_mark():
     # a mark beside every go: by room, by a list of rooms (the cheapest, as go picks), by name, on a mark's card; a name
     # Oven can't place says so

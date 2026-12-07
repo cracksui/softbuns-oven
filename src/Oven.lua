@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.246"
+M.version = "1.99.247"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -16538,6 +16538,29 @@ function M.stopPreparedExit(command, reason)
   M.notifyWalk("stopped: '" .. command .. "' · " .. reason)
 end
 
+-- On the shore of a crossing, sbo go: the stamina for the water ahead, up to the next land - rested here on land
+-- first if short, since walking the water costs more and resting in it is slower (2026-12-07: out of the Tower
+-- of Art at 1324 st without a rest, down to 203 st at sea short of Hellbent). nil: not stepping into water.
+function M.shoreNeed(W)
+  if not (M.trip and W.wildOnly) then return nil end
+  local p = M.worldPos(M.mapRoom)
+  if not p then return nil end
+  local grid, dry = M.gridCosts(p.map, false), M.gridCosts(p.map, true)
+  if not grid.img or not dry.cost(p.y * grid.w + p.x) then return nil end
+  local x, y, cost, water = p.x, p.y, 0, 0
+  for j = W.i, #W.dirs do
+    local delta = M.WILD_STEP[W.dirs[j]]
+    if not delta then break end
+    x, y = x + delta[1], y + delta[2]
+    if x < 0 or y < 0 or x >= grid.w or y >= grid.h then break end
+    local cell = y * grid.w + x
+    if dry.cost(cell) then break end
+    water, cost = water + 1, cost + (grid.cost(cell) or 0)
+  end
+  if water == 0 then return nil end
+  return M.stNeedFor(cost)
+end
+
 -- (dirs: the game's text, or a list - a step may be a command: enter portal)
 function M.walkDirs(dirs, done, expected)
   local list = {}
@@ -16564,6 +16587,11 @@ function M.dirWalkStep()
   end
   if M.trip and W.expected and M.roomOpenOcean(W.expected) then
     return M.stopOceanWalk("sbo go", M.mapRoom, W.expected, d, M.trip.targets)
+  end
+  local need = W.shore ~= W.i and M.shoreNeed(W)
+  if need and M.stNow() and M.stNow() < math.min(need, M.stMax() or need) then
+    W.shore = W.i
+    return M.stRest(need, function() if M.dirWalk == W then M.dirWalkStep() end end, "on the shore before the water")
   end
   W.i = W.i + 1
   local mine, i, from = W, W.i, W.at
