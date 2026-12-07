@@ -1558,6 +1558,31 @@ def release_worker_checks_the_matching_asset_and_preserves_a_working_copy():
 
 
 @test
+def route_worker_version_reports_the_installed_binary():
+    o = Oven()
+    o.lua("""
+      spawn = function() error("unexpected direct process") end
+      sbo.routeWorkerExecutable = function() return PATH end
+      sbo.releaseWorkerTool = function(path, args, done)
+        assert(path == PATH and args[1] == "--version")
+        done(REPLY)
+      end
+      local function read()
+        local result
+        sbo.readWorkerVersion(function(text) result = text end)
+        return result
+      end
+      assert(read() == "not installed")
+      PATH = "/test/oven-route-worker"
+      assert(read() == "version unavailable")
+      REPLY = "Oven route worker 1.99.242 abc"
+      assert(read() == "v1.99.242 (Oven is v" .. sbo.version .. ")")
+      REPLY = "Oven route worker " .. sbo.version .. " abc"
+      assert(read() == "v" .. sbo.version)
+    """)
+
+
+@test
 def release_worker_windows_asset_uses_certutil_and_an_exe():
     o = Oven()
     o.lua(r"""
@@ -5545,6 +5570,7 @@ def status_shows_storage_counts_and_worker_availability():
     maps.mkdir(exist_ok=True)
     (maps / "alyria.bmp").write_bytes(bytes(4096))
     o.lua("""
+      spawn = function() error("no worker to start") end
       sbo.cfg.routeTrace = true
       sbo.cfg.routeWorker = true
       sbo.dbx("INSERT INTO items(name) VALUES ('a test hat')")
@@ -5562,6 +5588,7 @@ def status_shows_storage_counts_and_worker_availability():
     """)
     text = "\n".join(o.ev("STATUS").values())
     assert "Lua · Rust worker unavailable · trace on" in text
+    assert re.search(r"Rust worker +not installed", text)
     assert re.search(r"Mudlet map +2\.0 KiB", text)
     assert re.search(r"World maps +1 · 4\.0 KiB", text)
     assert re.search(r"\bitems +1\b", text)

@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.250"
+M.version = "1.99.251"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -28019,7 +28019,8 @@ function M.rawUpgradeSearch(metric, args)
 end
 end)() end
 
-function M.showStatus()
+function M.showStatus(workerVersion)
+  if not workerVersion then return M.readWorkerVersion(M.showStatus) end
   local function bytes(path)
     local f = io.open(path, "rb")
     if not f then return nil end
@@ -28062,6 +28063,7 @@ function M.showStatus()
   end
   local planner = M.cfg.routeWorker and not ready and not running and "Lua · Rust worker unavailable" or "Rust " .. workerStatus
   line("Route planner", planner .. " · trace " .. on(M.cfg.routeTrace))
+  line("Rust worker", workerVersion)
   local room = M.currentRoom()
   line("Current room", room and ("#" .. room) or "unknown")
   out[#out + 1] = {}
@@ -28386,7 +28388,7 @@ function M.questTimes(args)
 end
 
 M.CMDS = {
-  { name = "status", min = 3, desc = "show storage sizes, SQLite row counts and planner status", run = M.showStatus },
+  { name = "status", min = 3, desc = "show storage sizes, SQLite row counts and planner status", run = function() return M.showStatus() end },
   { name = "go", args = "{what}|gate|resume", desc = "to a trainer, shop, quest, NPC, place, room #, bookmark or where-is feature - the quickest estimated route",
     run = function(r)
       if r == "" then return say("sbo go {what}: a trainer, shop, quest, NPC name, room #, bookmark or signpost run") end
@@ -29496,7 +29498,10 @@ function M.versionInfo()
   local st = M.updState or {}
   local extra = ""
   if st.state == "avail" and st.ver then extra = " · v" .. st.ver .. " is available: sbo version update" end
-  say(string.format("Soft Bun's Oven v%s · automatic updates %s%s", M.version, M.cfg.autoUpdate and "on" or "off", extra))
+  M.readWorkerVersion(function(worker)
+    say(string.format("Soft Bun's Oven v%s · Rust worker %s · automatic updates %s%s",
+      M.version, worker, M.cfg.autoUpdate and "on" or "off", extra))
+  end)
 end
 
 ---------------------------------------------------------------------------
@@ -29859,6 +29864,19 @@ function M.releaseWorkerTool(executable, args, done)
     done(table.concat(lines, "\n"))
   end
   tempTimer(0.1, poll)
+end
+
+function M.readWorkerVersion(done)
+  if M.workerInstalling then return done("updating") end
+  if type(spawn) ~= "function" then return done("process API unavailable") end
+  local path = M.routeWorkerExecutable()
+  if not path then return done("not installed") end
+  M.releaseWorkerTool(path, {"--version"}, function(reply)
+    local version = reply and trim(reply):match("^Oven route worker (%d+%.%d+%.%d+)%s+%S+$")
+    if not version then return done("version unavailable") end
+    local note = version ~= M.version and (" (Oven is v" .. M.version .. ")") or ""
+    done("v" .. version .. note)
+  end)
 end
 
 function M.releaseWorkerFailed(reason)
