@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.253"
+M.version = "1.99.254"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -30489,7 +30489,7 @@ M.PANEL_DEFAULTS = {
   ovenHelp     = { x = "2%", y = "4%", w = "45%", h = "70%" },
   ovenMapPanel = { x = "-36%", y = "4%", w = "34%", h = "50%" },
   ovenTripPanel = { x = "-36%", y = "55%", w = "34%", h = "36%" },
-  ovenAffects = { x = "-345px", y = "-485px", w = 330, h = 415 },
+  ovenAffects = { x = "-485px", y = "-485px", w = 470, h = 415 },
 }
 function M.panelList()
   local t = { { "ovenViewer", M.container }, { "ovenHelp", M.helpContainer }, { "ovenMapPanel", M.mapPanel }, { "ovenTripPanel", M.tripPanel }, { "ovenAffects", M.affectPanel } }
@@ -30633,6 +30633,44 @@ local function effect(name, source, seconds, old, at)
     deadline = seconds and (at + seconds), span = seconds and math.max(seconds, old and old.span or 0) }
 end
 
+local function noteModifier(row, verb, stat, value)
+  if not stat or stat == "none" or not value then return end
+  row.mods = row.mods or {}
+  row.mods[verb .. "|" .. stat .. "|" .. value] = {verb = verb, stat = stat, value = value}
+end
+
+local modifierLabels = {
+  ar = "AR", hp = "HP", sp = "SP", st = "ST",
+  ["hp-regen"] = "HP regen", ["sp-regen"] = "SP regen", ["st-regen"] = "ST regen",
+  ["hp-regen-max"] = "max HP regen", ["sp-regen-max"] = "max SP regen", ["st-regen-max"] = "max ST regen",
+  ["saving-spell"] = "spell save", ["skill-power"] = "skill power",
+}
+local conditionLabels = {
+  blindness = "Blocks vision",
+  levitation = "Floats above the ground",
+}
+local function modifierText(e)
+  local facts = {}
+  for _, m in pairs(e.mods or {}) do
+    local stat = m.stat:gsub("%-prcnt$", ""):gsub("%-prc$", "")
+    local label = modifierLabels[stat] or (stat:match("^ar%-(.+)") and ("AR " .. stat:sub(4))) or stat:gsub("-", " ")
+    local amount = tostring(m.value)
+    if (m.stat:match("%-prcnt$") or m.stat:match("%-prc$")) and not amount:find("%", 1, true) then
+      amount = amount .. "%"
+    end
+    if m.verb == "grants" then
+      facts[#facts + 1] = label .. " at " .. amount
+    else
+      amount = amount:gsub("^%-", "−")
+      if amount:match("^%d") then amount = "+" .. amount end
+      facts[#facts + 1] = amount .. " " .. label
+    end
+  end
+  table.sort(facts)
+  if #facts == 0 and conditionLabels[e.name] then facts[1] = conditionLabels[e.name] end
+  return facts
+end
+
 function M.affectPanelRead(lines)
   local S = state()
   local fresh, valid, gear, at = {}, false, false, os.time()
@@ -30655,7 +30693,10 @@ function M.affectPanelRead(lines)
       local minutes = tonumber(t:match("%sfor%s+(%d+)%s+minutes?%.?$"))
       local seconds = tonumber(t:match("%sfor%s+(%d+)%s+seconds?%.?$"))
       if minutes then seconds = minutes * GAME_MINUTE end
+      local verb, stat, value =
+        t:match("Level%s+%d+,%s+(%a+)%s+(%S+)%s+%a+%s+([+-]?%d+%%?)")
       local old = S.effects[name]
+      local prior = fresh[name]
       if gear or (not seconds and source:lower() == "magic") then
         if not fresh[name] then fresh[name] = effect(name, "gear", nil, nil, at) end
       else
@@ -30663,7 +30704,14 @@ function M.affectPanelRead(lines)
         if not row.deadline and old and old.deadline and old.deadline > at and not fresh[name] then
           row.deadline, row.span = old.deadline, old.span
         end
-        if not fresh[name] or row.deadline or fresh[name].group == "Always active" then fresh[name] = row end
+        if not prior or row.deadline or prior.group == "Always active" then
+          if prior and prior.group ~= "Always active" then row.mods = prior.mods end
+          fresh[name] = row
+        end
+      end
+      if not (gear and prior and prior.group ~= "Always active")
+          and (verb == "modifies" or verb == "grants" or verb == "alters") then
+        noteModifier(fresh[name], verb, stat, value)
       end
     end
   end
@@ -30685,9 +30733,17 @@ function M.affectPanelEvent(a, removed)
     local source = old and old.source or selfSpells[name] and "spell" or duration == -1 and "racial"
     local seconds = duration and duration > 0 and duration * GAME_MINUTE or nil
     -- Passive modifier updates can arrive with duration 0. Keep a timer already read for that effect.
-    if not seconds and old and old.deadline then return end
-    S.effects[name] = effect(name, source, seconds, nil, os.time())
-    S.pending[name] = nil
+    local row = not seconds and old or effect(name, source, seconds, nil, os.time())
+    if old and old.mods then row.mods = old.mods end
+    if a.modifies and a.modifier ~= nil then
+      local stat = nameKey(a.modifies)
+      for key, m in pairs(row.mods or {}) do
+        if m.verb == "modifies" and m.stat == stat then row.mods[key] = nil end
+      end
+      noteModifier(row, "modifies", stat, tonumber(a.modifier))
+    end
+    S.effects[name] = row
+    if seconds or not row.deadline then S.pending[name] = nil end
   end
   M.affectPanelDraw()
 end
@@ -30720,7 +30776,7 @@ function M.affectPanelRows(at)
     local reagents = help and help.reagents
     if not reagents and spell == "cure blindness" then reagents = "1 water reagent, 1 runestone reagent" end
     if ended then expired = expired + 1 end
-    rows[#rows + 1] = {name = e.name, group = group, left = left, span = e.span,
+    rows[#rows + 1] = {name = e.name, group = group, left = left, span = e.span, facts = modifierText(e),
       expired = ended, command = command, action = action, reagents = reagents, pinned = pinned[e.name] == true,
       pending = (S.pending[e.name] or 0) > at}
   end
@@ -30795,9 +30851,10 @@ local function panelRow(i, parent)
   local base = "ovenAffectRow" .. i
   local box = Geyser.Container:new({name = base, x = 0, y = (i - 1) * ROW_HEIGHT,
     width = "100%", height = ROW_HEIGHT}, parent)
-  local U = { box = box, name = label(base .. "Name", 2, "48%", box),
-    timer = label(base .. "Timer", "49%", "23%", box, "AlignCenter"),
-    action = label(base .. "Action", "73%", "26%", box, "AlignCenter") }
+  local U = { box = box, name = label(base .. "Name", 2, "28%", box),
+    detail = label(base .. "Detail", "29%", "39%", box),
+    timer = label(base .. "Timer", "69%", "13%", box, "AlignCenter"),
+    action = label(base .. "Action", "83%", "16%", box, "AlignCenter") }
   U.action:setClickCallback(function() act(U.row) end)
   U.name:setClickCallback(function()
     local row = U.row
@@ -30845,19 +30902,26 @@ function M.affectPanelDraw()
       slot.toggle = always
       slot.name:resize("99%", ROW_HEIGHT)
       slot.name:setToolTip(always and "Toggle permanent and equipped effects" or group)
-      paint(slot.name, (always and (S.always and "▾ " or "▸ ") or "") .. group,
-        group == "Debuffs" and M.hex("minus") or group == "Buffs" and M.hex("plus") or M.hex("text"), M.hex("raised"))
+      paint(slot.name, (always and (S.always and "▾ " or "▸ ") or "") .. group .. "  ·  " .. #list,
+        group == "Debuffs" and M.hex("minus") or group == "Buffs" and M.hex("key") or M.hex("text"), M.hex("raised"))
+      slot.detail:hide()
       slot.timer:hide()
       slot.action:hide()
       if not always or S.always then
         for _, row in ipairs(list) do
           slot = nextRow()
           slot.row = row
-          slot.name:resize("47%", ROW_HEIGHT)
+          slot.name:resize("28%", ROW_HEIGHT)
           local title = row.name:gsub("^%l", string.upper)
+          local detail = table.concat(row.facts, " · ")
+          local help = detail ~= "" and (title .. "\n" .. table.concat(row.facts, "\n")) or title
           paint(slot.name, title .. (row.pinned and " ★" or ""), M.hex("text"), M.hex("surface"))
-          slot.name:setToolTip(title .. (row.group == "Buffs" and row.command and
-            (row.pinned and " · Click to unpin" or " · Click to pin for Reapply") or ""))
+          slot.name:setToolTip(help .. (row.group == "Buffs" and row.command and
+            (row.pinned and "\nClick to unpin" or "\nClick to pin for Reapply") or ""))
+          paint(slot.detail, detail ~= "" and detail or "—",
+            detail == "" and M.hex("dim") or M.hex(group == "Debuffs" and "minus" or "text"), M.hex("surface"))
+          slot.detail:setToolTip(detail ~= "" and help or "The game reported no modifier details")
+          slot.detail:show()
           local fg, fill = M.hex("dim"), M.hex("track")
           local time = row.expired and "Expired" or always and "Active" or "Unknown"
           if not row.expired and row.left and row.left > 0 then
@@ -30891,6 +30955,7 @@ function M.affectPanelDraw()
     slot.name:resize("99%", ROW_HEIGHT)
     slot.name:setToolTip("")
     paint(slot.name, S.synced and "No active effects" or "Click Sync to read affects", M.hex("dim"), M.hex("surface"))
+    slot.detail:hide()
     slot.timer:hide()
     slot.action:hide()
   end
@@ -30929,7 +30994,7 @@ function M.affectPanelToggle()
       return say("affects: this Mudlet build has no adjustable scroll window")
     end
     M.affectPanel = Adjustable.Container:new({ name = "ovenAffects", titleText = M.panelTitle("Affects"),
-      x = "-345px", y = "-485px", width = 330, height = 415, adjLabelstyle = M.PANEL_STYLE,
+      x = "-485px", y = "-485px", width = 470, height = 415, adjLabelstyle = M.PANEL_STYLE,
       titleTxtColor = M.hex("title") })
     M.panelPlace("ovenAffects", M.affectPanel)
     local inside = M.affectPanel.Inside or M.affectPanel
