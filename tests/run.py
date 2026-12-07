@@ -4559,6 +4559,52 @@ def map_mark_world_preview_preserves_exact_wilderness_steps():
 
 
 @test
+def world_route_keeps_completed_and_pending_legs_without_recalculating_paths():
+    o = Oven()
+    o.lua("""
+      MAPSTUB({[1]={}, [2]={}, [3]={}, [4]={}, [9]={}})
+      sbo.worldPos = function(id)
+        return {map = id == 9 and "Abyss" or "Alyria", x = id, y = 10}
+      end
+      getPath = function() error("drawing a route must reuse the planned path") end
+      sbo.isWildRoom = function() return true end
+      sbo.placeKey = function() return nil end
+      sbo.legStart = function() end
+      sbo.drawTripPanel = function() end
+      sbo.planLines = function() return {"route"}, {} end
+      sbo.sayPlan = function() end
+      sbo.worldDraw = function() end
+      sbo.mapRoom = 1
+      local wild = {kind="wild", from=1, to=2, dirs={"s","e"}, cost=2, n=2}
+      local run = {kind="run", from=2, to=3, name="rune", cost=2}
+      local ride = {kind="ride", from=3, to=9, cost=0, link={dest="Elsewhere",kind="balloon",cost=2500}}
+      local plan = {legs={wild,run,ride}, cost=4, gold=2500, seconds=30}
+      sbo.askTrip(plan, {9}, "The way")
+      local preview = sbo.worldRoute()
+      assert(#preview == 3 and preview[1].points[2].y == 11 and preview[1].points[3].x == 2)
+      assert(preview[2].run[2] == 3 and preview[3].run[2] == 9 and preview[3].mapOnly)
+      sbo.goAsk = nil
+      sbo.trip = {targets={9}, legs=0, used={}, rest={at=1,legs=plan.legs,cost=4,gold=2500}}
+      sbo.tripContinueInner()
+      local during = sbo.worldRoute()
+      assert(#during == 3 and during[1].run[2] == 3 and during[3].routeState == "active")
+      sbo.mapRoom = 2
+      sbo.tripContinueInner()
+      during = sbo.worldRoute()
+      assert(#during == 3 and during[1].routeState == "done" and during[3].run[2] == 3)
+      assert(during[3].routeState == "active")
+      sbo.mapRoom = 4
+      sbo.callTripPlanner = function()
+        return true, {legs={{kind="recall",from=4,to=9,cost=0,name="new route"}},cost=0,gold=0,seconds=3}
+      end
+      sbo.tripContinueInner()
+      during = sbo.worldRoute()
+      assert(#during == 2 and during[1].routeState == "done")
+      assert(during[2].run[1] == 4 and during[2].run[2] == 9 and during[2].routeState == "active")
+    """)
+
+
+@test
 def quest_mark_reveals_local_room_from_world_map():
     o = Oven()
     o.lua("""

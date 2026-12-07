@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.238"
+M.version = "1.99.239"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -17815,6 +17815,7 @@ function M.worldRoute()
   local segs = {}
   local A = M.goAsk
   if A and os.time() - A.at <= 60 then return A.route or {} end
+  if M.trip and M.trip.worldRoute then return M.trip.worldRoute end
   local w = M.walk
   if w and w.path then
     local rest = {}
@@ -17845,7 +17846,7 @@ local function bgr(r, g, b) return string.char(b, g, r) end
 local RGB = { black = "\0\0\0" }
 RGB.you, RGB.youIn = bgr(255, 255, 255), bgr(230, 40, 40)
 RGB.friend, RGB.route, RGB.run = bgr(60, 230, 240), bgr(255, 230, 30), bgr(255, 160, 30)
-RGB.leg = bgr(100, 255, 145)
+RGB.leg, RGB.completed = bgr(100, 255, 145), bgr(143, 133, 92)
 -- (signposts: violet, outlined in black - no terrain is that colour, and white is you and the snow)
 RGB.found, RGB.sign = bgr(255, 60, 200), bgr(170, 90, 255)
 RGB.under = bgr(60, 150, 255)   -- a route's part on the layer below (or above)
@@ -17999,7 +18000,7 @@ function M.worldDrawNow()
   v.cx, v.cy = v.cx or math.floor(img.w / 2), v.cy or math.floor(img.h / 2)
   v.map = mapName
   local route = M.worldRoute()
-  local legRoom = M.trip and M.trip.routeTo
+  local legRoom = M.trip and not M.trip.worldRoute and M.trip.routeTo
   -- (the game's own loud colours are dimmed under a route or search hits so they stand out; the natural ones
   -- don't need it)
   local mute = M.worldColourMode() == "game" and ((M.worldFound and #M.worldFound > 0) or #route > 0 or legRoom ~= nil)
@@ -18094,27 +18095,37 @@ function M.worldDrawNow()
     local p = at(id)
     if p then M.worldPaint(rows, outW, p.x, p.y, dot + 9, p.other and RGB.under or RGB.black); M.worldPaint(rows, outW, p.x, p.y, dot + 6, RGB.found) end
   end
-  -- the route
+  -- Paint completed legs first and the active leg last.
   for _, seg in ipairs(route) do
-    if seg.walk then
-      for _, r in ipairs(seg.walk) do
-        local p = at(r)
-        if p then M.worldPaint(rows, outW, p.x, p.y, math.max(zoom, 2), p.other and RGB.under or RGB.route) end
+    local state = seg.routeState
+    local colour = state == "active" and RGB.leg or state == "done" and RGB.completed
+    if seg.points or seg.walk then
+      local function paint(p)
+        if p and visible(p.x, p.y) then
+          M.worldPaint(rows, outW, p.x, p.y, math.max(zoom, 2), colour or (p.other and RGB.under or RGB.route))
+        end
       end
+      for _, p in ipairs(seg.points or {}) do if p.map == mapName then paint(p) end end
+      for _, r in ipairs(seg.walk or {}) do paint(at(r)) end
     elseif seg.run then
       local a, b = at(seg.run[1]), at(seg.run[2])
-      if a and b and crossesView(a.x, a.y, b.x, b.y) then
+      local ink = colour or RGB.run
+      if a and b and a.map == b.map and (not seg.mapOnly or a.map == mapName)
+          and crossesView(a.x, a.y, b.x, b.y) then
         local k = 0
         local stride = math.max(1, math.floor(3 / math.max(zoom, 0.25)))
         local dash = math.max(1, math.ceil(5 / zoom))
         line(a.x, a.y, b.x, b.y, function(x, y)
           k = k + 1
-          local visible = seg.dashed and (k - 1) % (2 * dash) < dash
+          local draw = seg.dashed and (k - 1) % (2 * dash) < dash
             or not seg.dashed and (k % stride == 0 or zoom >= 2)
-          if visible then
-            M.worldPaint(rows, outW, x, y, math.max(zoom, 2), RGB.run)
-          end
+          if draw and visible(x, y) then M.worldPaint(rows, outW, x, y, math.max(zoom, 2), ink) end
         end)
+        if visible(b.x, b.y) then M.worldPaint(rows, outW, b.x, b.y, dot, ink) end
+      else
+        -- A transfer between maps has an endpoint on each map and no shared line.
+        if a and a.map == mapName and visible(a.x, a.y) then M.worldPaint(rows, outW, a.x, a.y, dot, ink) end
+        if b and b.map == mapName and visible(b.x, b.y) then M.worldPaint(rows, outW, b.x, b.y, dot, ink) end
       end
     end
   end
@@ -21197,40 +21208,82 @@ end
 
 function M.askTrip(plan, targets, title, resume, arrived, goalName)
   local lines, tail = M.planLines(plan)
-  M.goAsk = { id = targets, at = os.time(), started = now(), trip = true, route = M.planRoute(plan),
+  local overlay = {}
+  for _, segment in ipairs(resume and resume.worldDone or {}) do overlay[#overlay + 1] = segment end
+  for _, segment in ipairs(M.planRoute(plan, false, resume and resume.worldGeometry)) do overlay[#overlay + 1] = segment end
+  M.goAsk = { id = targets, at = os.time(), started = now(), trip = true, route = overlay,
               approval = M.tripApproval(plan), plan = plan, resume = resume, lines = lines, arrived = arrived or (resume and resume.arrived),
               goalName = goalName or (resume and resume.goalName) }
   if M.worldDraw then pcall(M.worldDraw) end
   M.sayPlan(title, lines, tail, "y to go, n to stay")
 end
--- a plan as world-map pieces (drawn while Oven asks): its walks on the map and its runs
-function M.planRoute(plan, preview)
-  local segs = {}
-  for _, leg in ipairs(plan.legs) do
-    local pd, pp
-    if leg.kind == "walk" then pd, pp = M.legPath(leg) end
-    if leg.kind == "walk" and (pd or getPath(leg.from, leg.to)) then
-      local rooms = {}
-      for i, r in ipairs(pp or speedWalkPath) do rooms[i] = tonumber(r) end
-      segs[#segs + 1] = { walk = rooms }
-    elseif preview and leg.kind == "wild" and leg.dirs then
-      local start = M.worldPos(leg.from)
-      if start then
-        local x, y, rooms = start.x, start.y, {}
-        for _, dir in ipairs(leg.dirs) do
-          local step = M.WILD_STEP[dir]
-          x, y = x + step[1], y + step[2]
-          rooms[#rooms + 1] = M.cellRoom(start.map, x, y)
+-- One segment per leg, using the path already computed by the planner.
+local function legMapSegment(leg, mark)
+  local from, to = leg.from, leg.to
+  if leg.kind == "walk" then
+    local _, rooms = M.legPath(leg)
+    if mark and not rooms and getPath(from, to) then rooms = speedWalkPath end
+    if rooms then
+      local segment = mark and { walk = {} } or { points = {} }
+      local last
+      local function add(room)
+        if mark then
+          segment.walk[#segment.walk + 1] = room
+        else
+          local p = M.worldPos(room)
+          if p and (not last or p.map ~= last.map or p.x ~= last.x or p.y ~= last.y) then
+            segment.points[#segment.points + 1], last = p, p
+          end
         end
-        segs[#segs + 1] = { walk = rooms, overland = true }
       end
-    elseif leg.kind == "run" or leg.kind == "wild" then
-      segs[#segs + 1] = { run = { leg.from, leg.to }, dashed = preview }
-    elseif preview then
-      segs[#segs + 1] = { walk = { leg.to } }
+      if not mark then add(from) end
+      for _, room in ipairs(rooms) do add(tonumber(room)) end
+      return segment
+    end
+  elseif leg.kind == "wild" and leg.dirs then
+    local start = M.worldPos(from)
+    if start then
+      local x, y = start.x, start.y
+      local segment = mark and { walk = {}, overland = true } or { points = { start } }
+      for _, dir in ipairs(leg.dirs) do
+        local step = M.WILD_STEP[dir]
+        if not step then break end
+        x, y = x + step[1], y + step[2]
+        if mark then
+          segment.walk[#segment.walk + 1] = M.cellRoom(start.map, x, y)
+        else
+          segment.points[#segment.points + 1] = { map = start.map, x = x, y = y }
+        end
+      end
+      return segment
     end
   end
-  return segs
+  if mark and leg.kind ~= "run" and leg.kind ~= "wild" then return { walk = { to } } end
+  return { run = { from, to }, dashed = true, mapOnly = not mark }
+end
+
+function M.planRoute(plan, mark, cache)
+  local segments = {}
+  for i, leg in ipairs(plan.legs) do
+    local key = leg.fallback or leg
+    local segment = cache and cache[key] or legMapSegment(key, mark)
+    if cache then cache[key] = segment end
+    segments[i] = segment
+  end
+  return segments
+end
+
+function M.updateTripWorldRoute(T, legs)
+  T.worldGeometry = T.worldGeometry or setmetatable({}, { __mode = "k" })
+  local segments = M.planRoute({ legs = legs }, false, T.worldGeometry)
+  local first = segments[1]
+  T.worldCurrent = { walk = first.walk, points = first.points, run = first.run, dashed = first.dashed,
+    mapOnly = first.mapOnly, routeState = "active" }
+  T.worldCurrentTo = legs[1].to
+  T.worldRoute = {}
+  for _, segment in ipairs(T.worldDone or {}) do T.worldRoute[#T.worldRoute + 1] = segment end
+  for i = 2, #segments do T.worldRoute[#T.worldRoute + 1] = segments[i] end
+  T.worldRoute[#T.worldRoute + 1] = T.worldCurrent
 end
 
 function M.markRouteLight(id)
@@ -24133,6 +24186,14 @@ function M.tripContinueInner()
     return M.walkDirs(dirs, function() if M.trip == T then M.tripContinue() end end)
   end
   local here = M.mapRoom
+  if T.worldCurrent then
+    if here and here == T.worldCurrentTo then
+      T.worldDone = T.worldDone or {}
+      T.worldCurrent.routeState = "done"
+      T.worldDone[#T.worldDone + 1] = T.worldCurrent
+    end
+    T.worldCurrent, T.worldCurrentTo = nil, nil
+  end
   for _, t in ipairs(T.targets) do
     if tonumber(t) == here then
       M.trip = nil
@@ -24277,6 +24338,7 @@ function M.tripContinueInner()
     if T.routeTo == here and T.route then T.routeDone[#T.routeDone + 1] = T.route[1] end
     local open = not T.route
     T.routeTo, T.route = leg.to, route
+    M.updateTripWorldRoute(T, shown)
     M.drawTripPanel(T, open)
   end)
   -- the rest, kept for when this leg's done - when where it ends is certain (not a run whose end isn't learned, not
@@ -24543,6 +24605,7 @@ function M.legStart(leg, T)
             if not T.route then return end
             local lines = M.planLines({ legs = { leg.fallback }, cost = leg.fallback.cost or 0 }, true)
             T.routeTo, T.route[1] = leg.fallback.to, lines[1]
+            T.worldCurrentTo = leg.fallback.to
             M.drawTripPanel(T)
           end)
           return M.legStart(leg.fallback, T)
@@ -25032,6 +25095,7 @@ function M.goAnswer(cmd)
   end
   if A.arrived then A.arrived() end
   if A.resume then M.finishRoute("Stopped") end
+  if M.mapMode == "world" then M.worldDraw() end
   if c == "n" or c == "no" then tempTimer(0, function() say("staying put") end); return true end
   return false   -- anything else: the question's dropped, and the command goes as usual
 end
