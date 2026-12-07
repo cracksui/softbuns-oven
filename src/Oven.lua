@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.254"
+M.version = "1.99.255"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -15529,10 +15529,13 @@ function M.onLineWork()
   cap.plain[#cap.plain + 1] = line
   cap.decho[#cap.decho + 1] = selectionDecho() or line   -- keeps the game's colours
   if cap.gag then deleteLine() end
+  if cap.kind == "affects" and trim(line):match("^%[AFFECTS%-LIST[%w%-]*%]$") then
+    return M.finish("affects-end")
+  end
   if cap.idleTimer then killTimer(cap.idleTimer) end
   cap.idleTimer = tempTimer(M.cfg.idle, function() M.finish("idle") end)
   -- (help pages and the class analyses Oven reads for itself run long: they get room)
-  local long = cap.kind == "help" or (cap.kind == "skills" and (cap.quiet or cap.skillTable))
+  local long = cap.kind == "help" or cap.kind == "affects" or (cap.kind == "skills" and (cap.quiet or cap.skillTable))
   if #cap.plain >= (long and 2000 or M.cfg.maxLines) then M.finish("maxlines") end
 end
 
@@ -30593,7 +30596,8 @@ local selfSpells = {
   armor = true, levitation = true, glacierskin = true, ["keen insight"] = true,
   ["mental clarity"] = true, ["sense life"] = true, phalanx = true, goliath = true,
   ["spell shield"] = true, ["protection from evil"] = true, ["protection from good"] = true,
-  ["enhanced strength"] = true,
+  ["enhanced strength"] = true, ["stone skin"] = true, ["pass door"] = true,
+  bless = true, shield = true, haste = true, sanctuary = true,
 }
 local ROW_HEIGHT = 24
 local GAME_MINUTE = 15 -- the recording shows 56 affect minutes elapsing in 14 wall-clock minutes
@@ -30716,7 +30720,13 @@ function M.affectPanelRead(lines)
     end
   end
   if not valid then return false end
-  S.effects, S.synced = fresh, true
+  local count, timed = 0, 0
+  for _, row in pairs(fresh) do
+    count = count + 1
+    if row.deadline then timed = timed + 1 end
+  end
+  S.effects, S.synced, S.syncError = fresh, true, nil
+  S.readAt, S.readCount, S.readTimed = at, count, timed
   M.affectPanelDraw()
   return true
 end
@@ -30823,17 +30833,31 @@ end
 function M.affectPanelSync()
   local S = state()
   if S.syncing then return end
-  if M.quietNext or M.cap or M.busyWhy(M.lastStatusPrompt) then
-    return say("affects: use Sync when your current action finishes")
+  local reason
+  if M.quietNext or M.cap then
+    reason = "Another game reply is being read"
+  else
+    local status = G("char.status")
+    local playing = type(status) == "table" and status.state == "playing" and M.capRoomNow()
+    if not playing and not M.inGame(M.lastStatusPrompt or M.lastPromptText) then reason = "Connect to Materia Magica first" end
   end
-  S.syncing = true
+  if reason then
+    S.syncError = reason
+    M.affectPanelDraw()
+    if not M.affectPanel or M.affectPanel.hidden then say("affects: " .. reason) end
+    return
+  end
+  S.syncing, S.syncError = true, nil
   M.affectPanelDraw()
   M.quietly("aff all", "affects", function(lines)
     if M.affectPanelState ~= S then return end
     S.syncing = nil
     if not M.affectPanelRead(lines) then
+      S.syncError = "No affect list received · try Sync again"
       M.affectPanelDraw()
-      say("affects: the game did not return an affect list")
+      if not M.affectPanel or M.affectPanel.hidden then say("affects: " .. S.syncError) end
+    elseif not M.affectPanel or M.affectPanel.hidden then
+      say(("affects: synced %d · %d timed"):format(S.readCount, S.readTimed))
     end
   end)
 end
@@ -30883,6 +30907,13 @@ function M.affectPanelDraw()
   if not M.affectPanel or M.affectPanel.hidden then return end
   local U = M.affectPanelUI
   paint(U.sync, S.syncing and "Reading…" or "Sync", M.hex("title"), M.hex("surface"), M.hex("rule"))
+  local status = "Click Sync to read your effects"
+  if S.syncError then status = S.syncError
+  elseif S.syncing then status = "Reading affects from the game…"
+  elseif S.readAt then
+    status = ("Synced %s · %d effects · %d timed"):format(os.date("%H:%M", S.readAt), S.readCount, S.readTimed)
+  end
+  paint(U.status, status, M.hex(S.syncError and "minus" or "dim"), M.hex("surface"))
   local groups = { Debuffs = {}, Buffs = {}, ["Other effects"] = {}, ["Always active"] = {} }
   for _, row in ipairs(rows) do table.insert(groups[row.group], row) end
   local n = 0
@@ -30998,11 +31029,12 @@ function M.affectPanelToggle()
       titleTxtColor = M.hex("title") })
     M.panelPlace("ovenAffects", M.affectPanel)
     local inside = M.affectPanel.Inside or M.affectPanel
+    local status = label("ovenAffectsStatus", 2, "75%", inside)
     local sync = label("ovenAffectsSync", "-76px", 70, inside, "AlignCenter")
     sync:setClickCallback(M.affectPanelSync)
     local scroll = Geyser.ScrollBox:new({ name = "ovenAffectsScroll", x = 0, y = ROW_HEIGHT + 4,
       width = "100%", height = "-1px" }, inside)
-    M.affectPanelUI = { sync = sync, scroll = scroll, rows = {} }
+    M.affectPanelUI = { status = status, sync = sync, scroll = scroll, rows = {} }
   end
   M.affectPanel:show()
   M.affectPanelClock()

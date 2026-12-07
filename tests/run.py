@@ -3107,6 +3107,47 @@ def affects_badge_opens_single_line_rows_and_confirms_actions_from_game():
 
 
 @test
+def affects_sync_reads_the_game_reply_and_reports_when_no_timers_are_present():
+    o = Oven()
+    o.lua("""
+      local panel = sbo.affectPanelToggle
+      SENT_AFFECTS = 0
+      send = function(command)
+        if command == "aff all" then
+          SENT_AFFECTS = SENT_AFFECTS + 1
+          sbo.onSend(nil, command)
+        end
+      end
+      panel()
+      assert(SENT_AFFECTS == 0 and sbo.affectPanelUI.status.text:find("Connect"))
+      gmcp.char = {status = {state = "playing", enemy = "a dragon"}}
+      gmcp.room = {info = {num = "123"}}
+      sbo.affectPanelUI.sync.click()
+      sbo.affectPanelUI.sync.click()
+      assert(SENT_AFFECTS == 1 and sbo.cap.quiet and sbo.affectPanelUI.status.text:find("Reading"))
+    """)
+    o.feed("Displaying all affects and modifiers.",
+           "You are affected by the following:",
+           "Spell: stone skin - Level 107, modifies ar by 3.",
+           "Equipped Item 'a ring' is enchanted with:",
+           "Magic: armor - Level 120, grants skill at 75%.",
+           "[AFFECTS-LIST-ALL]")
+    o.lua("""
+      assert(not sbo.cap)
+      runTimers()
+      assert(sbo.affectPanelUI.status.text:find("2 effects · 0 timed", 1, true))
+      local rows = sbo.affectPanelRows(os.time())
+      assert(rows[1].name == "stone skin" and rows[1].group == "Buffs" and rows[1].facts[1] == "+3 AR")
+      assert(rows[2].group == "Always active")
+      sbo.affectPanelUI.sync.click()
+      sbo.finish("maxtime")
+      runTimers()
+      assert(SENT_AFFECTS == 2 and sbo.affectPanelUI.status.text:find("No affect list received"))
+      assert(#sbo.affectPanelRows(os.time()) == 2)
+    """)
+
+
+@test
 def aff_all_formats_gear_enchantments_and_extra_modifiers():
     o = Oven()
     o.lua('sbo.cfg.promptPattern = "<%d+hp"')
@@ -3132,8 +3173,10 @@ def aff_all_formats_gear_enchantments_and_extra_modifiers():
            "Total of 2 enchantments.",
            "[AFFECTS-LIST-ALL]")
     o.lua(r"""
-      assert(#sbo.cap.plain == 19, #sbo.cap.plain)
-      local rows = sbo.formatters.affects(sbo.cap.plain, 80)
+      assert(not sbo.cap)
+      local cap = sbo.history[#sbo.history]
+      assert(#cap.plain == 19, #cap.plain)
+      local rows = sbo.formatters.affects(cap.plain, 80)
       local text = {}
       for _, row in ipairs(rows) do
         local parts = {}
