@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.244"
+M.version = "1.99.245"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -20893,6 +20893,7 @@ function M.routeSnapshotQuery(request, done)
     table.sort(blocked)
     return "terrain " .. id .. "|" .. table.concat(costs, " ") .. "|" .. table.concat(blocked, " ")
       .. "|" .. table.concat(road, " ") .. "|" .. table.concat(land, " ")
+      .. "|" .. string.format("%.17g", M.tripWaterBudget() or -1)
   end
   local function plan()
     M.routeWorkerRequest(request.line, function(line, _, reason)
@@ -21077,7 +21078,7 @@ function M.routeSnapshotDecode(reply, S, here, targets, recall, age, noSailing)
         cells[#cells + 1] = cell
       end
       if #leg.dirs ~= n or x ~= q.x or y ~= q.y then return end
-      local water = M.wildWaterTiles(cells, dry)
+      local water = M.wildWaterTiles(cells, dry, grid)
       if not water then return end
       leg.vessel = water > 0
     elseif kind == "Step" or kind == "Portal" then
@@ -22686,11 +22687,11 @@ function M.sailingTerrain(terrain)
   return terrain == "salt water" or terrain == "deep water" or (terrain and terrain:find("ocean", 1, true))
 end
 
--- GMCP calls both surf and ocean "salt water"; blue water is the deep band.
+-- Open ocean is what the game names so. Blue "salt water" isn't: walked on foot (the only way to Hellbent's
+-- gate crosses it), and the game refuses water you can't walk ("You need a sailing vessel": sailingRefused).
+-- The look and the bitmap colour are kept for drawing only (2026-12-07). The look argument stays for callers.
 function M.openOcean(terrain, look)
-  return terrain == "deep water" or (terrain and terrain:find("ocean", 1, true))
-    or (terrain == "salt water" and look and (look.color == "|B" or look.col == "|B")
-      and look.sym == "~")
+  return terrain == "deep water" or (terrain and terrain:find("ocean", 1, true)) and true or false
 end
 
 function M.openOceanColour(hex, terrain, look)
@@ -23090,15 +23091,26 @@ M.TRIP_BRIDGE_STEPS = 280
 M.TRIP_BRIDGE_ATTEMPTS = 6
 M.TRIP_WATER_TILES = 16
 
--- A short crossing ends on dry land. Count all water tiles in the leg. It may start in the water: only where you
--- already are, afloat (a crossing stopped at open ocean) - the way back to shore; a dry start ruled that out and
--- left only recall (2026-12-06)
-function M.wildWaterTiles(path, dry)
-  local count = 0
+-- A crossing ends on dry land; it may start in the water (afloat where a walk stopped: the way back to shore).
+-- How far: what a rested stamina bar pays for, from the start of the walk to its last water tile - you rest on
+-- land before a walk, never in the water (2026-12-07: Hellbent's gate is 47 water tiles out, ~1200 of 1600 st).
+-- Max stamina not known yet, or no costs to count: 16 water tiles. The count of water tiles is returned.
+function M.tripWaterBudget()
+  local mx = M.stMax()
+  return mx and mx > 0 and mx * M.TRIP_WATER_SHARE or nil
+end
+M.TRIP_WATER_SHARE = 0.9
+
+function M.wildWaterTiles(path, dry, grid)
+  local budget = grid and M.tripWaterBudget()
+  local count, spent, upToWater = 0, 0, 0
   for i = 2, #path do
+    spent = spent + (budget and grid.cost(path[i]) or 0)
     if not dry.cost(path[i]) then
-      count = count + 1
-      if count > M.TRIP_WATER_TILES then return nil end
+      count, upToWater = count + 1, spent
+      if budget then
+        if upToWater > budget then return nil end
+      elseif count > M.TRIP_WATER_TILES then return nil end
     end
   end
   if count > 0 and not dry.cost(path[#path]) then return nil end
@@ -23130,7 +23142,7 @@ local function shortWildPath(G, dry, x0, y0, x1, y1, stats, limit)
     local score
     score, seg, expanded = M.astar(w, h, function(i) return weighted(G, i) end, from, to, 1, (limit + 1)^2, G.moves)
   end
-  local water = seg and M.wildWaterTiles(seg, dry)
+  local water = seg and M.wildWaterTiles(seg, dry, G)
   if seg and not water then
     if not dry.cost(to) then return end
     local _, alternative, extra = M.astar(w, h, function(i) return weighted(dry, i) end, from, to, 1, (limit + 1)^2, G.moves)

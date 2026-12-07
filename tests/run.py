@@ -5053,9 +5053,11 @@ def templeton_walk_stops_at_open_ocean():
       end
       sbo.gridBlocked = function() return {} end
       sbo.cfg.world = {
-        terrain = {["00ffff"] = "salt water", ["0000ff"] = "salt water"},
+        terrain = {["00ffff"] = "salt water", ["0000ff"] = "deep water"},
         look = {["00ffff"] = {sym = "~", col = "|C"}, ["0000ff"] = {sym = "~", col = "|B"}}
       }
+      -- open ocean is what the game names so; blue salt water is walked (Hellbent's gate is across it)
+      assert(not sbo.openOcean("salt water", {sym = "~", col = "|B"}) and sbo.openOcean("deep water"))
       local G = sbo.gridCosts("Alyria")
       assert(G.cost(0) and not G.cost(1))
       assert(not sbo.gridLegDirs("Alyria", 0, 0, 1, 0))
@@ -5071,12 +5073,12 @@ def templeton_walk_stops_at_open_ocean():
       assert(#sent == 0 and FAILURE:find("map double-click", 1, true))
 
       -- An unlearned bitmap color permits the first ocean step, until live GMCP reveals it.
-      sbo.cfg.world.look["0000ff"] = nil
+      sbo.cfg.world.look["0000ff"], sbo.cfg.world.terrain["0000ff"] = nil, nil
       speedWalkTo = goal
       sbo.doSpeedWalk()
       arrive(surf, "salt water", "|C", "true")
       assert(#sent == 2 and sbo.walk)
-      arrive(ocean, "salt water", "|B", "true")
+      arrive(ocean, "deep water", "|B", "true")
       assert(#sent == 2 and not sbo.walk and FAILURE:find("#" .. ocean, 1, true))
 
       arrive(road, "paved road", "|D", "true")
@@ -5084,7 +5086,7 @@ def templeton_walk_stops_at_open_ocean():
       sbo.walkDirs({"nw", "nw", "nw"})
       sbo.dirWalk.wildOnly = true
       arrive(surf, "salt water", "|C", "true")
-      arrive(ocean, "salt water", "|B", "true")
+      arrive(ocean, "deep water", "|B", "true")
       assert(#sent == 4 and not sbo.trip and not sbo.dirWalk and FAILURE:find("sbo go", 1, true))
     """)
 
@@ -7023,6 +7025,26 @@ def crossing_back_to_shore_from_the_water():
     eq(o.ev("sbo.wildWaterTiles({0, 1, 2, 3, 4, 5, 6, 7}, DRY)"), 5, "from the water to the shore: 5 water tiles")
     eq(o.ev("sbo.wildWaterTiles({7, 6, 5, 4}, DRY)"), None, "from the shore out to sea: not a crossing")
     eq(o.ev("sbo.wildWaterTiles({6, 5, 4, 7}, DRY)"), 2, "shore to shore, as before")
+
+
+@test
+def crossing_length_comes_from_stamina():
+    # 2026-12-07: Hellbent's gate is 47 water tiles out - a crossing is as long as a rested stamina bar allows
+    # (from the start of the walk to its last water tile), not 16 tiles
+    o = Oven()
+    o.lua("""
+      DRY = { cost = function(c) return (c == 0 or c >= 49) and 1 or nil end }
+      GRID = { cost = function(c) return 25 end }
+      PATH = {}
+      for i = 0, 50 do PATH[#PATH + 1] = i end   -- shore, 48 water tiles, shore
+      sbo.stMax = function() return 1600 end
+    """)
+    eq(o.ev("sbo.wildWaterTiles(PATH, DRY, GRID)"), 48, "48 tiles at 25 st: 1200 of a 1440 budget")
+    eq(o.ev("sbo.wildWaterTiles(PATH, DRY)"), None, "no costs given: still 16 tiles")
+    o.lua("sbo.stMax = function() return 1200 end")
+    eq(o.ev("sbo.wildWaterTiles(PATH, DRY, GRID)"), None, "a smaller bar: too far")
+    o.lua("sbo.stMax = function() return nil end")
+    eq(o.ev("sbo.wildWaterTiles(PATH, DRY, GRID)"), None, "max stamina not known: 16 tiles")
 
 
 @test
