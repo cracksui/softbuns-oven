@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.252"
+M.version = "1.99.253"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -10969,10 +10969,7 @@ function M.barHeight()
 end
 
 function M.layoutBar()
-  if not M.bar or not M.cfg.bar then
-    if M.affectBadge then M.affectBadge:hide() end
-    return
-  end
+  if not M.bar or not M.cfg.bar then return end
   local W, H = getMainWindowSize()
   local left, right = 0, 0
   local ok, b = pcall(getBorderSizes)
@@ -11016,8 +11013,8 @@ function M.layoutBar()
   end
   local inset = below and 0 or stopWidth
   M.bar:move(left + inset, barY)
-  local affectsWidth = M.affectBadgeLayout(W - right, barY, h, W - left - right - inset)
-  M.bar:resize(W - left - right - inset - affectsWidth, h)
+  M.bar:resize(W - left - right - inset, h)
+  M.affectPanelClock()
   if combatOn then
     M.cbar:show(); M.cbar:move(left, barY - h); M.cbar:resize(W - left - right, h)
   elseif M.cbar then
@@ -11107,7 +11104,7 @@ function M.showBar(on)
   else
     if M.bar then M.bar:hide() end
     if M.sbar then M.sbar:hide() end
-    if M.affectBadge then M.affectBadge:hide() end
+    M.barAffectsRange = nil
     M.hideBarStop()
     if M.sessTimer then killTimer(M.sessTimer); M.sessTimer = nil end
     if M.topTaken then setBorderTop(M.baseTop or 0); M.topTaken = nil end
@@ -11332,9 +11329,12 @@ function M.applyBarBg()
 end
 
 -- characters across the bar
-local function barCols()
+function M.barCellWidth()
   local okF, cw = pcall(calcFontSize, M.barFontSize(), (pcall(getFont) and getFont()) or nil)
-  cw = (okF and tonumber(cw)) or 8
+  return (okF and tonumber(cw)) or 8
+end
+local function barCols()
+  local cw = M.barCellWidth()
   local okW, w = pcall(function() return M.bar:get_width() end)
   return math.max(40, math.floor((((okW and tonumber(w)) or 800) - 10) / cw))
 end
@@ -11584,8 +11584,20 @@ function M.roomFlagSegs(promptTags)
   return out
 end
 
+function M.barAffectsText()
+  local counts = M.affectCounts or {}
+  if not counts.synced then return "Affects", C.slot end
+  local tone = counts.debuffs > 0 and C.minus or counts.expired > 0 and C.title or C.slot
+  return ("Affects %d exp · %d deb"):format(counts.expired, counts.debuffs), tone
+end
+
 function M.drawBar()
   if not M.bar or not M.bar.rawEcho then return end
+  M.barAffectsRange = nil
+  local affects, affectsColor = M.barAffectsText()
+  local function placeAffects(start)
+    M.barAffectsRange = {first = start, last = start + ulen(affects)}
+  end
   local action, detail, color = M.actionStatus()
   local activity = M.actionSegs(action, detail, color)
   M.barActionKey = action and (action .. ":" .. (detail or "") .. ":" .. (color or ""))
@@ -11593,8 +11605,14 @@ function M.drawBar()
   if not p or M.cfg.barMode == "raw" or #p.vals == 0 then
     -- drop the game's (black) text background so the bar's tint shows through
     local d = (M.lastPromptDecho or M.lastPromptText or ""):gsub("<(%d+,%d+,%d+):[%d,]+>", "<%1>")
-    if activity then addAll(activity, M.versionTag()) end
-    barEcho(d, nil, activity and M.segsToDecho({ activity })[1])
+    local plain = M.lastPromptText or ""
+    if ulen(plain) + ulen(affects) + 23 < barCols() then
+      placeAffects(ulen(plain) + 3)
+      d = d .. M.segsToDecho({{{C.dim, "   "}, {affectsColor, affects}}})[1]
+    end
+    activity = activity or {}
+    addAll(activity, M.versionTag())
+    barEcho(d, nil, M.segsToDecho({ activity })[1])
     return
   end
   M.cfg.maxes = M.cfg.maxes or {}
@@ -11686,6 +11704,8 @@ function M.drawBar()
     fixed = fixed + #v[1] + 2 + #(tostring(v[2]) .. "/" .. tostring(mx or v[2])) + 3
   end
   local cols = barCols()
+  local showAffects = fixed + ulen(affects) + 24 + #p.vals * 3 < cols
+  if showAffects then fixed = fixed + ulen(affects) + 3 end
   local room = math.floor((cols - fixed) / math.max(1, #p.vals))
   local gw = math.max(3, math.min(M.cfg.barWidth or 10, room))
   local head = segs
@@ -11703,6 +11723,11 @@ function M.drawBar()
     end
     -- aboard a ship: right after your pools, where your mount's stamina goes when you ride
     if p.ship then addAll(out, M.shipSegs(p.ship, gwidth)) end
+    if showAffects then
+      placeAffects(segLen(out))
+      out[#out + 1] = { affectsColor, affects }
+      out[#out + 1] = { C.dim, "   " }
+    end
     addAll(out, tail)
 
     if p.rest ~= "" then out[#out + 1] = { C.text, "   " .. p.rest } end
@@ -30178,9 +30203,11 @@ end
 -- a click on the bar: on the version tag (right end) = sbo version update
 function M.barClick(ev)
   if type(ev) ~= "table" or not ev.x or not M.bar then return end
-  local font = (pcall(getFont) and getFont()) or "monospace"
-  local ok, cw = pcall(calcFontSize, M.barFontSize(), font)
-  cw = (ok and tonumber(cw)) or 8
+  local cw = M.barCellWidth()
+  local bounds = M.barAffectsRange
+  if bounds and ev.x >= 4 + bounds.first * cw and ev.x < 4 + bounds.last * cw then
+    return M.affectPanelToggle()
+  end
   local tagW = (ulen(" [v" .. M.version .. " ✓]") + 2 + (M.helpFetch and 2 or 0)) * cw + 6
   local w = M.bar:get_width()
   if ev.x < w - tagW then return end
@@ -30788,16 +30815,13 @@ local function panelRow(i, parent)
 end
 
 function M.affectPanelDraw()
-  if not M.affectPanel and not M.affectBadge then return end
   local S = state()
   local rows, expired, debuffs = M.affectPanelRows(os.time())
-  if M.affectBadge then
-    local caption = "Affects · Sync"
-    if S.synced or #rows > 0 then
-      caption = (M.affectBadge.compact and "%d exp · %d deb" or "%d expired · %d debuffs"):format(expired, debuffs)
-    end
-    local tone = debuffs > 0 and M.hex("minus") or expired > 0 and M.hex("title") or M.hex("text")
-    paint(M.affectBadge, caption, tone, M.hex("surface"), M.hex("rule"))
+  local synced = S.synced or #rows > 0
+  local prev = M.affectCounts
+  if not prev or prev.expired ~= expired or prev.debuffs ~= debuffs or prev.synced ~= synced then
+    M.affectCounts = {expired = expired, debuffs = debuffs, synced = synced}
+    if M.cfg.bar and M.bar then M.drawBar() end
   end
   if not M.affectPanel or M.affectPanel.hidden then return end
   local U = M.affectPanelUI
@@ -30925,33 +30949,10 @@ function M.affectPanelClock()
   if not M.affectClock then M.affectClock = tempTimer(1, function() pcall(M.affectPanelDraw) end, true) end
 end
 
-function M.affectBadgeLayout(rightEdge, y, height, available)
-  local width = math.max(146, math.ceil(M.barFontSize() * 16))
-  local compact = available < width + 300
-  if compact then width = 103 end
-  if available < width + 160 then
-    if M.affectBadge then M.affectBadge:hide() end
-    return 0
-  end
-  if not M.affectBadge then
-    M.affectBadge = label("ovenAffectsBadge", 0, width, nil, "AlignCenter")
-    M.affectBadge:setClickCallback(M.affectPanelToggle)
-    M.affectBadge:setToolTip("Open or close the Affects list")
-    M.affectBadge:setCursor("PointingHand")
-  end
-  M.affectBadge.compact = compact
-  M.affectBadge:move(rightEdge - width, y)
-  M.affectBadge:resize(width, height)
-  M.affectBadge:show()
-  M.affectPanelClock()
-  M.affectPanelDraw()
-  return width
-end
 end)() end
 
 function M.teardown()
   if M.affectClock then killTimer(M.affectClock); M.affectClock = nil end
-  if M.affectBadge then M.affectBadge:hide() end
   M.affectPanelClose()
   M.questShopPending = nil
   M.stopHerbalEat()
@@ -31015,7 +31016,6 @@ function M.init()
         for _, c in ipairs(M.questCards or {}) do c:hide() end
         for _, labs in pairs(M.questLines or {}) do for _, lab in ipairs(labs) do M.hideQuestLine(lab) end end
         if M.mapPanel then M.mapPanel:hide() end
-        if M.affectBadge then M.affectBadge:hide() end
         if M.bar then M.bar:hide(); setBorderBottom(0) end
         if M.sbar then M.sbar:hide() end
         if M.topTaken then setBorderTop(M.baseTop or 0); M.topTaken = nil end

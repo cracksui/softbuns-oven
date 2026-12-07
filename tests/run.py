@@ -3062,9 +3062,17 @@ def affects_badge_opens_single_line_rows_and_confirms_actions_from_game():
       assert(rows[1].name == "blindness" and rows[1].command == "cast 'cure blindness'")
       assert(rows[2].name == "pestilence" and not rows[2].command)
       assert(rows[3].name == "armor" and rows[3].left == 60)
-      assert(sbo.affectBadgeLayout(1000, 740, 22, 1000) > 0)
-      assert(sbo.affectBadge.text:find("0 expired · 2 debuffs", 1, true))
-      sbo.affectBadge.click()
+      sbo.cfg.bar = true
+      sbo.lastPromptText = "<2400hp 1600sp 1400st>"
+      sbo.showBar(true)
+      local html = sbo.bar.html:gsub("<[^>]+>", "")
+      assert(html:find("ST ", 1, true) < html:find("Affects 0 exp · 2 deb", 1, true))
+      local range = assert(sbo.barAffectsRange)
+      sbo.barClick({x = 4 + range.first * sbo.barCellWidth()})
+      local updated
+      sbo.update = function() updated = true end
+      sbo.barClick({x = sbo.bar:get_width() - 2})
+      assert(updated)
       local widgets = sbo.affectPanelUI.rows
       assert(widgets[2].name.text:find("Blindness") and widgets[2].timer.text:find("Unknown")
         and widgets[2].action.text:find("Cure"))
@@ -3075,7 +3083,7 @@ def affects_badge_opens_single_line_rows_and_confirms_actions_from_game():
       widgets[2].action.click()
       assert(#sent == 1 and sent[1] == "cast 'cure blindness'" and widgets[2].action.text:find("Waiting"))
       sbo.affectPanelEvent({target = "you", skill = "blindness"}, true)
-      assert(sbo.affectBadge.text:find("0 expired · 1 debuffs", 1, true))
+      assert(sbo.bar.html:find("Affects 0 exp · 1 deb", 1, true))
       for _, widget in ipairs(widgets) do
         if widget.row and widget.row.name == "armor" then widget.name.click(); break end
       end
