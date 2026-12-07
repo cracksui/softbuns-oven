@@ -3951,7 +3951,7 @@ def shop_lists():
     text, nlinks = out
     assert "cure light wounds" in text and "cure serious wounds" in text and "local potion shop" in text, text
     assert text.index("cure light") < text.index("cure serious"), "cheapest first"
-    eq(nlinks, 2, "a walk link each")
+    eq(nlinks, 4, "a walk link and a mark link each")
     o.lua('sbo.command("shops"); sbo.command("shops token"); sbo.roomCardLines(10557)')
 
 
@@ -7012,6 +7012,35 @@ def item_lookup_shares_annwn_sources_and_updates_its_own_page():
 
 
 @test
+def every_go_has_a_mark():
+    # a mark beside every go: by room, by a list of rooms (the cheapest, as go picks), by name, on a mark's card; a name
+    # Oven can't place says so
+    o = Oven()
+    o.lua("""SAYS = {}; sbo.log = function(m) SAYS[#SAYS+1] = m end
+      roomExists = function() return true end; getRoomName = function(id) return 'room ' .. id end
+      sbo.mapRoom = 1; sbo.liveMapRoom = function() return 1 end
+      sbo.runRouteJob = function(f, ...) return f(...) end; sbo.nearbyMappedWalk = function() end
+      sbo.planRoute = function() return {} end
+      sbo.callTripPlanner = function(here, targets) PLANNED = targets; return true, { legs = { { to = targets[#targets] } } } end
+      MARKED, WALKS, RAN = {}, {}, {}
+      sbo.mapShow = function(id) MARKED[#MARKED+1] = id end
+      sbo.mapWalkTo = function(id) WALKS[#WALKS+1] = id end; sbo.goTo = sbo.mapWalkTo
+      sbo.mapRun = function(q) RAN[#RAN+1] = q end
+      sbo.dbx("INSERT INTO marks (name, room, t) VALUES ('kezathin', 500, 1)")""")
+    o.lua("sbo.mapMarkRoute({ 500, 600 })")
+    eq((list(o.ev("PLANNED").values()), list(o.ev("MARKED").values())), ([500, 600], [600]), "a list: planned together, the chosen one marked")
+    o.lua("MARKED = {}; sbo.mapMarkPlace('kezathin')")
+    eq(list(o.ev("MARKED").values()), [500], "a name: its room marked")
+    o.lua("MARKED = {}; SAYS = {}; sbo.mapMarkPlace('nowhere at all')")
+    assert len(o.ev("MARKED")) == 0 and "can't mark 'nowhere at all'" in o.ev("SAYS[1]"), o.ev("SAYS[1]")
+    # a mark's card on the quest panel: its "go ▸" line has the mark label too, which marks instead of going
+    acts = o.ev("(function() local _, _, a = sbo.markCardHtml('mark:k', { name = 'K', located = { { area = 'kezathin' } } }) for _, x in pairs(a) do if x.go then return x.canMark end end end)()")
+    assert acts, "the mark card's go line can mark"
+    o.lua("MARKED = {}; sbo.questAct({ mark = 'k', go = 'kezathin', markOnly = true }); sbo.questAct({ mark = 'k', go = 'kezathin' })")
+    eq((list(o.ev("MARKED").values()), list(o.ev("RAN").values())), ([500], ["kezathin"]), "mark marks, go goes")
+
+
+@test
 def item_rows_go_to_their_room():
     # sbo item: a row with a room (sold at, picked up) is itself a link there - in the Inspector and on the main screen
     o = Oven()
@@ -7033,11 +7062,15 @@ def item_rows_go_to_their_room():
     html = o.ev("WIDGETS[sbo.viewPg.prefix .. sbo.viewPg.flip .. 'Label'].html")
     eq(html.count("<u>"), rows and html.count("<u>go ▸</u>"), "only go ▸ underlined")
     assert html.count("<u>go ▸</u>") >= 2, html
-    # the main screen (mirror): its "go ▸" is the link, nothing else on the row
-    links = [l[1] for l in o.ev("ECHOLINKS").values()]
-    assert links and all(t == "go ▸" for t in [x[1] for x in o.ev("ECHOLINKS").values()]), links
-    o.lua("WALKS = {}; for _, l in ipairs(ECHOLINKS) do if type(l[2]) == 'function' then l[2]() end end")
+    # the main screen (mirror): its "go ▸" is the link, and a mark beside it; nothing else on the row
+    texts = [x[1] for x in o.ev("ECHOLINKS").values()]
+    assert texts and all(t in ("go ▸", "  mark") for t in texts) and texts.count("go ▸") == texts.count("  mark"), texts
+    o.lua("WALKS = {}; for _, l in ipairs(ECHOLINKS) do if l[1] == 'go ▸' and type(l[2]) == 'function' then l[2]() end end")
     assert 300 in o.ev("WALKS").values(), list(o.ev("WALKS").values())
+    # its marks: the route previewed, nothing walked
+    o.lua("""WALKS, MARKED = {}, {}; sbo.mapShow = function(id) MARKED[#MARKED+1] = id end
+      for _, l in ipairs(ECHOLINKS) do if l[1] == '  mark' and type(l[2]) == 'function' then l[2]() end end""")
+    eq((sorted(set(o.ev("MARKED").values())), len(o.ev("WALKS"))), ([300, 400], 0), "each row's mark, without walking")
     o.lua("""
       WALKS, MARKED = {}, {}
       sbo.mapShow = function(id) MARKED[#MARKED+1] = id end

@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.242"
+M.version = "1.99.243"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -856,7 +856,7 @@ local function kvLine(out, key, keyW, segs, width)
       cur[#cur + 1] = s; curW = curW + ulen(txt)
     elseif indent + ulen(trim(txt)) <= width and curW > indent then
       out[#out + 1] = cur
-      cur = { { C.text, string.rep(" ", indent) }, { col, trim(txt) } }
+      cur = { { C.text, string.rep(" ", indent) }, { col, trim(txt), action = s.action, hint = s.hint } }
       curW = indent + ulen(trim(txt))
     else -- word wrap this segment
       local first = true
@@ -3878,8 +3878,9 @@ function M.markCardHtml(id, Mk, wrap)
   end
   for i, L in ipairs(Mk.located or {}) do
     local t = L.area .. (L.plane and (", " .. L.plane) or "")
-    add("   " .. span(C.dim, "→ ") .. span(C.flag, t) .. "&nbsp;&nbsp;<u>" .. span(C.slot, "go ▸") .. "</u>", ulen(t) + 10,
-      { mark = key, go = L.area })
+    -- (go ▸ first, room left for the mark label, as on a quest's steps)
+    add("   <u>" .. span(C.slot, "go ▸") .. "</u>" .. string.rep("&nbsp;", 8) .. span(C.flag, t), ulen(t) + 15,
+      { mark = key, go = L.area, canMark = true })
   end
   if Mk.grants then
     local g = Mk.grants:gsub("^Grants%s+", ""):gsub("%s*Grants%s+", " · "):gsub("%.%s*·", " ·"):gsub("%.$", "")
@@ -4122,7 +4123,10 @@ function M.questAct(a)
   if a.mark then
     local id = "mark:" .. a.mark
     if a.unpin then return M.markUnpin(a.mark) end
-    if a.go then return M.mapRun(a.go) end
+    if a.go then
+      if a.markOnly then return M.mapMarkPlace(a.go) end
+      return M.mapRun(a.go)
+    end
     if a.quest then return M.questPin(a.quest, true) end
     M.cfg.questFolded = M.cfg.questFolded or {}
     M.cfg.questFolded[id] = (not M.cfg.questFolded[id]) or nil
@@ -13513,7 +13517,10 @@ function M.shopLines(width, q)
     return nm .. (area ~= "" and (" · " .. area) or "") .. "  #" .. tostring(room)
   end
   local function walkLink(room, label)
-    if room and roomExists(room) then links[#links + 1] = { label, function() M.mapWalkTo(room) end } end
+    if room and roomExists(room) then
+      links[#links + 1] = { label, function() M.mapWalkTo(room) end }
+      links[#links + 1] = { label:gsub("^walk to", "mark the route to"), function() M.mapMarkRoute(room) end }
+    end
   end
   if q == "" then
     local rows = M.dbRows([[SELECT s.room, s.name, s.last, COUNT(i.item) AS n FROM shops s
@@ -13545,6 +13552,7 @@ function M.shopLines(width, q)
           -- first among the links under the page (before each shop's walk link)
           table.insert(links, 1, { "highlight the path of " .. tr.text:sub(1, 30) .. "…", function() M.mapHighlightAll(pick) end })
           table.insert(links, 2, { "walk to where " .. tr.text:sub(1, 30) .. "… was last seen", function() M.mapWalkTo(room) end })
+          table.insert(links, 3, { "mark the route to where " .. tr.text:sub(1, 30) .. "… was last seen", function() M.mapMarkRoute(room) end })
         end
       end
     end
@@ -14841,6 +14849,8 @@ function M.notesRender(filter)
     if x.room then
       local room = x.room
       noteLink(M.drgb("slot") .. "[go]", function() M.mapWalkTo(room) end, "walk to " .. ((roomExists(room) and getRoomName(room)) or ("#" .. room)))
+      pcall(function() con:decho(" ") end)
+      noteLink(M.drgb("slot") .. "[mark]", function() M.mapMarkRoute(room) end, "preview the route to " .. ((roomExists(room) and getRoomName(room)) or ("#" .. room)))
       pcall(function() con:decho(" ") end)
     end
     noteLink(M.drgb("slot") .. "[edit]", function() M.noteEditStart(i) end, "change note #" .. i .. " here")
@@ -19434,6 +19444,7 @@ function M.targetsShow(arg)
     links[#links + 1] = { "light up " .. (r.kind == "worn" and r.holder or text), function() M.mapHighlightAll(hl) end }
     if id and id ~= 0 and roomExists(id) then
       links[#links + 1] = { "walk to " .. text, function() M.mapWalkTo(id) end }
+      links[#links + 1] = { "mark the route to " .. text, function() M.mapMarkRoute(id) end }
     end
   end
   out[#out + 1] = {}
@@ -19498,6 +19509,7 @@ function M.mobsShow(q, area)
         local row = { { C.dim, "    #" .. room .. (label and (" · " .. label) or "") .. " · " .. table.concat(facts, " · ") } }
         if roomExists(room) or (p and p.x and p.y and p.x >= 0 and p.y >= 0) then
           row[#row + 1] = { C.slot, "  go ▸", action = function() M.mapWalkTo(room) end }
+          row[#row + 1] = { C.slot, "  mark", action = function() M.mapMarkRoute(room) end, hint = "Preview the route to #" .. room }
         end
         out[#out + 1] = row
       end
@@ -19514,6 +19526,7 @@ function M.mobsShow(q, area)
       local id, t = best, m.text
       links[#links + 1] = { "show " .. t, function() M.mapShow(id) end }
       links[#links + 1] = { "walk to " .. t, function() M.mapWalkTo(id) end }
+      links[#links + 1] = { "mark the route to " .. t, function() M.mapMarkRoute(id) end }
       if not area then links[#links + 1] = { "light up every room with " .. t, function() M.mapHighlightAll(m.key) end } end
     end
   end
@@ -20474,6 +20487,7 @@ function M.mapRunNow(arg, planned)
       if t.why ~= getRoomName(t.id) then out[#out + 1] = { { C.dim, "            " .. t.why } } end
       local id = t.id
       links[#links + 1] = { "go to #" .. id .. " " .. (getRoomName(id) or ""), function() M.goTo(id) end }
+      links[#links + 1] = { "mark the route to #" .. id .. " " .. (getRoomName(id) or ""), function() M.mapMarkRoute(id) end }
     end
     M.viewOut(out, links)
     return
@@ -21437,6 +21451,22 @@ function M.markRouteLight(id)
   pcall(highlightRoom, id, 255, 215, 50, 255, 215, 50, 0.8, 190, 65)
 end
 
+-- the mark beside a go ▸ that goes by name (an area, an NPC, a bookmark - sbo go's names): the rooms Oven knows by
+-- that name, the route to the cheapest lit. A name go reaches another way (a signpost run, the game's where is) but
+-- Oven can't place on its map is said, not ignored
+function M.mapMarkPlace(q)
+  q = trim(tostring(q or ""))
+  if tonumber(q) then return M.mapMarkRoute(tonumber(q)) end
+  local ok, found = pcall(M.runTargets, q)
+  local best, ids = nil, {}
+  for _, t in ipairs(ok and type(found) == "table" and found or {}) do best = math.min(best or t.rank, t.rank) end
+  for _, t in ipairs(ok and type(found) == "table" and found or {}) do if t.rank == best then ids[#ids + 1] = t.id end end
+  if #ids == 0 then
+    return say("can't mark '" .. q .. "': Oven doesn't know where it is on the map yet (go ▸ may still get there, by a signpost run or the game's where is)")
+  end
+  return M.mapMarkRoute(ids)
+end
+
 function M.clearMarkedRoute(travelling)
   if not M.markedRoute then return end
   M.markedRoute = nil
@@ -21448,22 +21478,33 @@ function M.clearMarkedRoute(travelling)
   end
 end
 
+-- the mark beside every go: the route there lit on the map, nothing walked. id: a room, or a list of rooms (the
+-- cheapest of them, as go picks)
 function M.mapMarkRoute(id)
-  if not roomExists(id) then return M.mapShow(id) end
+  local many = type(id) == "table" and #id > 1 and id or nil
+  if type(id) == "table" then id = id[1] end
+  if not id then return say("nothing to mark") end
+  if not many and not roomExists(id) then return M.mapShow(id) end
   if M.routeJob and not M.routeJob.markPreview or M.trip or M.goAsk or M.running or M.walk or M.dirWalk then
     return say("finish or stop the current route before marking another")
   end
   local here = M.liveMapRoom() or M.mapRoom
   M.clearMarkedRoute()
-  if not here or here == id then return M.mapShow(id) end
+  if not here then return M.mapShow(id) end
+  for _, t in ipairs(many or { id }) do if t == here then return M.mapShow(here) end end
   return M.runRouteJob(function()
     if M.routeJob then M.routeJob.markPreview = true end
-    local plan = not (M.routeJob or M.routeWorkerEnabled()) and M.nearbyMappedWalk(here, id)
+    local plan = not many and not (M.routeJob or M.routeWorkerEnabled()) and M.nearbyMappedWalk(here, id)
     if not plan then
-      local ok, candidate = M.callTripPlanner(here, { id }, {}, {})
+      local ok, candidate = M.callTripPlanner(here, many or { id }, {}, {})
       if ok then plan = candidate end
     end
-    if not plan then M.mapShow(id); return say("No known route to #" .. id) end
+    if not plan then M.mapShow(id); return say("No known route to " .. (many and ("any of " .. #many .. " rooms") or ("#" .. id))) end
+    if many then
+      local last = plan.legs and plan.legs[#plan.legs]
+      if not last then return M.mapShow(id) end
+      id = last.to
+    end
     local segments = M.planRoute(plan, true)
     M.markedRoute, M.markRouteLit = { target = id, segments = segments }, {}
     local overland, seen = false, { [here] = true, [id] = true }
@@ -26739,6 +26780,7 @@ function M.bossFarm(args)
   local out = { header("gear", "", width, "Boss farm"), {
     { C.item, summary(best) },
     best.room and { C.plus, "  Go ▸", action = function() M.goTo(best.room) end, hint = "Go to the recorded drop room" } or nil,
+    best.room and { C.slot, "  mark", action = function() M.mapMarkRoute(best.room) end, hint = "Preview the route to the recorded drop room" } or nil,
   } }
   if runs[best.key] or best.deaths > 0 then
     out[#out + 1] = { { C.dim, ("%d looted trophies · %d recorded deaths in the room"):format(runs[best.key] or 0, best.deaths) } }
@@ -27509,21 +27551,25 @@ local function sourceRows(out, details, width, deaths)
     if ulen(label) > cols then label = M.usub(label, 1, cols - 1) .. "…" end
     return { C.slot, label, action = function() M.mapRun(target, true) end, hint = "Go to " .. cleanText(target) }
   end
+  -- one mark at the end of the line: the NPC's room when there is one (where the line's last go ends), else the place
+  local function mark(target)
+    return { C.slot, "  mark", action = function() M.mapMarkPlace(cleanText(target)) end, hint = "Preview the route to " .. cleanText(target) }
+  end
   for _, source in ipairs(sources) do
     local count = deaths[upgradeAreaKey(source.area)]
     local label = count and ("%d death%s (all characters)"):format(count, count == 1 and "" or "s")
     local suffix = label and (" · " .. label) or ""
     local wrap = label and width - 2 - ulen(suffix) < (source.npc and ulen(source.via) + 12 or 12)
     if wrap then suffix = "" end
-    local cols = width - 2 - ulen(suffix)
+    local cols = width - 2 - ulen(suffix) - 6   -- (the "  mark" at the end)
     if source.npc then
       local room = cols - ulen(source.via)
       local areaCols = math.min(ulen(source.area), math.max(math.floor(room / 2), room - ulen(source.npc)))
       out[#out + 1] = {
-        { C.dim, "  " }, go(source.area, areaCols), { C.dim, source.via }, go(source.npc, room - areaCols), { C.flag, suffix },
+        { C.dim, "  " }, go(source.area, areaCols), { C.dim, source.via }, go(source.npc, room - areaCols), { C.flag, suffix }, mark(source.npc),
       }
     elseif not covered[source.area:lower()] then
-      out[#out + 1] = { { C.dim, "  " }, go(source.area, cols), { C.flag, suffix } }
+      out[#out + 1] = { { C.dim, "  " }, go(source.area, cols), { C.flag, suffix }, mark(source.area) }
     end
     if wrap and (source.npc or not covered[source.area:lower()]) then
       out[#out + 1] = { { C.flag, "  " .. label } }
@@ -28890,14 +28936,15 @@ function M.itemFind(q)
     local canGo = x.id and roomExists(x.id)
     kvLine(out, k == 1 and "Sold at" or "", kw, { { C.item, r.item }, { C.num, "  " .. M.commaNum(tonumber(r.cost) or 0) .. " " .. r.currency },
       { C.dim, "  ·  " .. (r.name or "a shop") .. " · " .. where(x.id) .. (x.steps < 99999 and string.format("  (%d steps)", x.steps) or "") },
-      canGo and { C.slot, "  go ▸" } or { C.dim, "" } }, width)
+      canGo and { C.slot, "  go ▸" } or { C.dim, "" },
+      canGo and { C.slot, "  mark", action = function() M.mapMarkRoute(x.id) end, hint = "Preview the route to " .. (r.name or ("#" .. x.id)) } or nil }, width)
     local id = x.id
     if id and roomExists(id) then
       local go = { function() M.mapWalkTo(id) end, "go to " .. (r.name or ("#" .. id)) }
       for i = first, #out do out[i].link = go end
       local shop = r.name or ("#" .. id)
       links[#links + 1] = { "go to " .. shop .. " (" .. r.item .. ")", go[1] }
-      links[#links + 1] = { "mark " .. shop .. " on map", function() M.mapShow(id) end }
+      links[#links + 1] = { "mark the route to " .. shop, function() M.mapMarkRoute(id) end }
     end
   end
   -- picked up: the latest few
@@ -28908,12 +28955,13 @@ function M.itemFind(q)
     local first = #out + 1
     kvLine(out, k == 1 and "Picked up" or "", kw, { { C.item, r.item }, { C.dim, "  " .. (r.who == "you" and "" or (r.who .. " · ")) ..
       (r.src and ("from " .. r.src .. " · ") or "") .. (id and where(id) or "room unknown") .. "  " .. M.shortDur(os.time() - (tonumber(r.t) or os.time())) .. " ago" },
-      (id and roomExists(id)) and { C.slot, "  go ▸" } or { C.dim, "" } }, width)
+      (id and roomExists(id)) and { C.slot, "  go ▸" } or { C.dim, "" },
+      (id and roomExists(id)) and { C.slot, "  mark", action = function() M.mapMarkRoute(id) end, hint = "Preview the route to where " .. r.item .. " was picked up" } or nil }, width)
     if id and roomExists(id) then
       local go = { function() M.mapWalkTo(id) end, "go to where " .. r.item .. " was picked up" }
       for i = first, #out do out[i].link = go end
       links[#links + 1] = { go[2], go[1] }
-      links[#links + 1] = { "mark where " .. r.item .. " was picked up", function() M.mapShow(id) end }
+      links[#links + 1] = { "mark the route to where " .. r.item .. " was picked up", function() M.mapMarkRoute(id) end }
     end
   end
   -- quests that ask for it
