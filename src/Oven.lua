@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.248"
+M.version = "1.99.249"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -19657,7 +19657,10 @@ M.RUN_COST = 25    -- a run counted as at least this many steps (quick, but it c
 -- and by its length: a run goes ~7 rooms a second (68 s for ~480 rooms, from Rune's south road), about half a
 -- step's time a room - so a long run isn't counted as cheap as a short one (a 2-second worm ride beats it)
 M.RUN_PER_ROOM = 0.5
-M.RUN_WINDING = 1.15   -- roads wind: a bit longer than the straight line
+-- A run not measured yet, with no road to follow on the map: this many times the straight line. Measured runs
+-- are a median 1.64 times it (198 runs, 2026-12-07); 1.15 made unmeasured runs look short (to Xaventry: avarice
+-- 130 + xaventry 118 rooms picked over the measured 584 - they were 419 + 564).
+M.RUN_WINDING = 1.65
 function M.runCost(from, to)
   local a, b = M.worldPos and M.worldPos(from), M.worldPos and M.worldPos(to)
   if not (a and b and a.map == b.map) then return M.RUN_COST end
@@ -24124,7 +24127,9 @@ function M.planTrip(here, targets, used, trace, stats, memo)
         if p.map and p.map == q.map and p.x and p.y and q.x and q.y and leg.rooms > 0 then
           changed = true
           local started = stats and now()
-          local rooms = M.roadRooms(p.map, p.x, p.y, q.x, q.y, 64, true)
+          -- (the whole map: a road can swing far out of the box around its ends - New Rigel to Avarice goes 200
+          -- rows south and back)
+          local rooms = M.roadRooms(p.map, p.x, p.y, q.x, q.y, math.huge, true)
           if stats then stats.roads = stats.roads + now() - started end
           rooms = math.max(leg.rooms, rooms or math.ceil(leg.rooms * M.RUN_WINDING))
           leg.rooms, leg.cost, leg.seconds = rooms, rooms * runSt, runSeconds(leg, rooms)

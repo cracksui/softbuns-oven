@@ -23,6 +23,7 @@ fn water_tiles(cells: &[usize], indices: &[usize], land: &[u8]) -> Option<usize>
     (count == 0 || dry(*cells.last()?)).then_some(count)
 }
 
+const RUN_WINDING: f64 = 1.65;
 const SHORT: usize = 120;
 const LONG: usize = 280;
 const BRIDGES: usize = 6;
@@ -464,10 +465,8 @@ impl Planner {
                 false
             }
         };
-        let x_min = origin.x.min(goal.x).saturating_sub(64);
-        let y_min = origin.y.min(goal.y).saturating_sub(64);
-        let x_max = (origin.x.max(goal.x) + 64).min(grid.width - 1);
-        let y_max = (origin.y.max(goal.y) + 64).min(grid.height - 1);
+        // the whole map: a road can swing far out of the box around its ends (New Rigel to Avarice: 200 rows south)
+        let (x_min, y_min, x_max, y_max) = (0, 0, grid.width - 1, grid.height - 1);
         let mut pending = VecDeque::from([(origin.x, origin.y, 0)]);
         let mut seen = HashSet::from([(origin.x, origin.y)]);
         while let Some((x, y, steps)) = pending.pop_front() {
@@ -520,7 +519,8 @@ impl Planner {
                         let a = self.map.wilds[&leg.from];
                         let b = self.map.wilds[&leg.to];
                         if a.map == b.map && leg.steps > 0 {
-                            let winding = (leg.steps as f64 * 1.15).ceil() as usize;
+                            // no road on the map: measured runs are a median 1.64 times the straight line
+                            let winding = (leg.steps as f64 * RUN_WINDING).ceil() as usize;
                             leg.steps = leg.steps.max(self.road_steps(a, b).unwrap_or(winding));
                             leg.seconds = run_time(leg.steps, false);
                             leg.stamina = leg.steps as f64 * request.run_stamina;
@@ -854,6 +854,25 @@ mod tests {
         assert_eq!(graph.rank(&req, None).unwrap().0, [1]);
         req.stamina = Some(71.0);
         assert_eq!(graph.rank(&req, None).unwrap().0, [0]);
+    }
+
+    #[test]
+    fn follows_a_road_far_outside_the_box_around_its_ends() {
+        // ends 2 apart; the road goes 150 rows south and back (New Rigel to Avarice swings 200 rows)
+        let (width, height) = (3, 160);
+        let mut road = vec![0u8; width * height];
+        for y in 0..151 { road[y * width] = 1; road[y * width + 2] = 1; }
+        road[150 * width + 1] = 1;
+        let grid = Grid { width, height, costs: Vec::new(), blocked: vec![0; width * height], palette: None };
+        let planner = Planner {
+            map: MapSnapshot::default(),
+            grids: HashMap::from([(1, (grid, Search::new(width * height)))]),
+            roads: HashMap::from([(1, road)]),
+            terrain_flags: HashMap::new(),
+            ranges: Vec::new(),
+        };
+        let steps = planner.road_steps(Position { map: 1, x: 0, y: 0 }, Position { map: 1, x: 2, y: 0 });
+        assert_eq!(steps, Some(300));
     }
 
     #[test]
