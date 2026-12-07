@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.247"
+M.version = "1.99.248"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -16538,6 +16538,35 @@ function M.stopPreparedExit(command, reason)
   M.notifyWalk("stopped: '" .. command .. "' · " .. reason)
 end
 
+-- sbo go, in the wilds: stamina (GMCP) short of what the next step costs (learned per terrain) - rest here
+-- rather than send a step that can't be taken. To what: the rest of the walk; in the water, only up to the next
+-- land (resting in water is slower). nil: enough for the step. Also says whether here is water.
+function M.walkStepShort(W)
+  if not (M.trip and W.wildOnly) or M.mounted() then return nil end
+  local st, p = M.stNow(), M.worldPos(M.mapRoom)
+  local delta = M.WILD_STEP[W.dirs[W.i]]
+  if not (st and p and delta) then return nil end
+  local grid, dry = M.gridCosts(p.map, false), M.gridCosts(p.map, true)
+  if not grid.img then return nil end
+  local x, y = p.x + delta[1], p.y + delta[2]
+  if x < 0 or y < 0 or x >= grid.w or y >= grid.h then return nil end
+  local step = grid.cost(y * grid.w + x)
+  if not step or st >= math.ceil(step * 1.15) then return nil end
+  local inWater = not dry.cost(p.y * grid.w + p.x)
+  x, y = p.x, p.y
+  local cost = 0
+  for j = W.i, #W.dirs do
+    local d = M.WILD_STEP[W.dirs[j]]
+    if not d then break end
+    x, y = x + d[1], y + d[2]
+    if x < 0 or y < 0 or x >= grid.w or y >= grid.h then break end
+    local cell = y * grid.w + x
+    cost = cost + (grid.cost(cell) or 0)
+    if inWater and dry.cost(cell) then break end
+  end
+  return math.ceil(cost * 1.15) + 20, inWater
+end
+
 -- On the shore of a crossing, sbo go: the stamina for the water ahead, up to the next land - rested here on land
 -- first if short, since walking the water costs more and resting in it is slower (2026-12-07: out of the Tower
 -- of Art at 1324 st without a rest, down to 203 st at sea short of Hellbent). nil: not stepping into water.
@@ -16592,6 +16621,11 @@ function M.dirWalkStep()
   if need and M.stNow() and M.stNow() < math.min(need, M.stMax() or need) then
     W.shore = W.i
     return M.stRest(need, function() if M.dirWalk == W then M.dirWalkStep() end end, "on the shore before the water")
+  end
+  local low, inWater = M.walkStepShort(W)
+  if low then
+    return M.stRest(low, function() if M.dirWalk == W then M.dirWalkStep() end end,
+      inWater and "in the water: not enough stamina for the next step" or "not enough stamina for the next step")
   end
   W.i = W.i + 1
   local mine, i, from = W, W.i, W.at

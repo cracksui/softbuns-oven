@@ -7074,6 +7074,42 @@ def walk_rests_on_the_shore_before_water():
 
 
 @test
+def walk_rests_when_stamina_is_short_of_the_next_step():
+    # stamina (GMCP) below what the next step costs: rest where you are, then go on - in the water only to what
+    # reaches land (resting there is slower); never a step sent that can't be taken
+    o = Oven()
+    o.lua("""
+      -- x 0-1 land, 2-4 water (25 st a step), 5-7 land (2)
+      sbo.worldPos = function() return {map = "Alyria", x = X, y = 0} end
+      local function grid(dryOnly) return {img = {}, w = 10, h = 1,
+        cost = function(c) if c <= 1 or c >= 5 then return 2 end; if not dryOnly then return 25 end end} end
+      sbo.gridCosts = function(_, dryOnly) return grid(dryOnly) end
+      sbo.stMax = function() return 1400 end
+      sbo.mounted = function() return false end
+      sbo.stNow = function() return ST end
+      RESTS = {}
+      sbo.stRest = function(need, fn, what) RESTS[#RESTS + 1] = {need, what}; ST = need; fn() end
+      SENT = {}
+      sbo.sendOwn = function(cmd) SENT[#SENT + 1] = cmd end
+      gmcp = {room = {}}
+      sbo.trip = {targets = {1}, used = {}}
+      ST, X = 30, 3
+      sbo.walkDirs({"e", "e", "e", "e"})   -- water 4, land 5, 6, 7
+      sbo.dirWalk.wildOnly = true
+    """)
+    eq((o.ev("#RESTS"), o.ev("#SENT")), (0, 1), "30 st covers a 25 st step")
+    o.lua("ST, X = 1, 4; sbo.dirWalkStep()")
+    eq((o.ev("#RESTS"), o.ev("RESTS[1][1]"), o.ev("RESTS[1][2]")),
+       (1, 23, "in the water: not enough stamina for the next step"), "only to reach land: 2 st x 1.15 + 20")
+    eq(o.ev("#SENT"), 2, "then the step")
+    o.lua("ST, X = 1, 5; sbo.dirWalkStep()")
+    eq((o.ev("#RESTS"), o.ev("RESTS[2][1]"), o.ev("RESTS[2][2]")),
+       (2, 25, "not enough stamina for the next step"), "on land: the rest of the walk (4 st)")
+    o.lua("ST, X = 1, 6; sbo.mounted = function() return true end; sbo.dirWalkStep()")
+    eq(o.ev("#RESTS"), 2, "mounted: the mount walks")
+
+
+@test
 def every_go_has_a_mark():
     # a mark beside every go: by room, by a list of rooms (the cheapest, as go picks), by name, on a mark's card; a name
     # Oven can't place says so
