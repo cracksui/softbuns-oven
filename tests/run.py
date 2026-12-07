@@ -1498,6 +1498,103 @@ def update_uses_curl_with_mudlet_fallback():
 
 
 @test
+def release_worker_checks_the_matching_asset_and_preserves_a_working_copy():
+    o = Oven()
+    o.lua("""
+      local home = getMudletHomeDir()
+      local commit, sha = string.rep("a", 40), string.rep("b", 64)
+      sbo.REPO = "example/oven"
+      function PUT(path, text)
+        local f = assert(io.open(path, "wb")); f:write(text); f:close()
+      end
+      function READ(path)
+        local f = assert(io.open(path, "rb"))
+        local body = f:read("*a"); f:close(); return body
+      end
+      URLS, TOOLS = {}, {}
+      sbo.updateGet = function(key, url) URLS[#URLS + 1] = {key, url} end
+      sbo.releaseWorkerTool = function(executable, args, done)
+        TOOLS[#TOOLS + 1] = {executable, args[1]}
+        if executable == "uname" then return done("Linux x86_64") end
+        if executable == "sha256sum" then return done((BAD_HASH and string.rep("c", 64) or sha) .. "  " .. args[1]) end
+        if executable == "chmod" then return done("") end
+        if BAD_START and executable == home .. "/oven-route-worker" then return done("wrong worker") end
+        done("Oven route worker " .. sbo.version .. " " .. commit)
+      end
+      spawn = function() error("unexpected direct process") end
+      sbo.routeSnapshotSoon = function() end
+      local dest = home .. "/oven-route-worker"
+      PUT(dest, "old")
+      function START(shaCommit)
+        sbo.syncReleaseWorker(commit)
+        assert(URLS[#URLS][1] == "worker_manifest")
+        assert(URLS[#URLS][2]:find("/" .. commit .. "/workers/", 1, true))
+        local manifest = home .. "/manifest"
+        PUT(manifest, table.concat({sbo.version, shaCommit or commit, sha, 3}, " "))
+        sbo.releaseWorkerFileReady("worker_manifest", manifest)
+      end
+      function DOWNLOAD()
+        local stage = home .. "/payload.part"
+        PUT(stage, "new")
+        sbo.releaseWorkerFileReady("worker_binary", stage)
+      end
+      START("invalid")
+      assert(not sbo.pending and READ(dest) == "old")
+      START()
+      assert(URLS[#URLS][1] == "worker_binary")
+      BAD_HASH = true
+      DOWNLOAD()
+      assert(not sbo.pending and READ(dest) == "old")
+      BAD_HASH, BAD_START = nil, true
+      START()
+      DOWNLOAD()
+      assert(not sbo.pending and READ(dest) == "old")
+      BAD_START = nil
+      START()
+      DOWNLOAD()
+      assert(not sbo.pending and READ(dest) == "new")
+      assert(sbo.cfg.workerReleaseCommit == commit and sbo.cfg.routeWorker)
+    """)
+
+
+@test
+def release_worker_windows_asset_uses_certutil_and_an_exe():
+    o = Oven()
+    o.lua(r"""
+      local home = getMudletHomeDir()
+      local commit, sha = string.rep("a", 40), string.rep("b", 64)
+      package.config = "\\" .. package.config:sub(2)
+      local getenv = os.getenv
+      os.getenv = function(key)
+        if key == "PROCESSOR_ARCHITECTURE" then return "AMD64" end
+        return getenv(key)
+      end
+      spawn = function() error("unexpected direct process") end
+      sbo.REPO = "example/oven"
+      sbo.updateGet = function(key, url) URL = url end
+      sbo.routeSnapshotSoon = function() end
+      sbo.releaseWorkerTool = function(executable, args, done)
+        if executable == "certutil.exe" then
+          assert(args[1] == "-hashfile" and args[3] == "SHA256")
+          return done("SHA256 hash of file:" .. string.char(10) .. sha .. string.char(10) .. "CertUtil finished.")
+        end
+        assert(executable:match("%.exe$") and args[1] == "--version")
+        done("Oven route worker " .. sbo.version .. " " .. commit)
+      end
+      sbo.syncReleaseWorker(commit)
+      assert(URL:match("windows%-x86_64%.exe%.manifest$"))
+      local manifest = home .. "/manifest"
+      local f = assert(io.open(manifest, "wb"))
+      f:write(table.concat({sbo.version,commit,sha,3}, " ")); f:close()
+      sbo.releaseWorkerFileReady("worker_manifest", manifest)
+      local payload = home .. "/worker.part"
+      f = assert(io.open(payload, "wb")); f:write("new"); f:close()
+      sbo.releaseWorkerFileReady("worker_binary", payload)
+      assert(io.exists(home .. "/oven-route-worker.exe") and sbo.cfg.workerReleaseCommit == commit)
+    """)
+
+
+@test
 def update_reports_both_errors_and_ignores_late_downloads():
     o = Oven()
     o.lua("""

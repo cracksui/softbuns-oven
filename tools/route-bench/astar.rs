@@ -305,6 +305,11 @@ fn live_worker() -> Result<(), Box<dyn std::error::Error>> {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let file = env::args_os().nth(1).ok_or("usage: astar GRID, --worker, or --snapshot-plan FILE")?;
+    if file == "--version" {
+        println!("Oven route worker {} {}", option_env!("OVEN_RELEASE_VERSION").unwrap_or("development"),
+            option_env!("OVEN_RELEASE_COMMIT").unwrap_or("unknown"));
+        return Ok(());
+    }
     if file == "--snapshot-plan" || file == "--snapshot-live" {
         let path = env::args_os().nth(2).ok_or("missing map and travel snapshot")?;
         return planner::run(std::path::Path::new(&path), file == "--snapshot-live");

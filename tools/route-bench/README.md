@@ -23,7 +23,27 @@ the Alyria grid.
 The headless benchmark excludes Mudlet scheduling and the cost of sending
 terrain costs and blocked exits through Mudlet’s process API.
 
-## Trying the worker in Mudlet on Linux
+## Installing the worker through Oven
+
+Run `sbo update` on x86-64 Windows or Linux. A published package update also
+installs the worker published alongside the package at the same Git commit. Running the command again
+retries a missing worker when the package is already current. Explicitly turning
+`go.worker` off keeps Rust disabled. If no worker is installed, Oven can use its
+built-in planner.
+
+## Publishing worker builds
+
+When the worker source changes, rebuild both x86-64 binaries under `workers/`
+with `OVEN_RELEASE_VERSION` set to the Oven version and `OVEN_RELEASE_COMMIT`
+set to the 40-character source commit ID. Build with Rust optimization and
+strip symbols. Use the Linux GNU target and a native or cross-compiled Windows
+target with a static compiler runtime. For each binary, regenerate the adjacent
+`.manifest` file containing one line with the version, source commit ID, SHA-256
+digest, and exact byte count, separated by spaces. Commit the binaries and
+manifests with the package. Lua-only releases can retain the previous worker
+build when its protocol is compatible.
+
+## Building the worker locally on Linux
 
 Build the worker and place it in the Mudlet profile folder where
 `getMudletHomeDir()` points.
@@ -45,7 +65,7 @@ executable directions and transport legs. Terrain costs and blocked wilderness
 moves are refreshed at request time. Known map edits and learned travel changes
 invalidate the snapshot. While the snapshot is rebuilding, for routes outside
 its coverage, or if the worker fails, Oven plans in Lua. The worker is off by
-default and the package contains no native executable.
+default in older releases. Oven downloads the native executable separately.
 
 ## Snapshot planner prototype
 

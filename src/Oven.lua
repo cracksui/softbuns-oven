@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.241"
+M.version = "1.99.242"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -20559,7 +20559,7 @@ end
 -- a walk inside the place you're in just goes, anything more is shown and asked first ("y" goes, "n" stays)
 -- The optional worker is installed separately in the profile directory.
 function M.routeWorkerExecutable()
-  if type(spawn) ~= "function" then return end
+  if type(spawn) ~= "function" or M.workerInstalling then return end
   local filename = package.config:sub(1, 1) == "\\" and "oven-route-worker.exe" or "oven-route-worker"
   local path = getMudletHomeDir() .. "/" .. filename
   if io.exists(path) then return path end
@@ -29644,8 +29644,173 @@ function M.apiUnpack(jsonFile, dest)
   return nil, writeError or closeError
 end
 
+-- Release workers are optional, with downloads pinned to the package commit.
+function M.releaseWorkerTool(executable, args, done)
+  local lines = {}
+  local ok, process = pcall(spawn, function(line) lines[#lines + 1] = line end, executable, unpack(args))
+  if not ok or not process then return done(nil) end
+  local remaining = 100
+  local function poll()
+    local running, active = pcall(process.isRunning)
+    if running and active and remaining > 0 then
+      remaining = remaining - 1
+      return tempTimer(0.1, poll)
+    end
+    if not running or active then
+      pcall(process.close)
+      return done(nil)
+    end
+    done(table.concat(lines, "\n"))
+  end
+  tempTimer(0.1, poll)
+end
+
+function M.releaseWorkerFailed(reason)
+  local W = M.releaseWorker
+  if not W then return end
+  M.releaseWorker, M.workerInstalling, M.pending = nil, nil, nil
+  if W.staged then os.remove(W.staged) end
+  say("route worker update failed · " .. reason)
+  M.routeSnapshotSoon()
+end
+
+function M.syncReleaseWorker(commit)
+  if not (type(commit) == "string" and #commit == 40 and commit:match("^%x+$"))
+      or M.REPO:find("@@", 1, true) or type(spawn) ~= "function" or M.pending or M.releaseWorker then return end
+  if M.cfg.workerReleaseCommit == commit and M.routeWorkerExecutable() then return end
+  local W = { commit = commit }
+  M.releaseWorker, M.pending = W, "worker"
+  local function available(platform)
+    if M.releaseWorker ~= W then return end
+    if not platform then M.releaseWorker, M.pending = nil, nil; return end
+    local windows = platform == "windows-x86_64"
+    W.windows = windows
+    local suffix = windows and ".exe" or ""
+    W.dest = getMudletHomeDir() .. "/oven-route-worker" .. suffix
+    W.url = "https://raw.githubusercontent.com/" .. M.REPO .. "/" .. W.commit .. "/workers/oven-route-worker-" .. platform .. suffix
+    M.updateGet("worker_manifest", W.url .. ".manifest")
+  end
+  if package.config:sub(1, 1) == "\\" then
+    local arch = os.getenv("PROCESSOR_ARCHITEW6432") or os.getenv("PROCESSOR_ARCHITECTURE") or ""
+    available(arch:lower() == "amd64" and "windows-x86_64" or nil)
+  else
+    M.releaseWorkerTool("uname", { "-sm" }, function(result)
+      available(result and trim(result) == "Linux x86_64" and "linux-x86_64" or nil)
+    end)
+  end
+end
+
+function M.installReleaseWorker(W)
+  local deadline = now() + 30
+  local stopped = false
+  local function replace()
+    if M.releaseWorker ~= W then return end
+    if M.routeJob or M.trip or M.running or M.walk or M.dirWalk or M.travel then
+      if now() >= deadline then return M.releaseWorkerFailed("travel still in progress; run sbo update again when stopped") end
+      return tempTimer(0.25, replace)
+    end
+    if not stopped then
+      stopped, M.workerInstalling = true, true
+      deadline = now() + 3
+      M.routeSnapshotReset()
+      local old = M.routeWorker
+      M.routeWorker = nil
+      if old then pcall(old.process.close) end
+    end
+    local backup
+    if io.exists(W.dest) then
+      backup = W.staged .. ".previous"
+      local moved, reason = os.rename(W.dest, backup)
+      if not moved then
+        if now() < deadline then return tempTimer(0.15, replace) end
+        return M.releaseWorkerFailed("couldn't move the old executable: " .. tostring(reason))
+      end
+    end
+    local function restore(reason)
+      if backup then
+        local ok, err = os.rename(backup, W.dest)
+        if not ok then reason = reason .. " · previous worker saved at " .. backup .. ": " .. tostring(err) end
+      end
+      M.releaseWorkerFailed(reason)
+    end
+    local moved, reason = os.rename(W.staged, W.dest)
+    if not moved then return restore("couldn't install the new executable: " .. tostring(reason)) end
+    M.releaseWorkerTool(W.dest, { "--version" }, function(hello)
+      if not hello or trim(hello) ~= "Oven route worker " .. W.workerVersion .. " " .. W.build then
+        local removed, err = os.remove(W.dest)
+        if not removed then
+          return M.releaseWorkerFailed("the new worker didn't start; couldn't remove it: " .. tostring(err)
+            .. (backup and (" · previous worker saved at " .. backup) or ""))
+        end
+        return restore("the new worker didn't start with the expected version")
+      end
+      if backup then os.remove(backup) end
+      M.releaseWorker, M.workerInstalling, M.pending = nil, nil, nil
+      M.cfg.workerReleaseCommit = W.commit
+      if M.cfg.routeWorker == nil then M.cfg.routeWorker = true end
+      M.saveSettings()
+      M.routeSnapshotSoon()
+      say("route worker updated to " .. W.workerVersion)
+    end)
+  end
+  replace()
+end
+
+function M.releaseWorkerFileReady(key, file)
+  local W = M.releaseWorker
+  if not W then os.remove(file); return end
+  if key == "worker_manifest" then
+    local f = io.open(file, "rb")
+    local body = f and f:read(512) or ""
+    if f then f:close() end
+    os.remove(file)
+    local version, commit, hash, size = trim(body or ""):match("^(%d+%.%d+%.%d+) (%x+) (%x+) (%d+)$")
+    if not version or not commit or #commit ~= 40 or not hash or #hash ~= 64 or tonumber(size) > 20000000
+        or tonumber(size) < 1 then
+      return M.releaseWorkerFailed("invalid route worker manifest")
+    end
+    W.workerVersion, W.build, W.hash, W.size = version, commit, hash:lower(), tonumber(size)
+    return M.updateGet("worker_binary", W.url)
+  end
+  W.staged = file
+  local f = io.open(file, "rb")
+  local size = f and f:seek("end")
+  if f then f:close() end
+  if size ~= W.size then return M.releaseWorkerFailed("download size doesn't match the release manifest") end
+  local tool, args = "sha256sum", { file }
+  if W.windows then tool, args = "certutil.exe", { "-hashfile", file, "SHA256" } end
+  M.releaseWorkerTool(tool, args, function(result)
+    local hash
+    for line in tostring(result or ""):gmatch("[^\r\n]+") do
+      local value = W.windows and line:gsub("%s", ""):match("^(%x+)$") or line:match("^(%x+)%s")
+      if value and #value == 64 then hash = value:lower(); break end
+    end
+    if hash ~= W.hash then return M.releaseWorkerFailed("SHA-256 verification failed") end
+    local function preflight()
+      M.releaseWorkerTool(W.staged, { "--version" }, function(hello)
+        if not hello or trim(hello) ~= "Oven route worker " .. W.workerVersion .. " " .. W.build then
+          return M.releaseWorkerFailed("the downloaded worker didn't start with the expected version")
+        end
+        M.installReleaseWorker(W)
+      end)
+    end
+    if W.windows then
+      local executable = file .. ".exe"
+      local moved, err = os.rename(file, executable)
+      if not moved then return M.releaseWorkerFailed("couldn't stage the Windows executable: " .. tostring(err)) end
+      W.staged = executable
+      return preflight()
+    end
+    M.releaseWorkerTool("chmod", { "755", file }, function(result)
+      if result == nil then return M.releaseWorkerFailed("couldn't make the worker executable") end
+      preflight()
+    end)
+  end)
+end
+
 M.updateGet = (function()
-  local updateFiles = { refs = "branch reference", version = "VERSION", pkg = "Oven.mpackage" }
+  local updateFiles = { refs = "branch reference", version = "VERSION", pkg = "Oven.mpackage",
+    worker_manifest = "route worker manifest", worker_binary = "route worker binary" }
   local updateDownloadPrefix = getMudletHomeDir() .. "/oven_update_"
 
   local function updateDownloadDone(R, err)
@@ -29653,9 +29818,12 @@ M.updateGet = (function()
     if R.timer then killTimer(R.timer) end
     M.updateDownload = nil
     if err then
-      M.pending = nil
       os.remove(R.path)
+      if R.direct then return M.releaseWorkerFailed(updateFiles[R.key] .. ": " .. err) end
+      M.pending = nil
       M.notify("update download failed (" .. updateFiles[R.key] .. "): " .. err)
+    elseif R.direct then
+      M.releaseWorkerFileReady(R.key, R.path)
     else
       M.updateFileReady(R.key, R.path)
     end
@@ -29668,8 +29836,8 @@ M.updateGet = (function()
       updateDownloadDone(R, "curl: " .. curlError .. " · Mudlet: " .. reason)
     end
     R.fail = fail
-    local url = R.key == "refs" and M.apiUrl() or M.apiFileUrl(updateFiles[R.key])
-    R.timer = tempTimer(15, function() fail("download timed out") end)
+    local url = R.direct or (R.key == "refs" and M.apiUrl() or M.apiFileUrl(updateFiles[R.key]))
+    R.timer = tempTimer(R.direct and 45 or 15, function() fail("download timed out") end)
     local ok, result, err = pcall(downloadFile, R.path, url)
     if not ok or result == false or not result and err then
       fail(tostring((ok and err) or result or "could not start download"))
@@ -29687,7 +29855,7 @@ M.updateGet = (function()
       return
     end
     if event == "sysDownloadError" then return R.fail(tostring(err or "download failed")) end
-    if R.key ~= "refs" then
+    if R.key ~= "refs" and not R.direct then
       local path = R.path:sub(1, -8)
       local unpacked, err = M.apiUnpack(R.path, path)
       if not unpacked then return R.fail(err or "GitHub's API didn't send the file") end
@@ -29697,20 +29865,20 @@ M.updateGet = (function()
     updateDownloadDone(R)
   end
 
-  return function(key)
+  return function(key, direct)
     M.updateDownloadId = (M.updateDownloadId or 0) + 1
-    local R = { key = key, path = updateDownloadPrefix .. os.time() .. "_" .. M.updateDownloadId .. ".part" }
+    local R = { key = key, direct = direct, path = updateDownloadPrefix .. os.time() .. "_" .. M.updateDownloadId .. ".part" }
     M.updateDownload = R
     if type(spawn) ~= "function" then return updateWithMudlet(R, "process launching unavailable") end
     local executable = package.config:sub(1, 1) == "\\" and "curl.exe" or "curl"
-    local url = key == "refs" and M.apiUrl() or M.rawUrl(updateFiles[key])
+    local url = direct or (key == "refs" and M.apiUrl() or M.rawUrl(updateFiles[key]))
     local status, curlError
     local ok, process = pcall(spawn, function(line)
       local code = line:match("^oven_http=(%d%d%d)%s*$")
       if code then status = tonumber(code)
       elseif line:match("%S") then curlError = trim(line) end
     end, executable, "-q", "--fail", "--silent", "--show-error", "--location",
-      "--proto", "=https", "--proto-redir", "=https", "--max-time", "12", "--output", R.path,
+      "--proto", "=https", "--proto-redir", "=https", "--max-time", direct and "40" or "12", "--output", R.path,
       "--write-out", "oven_http=%{http_code}\\n", url)
     if not ok or not process then return updateWithMudlet(R, executable .. " could not start") end
 
@@ -29719,7 +29887,7 @@ M.updateGet = (function()
       if M.updateDownload ~= R then return end
       if process.isRunning() then
         polls = polls + 1
-        if polls >= 75 then return updateWithMudlet(R, "process timed out") end
+        if polls >= (direct and 215 or 75) then return updateWithMudlet(R, "process timed out") end
         R.timer = tempTimer(0.2, wait)
       elseif status and status >= 200 and status < 300 and not curlError and io.exists(R.path) then
         updateDownloadDone(R)
@@ -29965,10 +30133,12 @@ function M.update(arg)
   if arg ~= "" and arg ~= "force" then
     -- a local .mpackage file, for testing your own builds
     if not io.exists(arg) then return say("package file not found: " .. arg) end
+    M.localPackageUpdate = true
     return M.installFrom(arg)
   end
   if M.REPO:find("@@", 1, true) then return say("no GitHub repository configured in this build") end
   if M.updating then return end
+  if M.releaseWorker then return say("the route worker update is still running") end
   local mode = arg == "force" and "force" or "update"
   if M.pending then
     if mode == "force" or M.pending == "check" then M.pending = mode end
@@ -29997,7 +30167,7 @@ end
 function M.updateFileReady(key, file)
   local mode = M.pending
   if key == "pkg" then
-    M.pending = nil
+    M.pending, M.localPackageUpdate = nil, nil
     local pkg = getMudletHomeDir() .. "/oven_latest.mpackage"
     os.remove(pkg)
     local moved, err = os.rename(file, pkg)
@@ -30040,6 +30210,7 @@ function M.updateFileReady(key, file)
     else
       M.pending = nil
       M.notify("you already have the latest version (v" .. M.version .. ")")
+      M.syncReleaseWorker(M.updSha)
     end
   end
 end
@@ -30261,7 +30432,9 @@ function M.init()
   if M.cfg.mapPanel then pcall(M.showMapPanel, true) end
   if M.hudAny() then pcall(M.drawQuestTracker) end
   M.startUpdatePoll()
-  M.updating = nil
+  local releaseCommit = M.updating and not M.localPackageUpdate and M.updSha
+  M.updating, M.localPackageUpdate = nil, nil
+  if releaseCommit then tempTimer(0, function() M.syncReleaseWorker(releaseCommit) end) end
   if not M.booted then
     M.booted = true
     tempTimer(8, function() M.checkForUpdate() end)
