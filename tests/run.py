@@ -1087,53 +1087,46 @@ def go_plans_the_world():
 
 
 @test
-def optional_route_worker_preserves_wild_route_and_falls_back():
-    import struct
+def rust_planner_waits_for_snapshot_and_restarts_once_without_lua_ranking():
     o = Oven()
-    home = Path(o.home)
-    maps = home / "oven_maps"
-    maps.mkdir(exist_ok=True)
-    pixels = (bytes([0, 160, 0]) * 12) * 12
-    bitmap = b"BM" + struct.pack("<IHHI", 54 + len(pixels), 0, 0, 54)
-    bitmap += struct.pack("<IiiHHIIiiII", 40, 12, 12, 1, 24, 0, len(pixels), 2835, 2835, 0, 0)
-    (maps / "alyria.bmp").write_bytes(bitmap + pixels)
-    (home / "oven-route-worker").touch()
-    o.lua(r"""
-      roomExists = function() return false end
-      getPath = function() return false end
-      sbo.cfg.world = {offsets = {Alyria = 1000000}, terrain = {["00a000"] = "plain"}}
-      sbo.mapRoom = 1000013
-      sbo.signposts = function() return {} end
-      sbo.recallReady = function() return false end
-      sbo.recallToAsk = function() return false end
+    o.lua("""
+      MAPSTUB({[1] = {e = 2}, [2] = {}})
+      sbo.mapRoom = 1
+      sbo.cfg.routeWorker = true
+      sbo.cellRoom = function() return 1000000 end
+      sbo.worldgateCells = function() end
+      sbo.planTrip = function() error("Rust-enabled planning entered Lua ranking") end
+      sbo.waitForRouteSnapshot = function(_, cb) READY = cb end
+      TRIES, CLOSED = 0, 0
+      sbo.routeSnapshotQuery = function(request, cb)
+        TRIES = TRIES + 1
+        sbo.routeSnapshot.worker = {process = {close = function() CLOSED = CLOSED + 1 end}}
+        REPLY = cb
+        REQUEST = request.line
+      end
       function PLAN()
         RESULT = nil
-        local ok, p = sbo.callTripPlanner(sbo.mapRoom, {1000015}, {}, {})
-        assert(ok and p)
-        RESULT = table.concat(p.legs[1].dirs, ",")
-      end
-      PLAN()
-      BASE = RESULT
-      sbo.cfg.routeWorker = true
-      spawn = function(read)
-        REPLY = read
-        return {send = function(request) REQUEST = request end, close = function() end}
+        OK, RESULT = sbo.callTripPlanner(1, {2}, {["run:sigil:3"]=true}, {})
       end
       sbo.runRouteJob(PLAN)
-      assert(not RESULT and REQUEST:find("|palette", 1, true))
-      REPLY("palette 12 12 0\n")
-      assert(not RESULT and REQUEST:find("|13 15 1 14641 1 120|", 1, true))
-      REPLY("3 2.000002 13 14 15\n")
-      assert(RESULT == BASE and not sbo.routeJob)
+      assert(READY and not RESULT and TRIES == 0)
+      sbo.routeSnapshotGeneration = 1
+      sbo.routeSnapshot = {started=os.time(), generation=1, offset=1000000, palette={0}, links={}, constraints=true}
+      READY(true, sbo.routeSnapshot)
+      assert(TRIES == 1 and REQUEST:find("|avoid run 3 736967696c", 1, true))
+      REPLY(false, "worker timed out")
+      assert(TRIES == 2 and CLOSED == 1 and not RESULT)
+      REPLY(true, "no-route")
+      assert(OK and not RESULT and not sbo.routeJob)
       sbo.runRouteJob(PLAN)
-      REPLY("3 2.000002 13 99 15\n")
-      assert(RESULT == BASE and not sbo.routeJob)
+      REPLY(false, "worker pipe closed")
+      REPLY(false, "worker timed out")
+      assert(not OK and RESULT == "worker timed out" and TRIES == 4)
       sbo.runRouteJob(PLAN)
       sbo.command("stop")
-      REPLY("3 2.000002 13 14 15\n")
+      REPLY(true, "no-route")
       assert(not RESULT and not sbo.routeJob)
     """)
-
 
 @test
 def route_snapshot_returns_execution_legs_and_rejects_stale_map():
@@ -1155,25 +1148,23 @@ def route_snapshot_returns_execution_legs_and_rejects_stale_map():
       sbo.worldgateCells = function() end
       sbo.recallReady = function() return false end
       sbo.routeSnapshotQuery = function(_, cb) REPLY = cb end
-      sbo.planTrip = function() FALLBACK = (FALLBACK or 0) + 1; return {legs = {}} end
+      sbo.planTrip = function() error("Rust-enabled planning entered Lua ranking") end
       function PLAN()
         PLAN_RESULT = nil
-        local ok, plan = sbo.callTripPlanner(1, {2}, {})
-        assert(ok)
-        PLAN_RESULT = plan
+        PLAN_OK, PLAN_RESULT = sbo.callTripPlanner(1, {2}, {})
       end
       local reply = "route 0.4 2 0|Walk 1 2 1 2 0.4 0 0 - 2:65"
       sbo.runRouteJob(PLAN)
       assert(REPLY and not PLAN_RESULT)
       REPLY(true, reply)
       local dirs, rooms = sbo.legPath(PLAN_RESULT.legs[1])
-      assert(dirs[1] == "e" and rooms[1] == 2 and not FALLBACK)
+      assert(PLAN_OK and dirs[1] == "e" and rooms[1] == 2)
       LOCKED = true
       sbo.runRouteJob(PLAN)
       REPLY(true, reply)
-      assert(FALLBACK == 1 and #PLAN_RESULT.legs == 0)
+      assert(not PLAN_OK and PLAN_RESULT == "the Rust route didn't match the live map")
       sbo.runRouteJob(PLAN)
-      assert(FALLBACK == 2 and #PLAN_RESULT.legs == 0)
+      assert(not PLAN_OK and PLAN_RESULT == "the Rust worker is unavailable")
     """)
 
 
@@ -5376,7 +5367,7 @@ def skill_progress_from_use_is_decorated():
 
 
 @test
-def status_shows_storage_counts_and_worker_fallback():
+def status_shows_storage_counts_and_worker_availability():
     o = Oven()
     home = Path(o.home)
     (home / "map").mkdir(exist_ok=True)
@@ -5401,7 +5392,7 @@ def status_shows_storage_counts_and_worker_fallback():
       sbo.command("status")
     """)
     text = "\n".join(o.ev("STATUS").values())
-    assert "Rust unavailable · Lua fallback · trace on" in text
+    assert "Rust unavailable · trace on" in text
     assert re.search(r"Mudlet map +2\.0 KiB", text)
     assert re.search(r"World maps +1 · 4\.0 KiB", text)
     assert re.search(r"\bitems +1\b", text)

@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.239"
+M.version = "1.99.240"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -20567,8 +20567,9 @@ function M.routeWorkerRequest(request, done, snapshot)
     if type(spawn) ~= "function" or not io.exists(executable) then return done() end
     local function read(chunk)
       if owner[key] ~= W or type(chunk) ~= "string" then return end
-      if snapshot and (chunk:match("^snapshot%-ready%s*$") or chunk:match("^snapshot%-ready recall%-hubs%s*$")) then
+      if snapshot and chunk:match("^snapshot%-ready%f[%W]") then
         snapshot.recallHubs = chunk:find("recall-hubs", 1, true) ~= nil
+        snapshot.constraints = chunk:find("constraints", 1, true) ~= nil
         return
       end
       local finish = W.reply
@@ -20583,21 +20584,21 @@ function M.routeWorkerRequest(request, done, snapshot)
     if snapshot then snapshot.terrain = nil end
     owner[key] = W
   end
-  if W.reply then return done() end
+  if W.reply then return done(nil, nil, "worker is busy") end
   local timer
-  local function fail()
+  local function fail(reason)
     if owner[key] ~= W or not W.reply then return end
     W.reply, owner[key] = nil, nil
     pcall(W.process.close)
-    done()
+    done(nil, nil, reason)
   end
   W.reply = function(line)
     killTimer(timer)
     done(line, W)
   end
-  timer = tempTimer(3, fail)
+  timer = tempTimer(3, function() fail("worker timed out") end)
   local ok = pcall(W.process.send, request .. "\n")
-  if not ok then killTimer(timer); fail() end
+  if not ok then killTimer(timer); fail("worker pipe closed") end
 end
 
 -- The snapshot worker consumes map facts. Write the snapshot in short event-loop slices.
@@ -20624,6 +20625,9 @@ function M.routeSnapshotChanged()
 end
 
 function M.routeSnapshotSoon()
+  local current = M.routeSnapshot
+  if current and current.generation == (M.routeSnapshotGeneration or 0)
+      and (current.preparing or (current.palette and os.time() - current.started < M.ROOM_GRAPH_AGE)) then return end
   if M.routeSnapshotTimer or M.routeSnapshotBuilding or type(spawn) ~= "function"
       or not io.exists(getMudletHomeDir() .. "/oven-route-worker") then return end
   M.routeSnapshotTimer = tempTimer(1, function()
@@ -20638,7 +20642,8 @@ function M.routeSnapshotBuild()
   M.routeSnapshotSerial = (M.routeSnapshotSerial or 0) + 1
   local path = getMudletHomeDir() .. "/oven_route_snapshot-" .. M.routeSnapshotSerial .. ".tsv"
   local file = io.open(path .. ".new", "wb")
-  if not file then return end
+  if not file then M.routeSnapshotError = "couldn't write the Rust route snapshot"; return end
+  M.routeSnapshotError = nil
   local S = {path = path, generation = generation, links = {}, started = os.time()}
   local function row(...)
     local fields = {...}
@@ -20655,13 +20660,29 @@ function M.routeSnapshotBuild()
     local function slice()
       if now() >= deadline then coroutine.yield(); deadline = now() + 0.008 end
     end
-    local img = M.worldImage("Alyria", true)
-    if not (img and img.path) then error("Alyria bitmap unavailable") end
-    local offset = M.cellRoom("Alyria", 0, 0)
-    if not offset then error("Alyria offset unavailable") end
-    S.offset, S.w, S.h = offset, img.w, img.h
-    row("bitmap", 1, img.path)
-    row("range", 1, offset)
+    S.maps = {}
+    local names = { Alyria = true, ["Faerie Plane"] = true }
+    for name in pairs((M.cfg.world or {}).offsets or {}) do names[name] = true end
+    local files = {}
+    local ordered = { "Alyria" }
+    names.Alyria = nil
+    local other = {}
+    for name in pairs(names) do other[#other + 1] = name end
+    table.sort(other)
+    for _, name in ipairs(other) do ordered[#ordered + 1] = name end
+    for _, name in ipairs(ordered) do
+      local file = M.worldFileFor(name)
+      local offset = file and M.cellRoom(name, 0, 0)
+      local img = offset and not files[file.file] and M.worldImage(name, true)
+      if img and img.path then
+        local map = { name = name, offset = offset, w = img.w, h = img.h }
+        local id = #S.maps + 1
+        S.maps[id], files[file.file] = map, true
+        row("bitmap", id, img.path)
+        row("range", id, offset)
+      end
+      slice()
+    end
     local circles = M.worldgateCircles()
     local function way(from, to, cmd)
       return not M.deathArrival(to) and not M.worldgateWay(from, to, cmd, circles)
@@ -20744,85 +20765,153 @@ function M.routeSnapshotBuild()
     if not current or not ok then
       os.remove(path .. ".new")
       if not current and M.cfg.routeWorker then M.routeSnapshotSoon() end
-      if err then debugc("Oven route snapshot: " .. tostring(err)) end
+      if err then
+        M.routeSnapshotError = "couldn't build the Rust route snapshot"
+        debugc("Oven route snapshot: " .. tostring(err))
+      end
       return
     end
     M.routeSnapshotReset()
-    if not os.rename(path .. ".new", path) then os.remove(path .. ".new"); return end
-    M.routeSnapshot = S
-    M.routeWorkerRequest("palettes", function(reply)
-      if M.routeSnapshot ~= S or not reply then return end
-      local w, h, list = reply:match("^palettes|1 (%d+) (%d+) (.+)$")
-      if tonumber(w) ~= S.w or tonumber(h) ~= S.h then return end
-      S.palette = {}
-      for word in list:gmatch("%S+") do
-        local n = tonumber(word)
-        if not n or n % 1 ~= 0 or n < 0 or n >= S.w * S.h then S.palette = nil; return end
-        S.palette[#S.palette + 1] = n
-      end
-    end, S)
+    if not os.rename(path .. ".new", path) then
+      os.remove(path .. ".new")
+      M.routeSnapshotError = "couldn't install the Rust route snapshot"
+      return
+    end
+    M.routeSnapshot, S.preparing = S, true
+    local function readPalettes(attempt)
+      M.routeWorkerRequest("palettes", function(reply, _, reason)
+        if M.routeSnapshot ~= S then return end
+        if not reply then
+          if attempt == 1 then return readPalettes(2) end
+          S.preparing = nil
+          M.routeSnapshotError = reason or "couldn't start the Rust route worker"
+          return
+        end
+        S.preparing = nil
+        if reply ~= "palettes" and not reply:match("^palettes|") then
+          M.routeSnapshotError = "the Rust worker returned an invalid palette header"
+          return
+        end
+        for part in reply:gmatch("|([^|]+)") do
+          local id, w, h, list = part:match("^(%d+) (%d+) (%d+) (.+)$")
+          local map = id and S.maps[tonumber(id)]
+          if not map or tonumber(w) ~= map.w or tonumber(h) ~= map.h then
+            M.routeSnapshotError = "the Rust worker loaded a different wilderness bitmap"
+            return
+          end
+          local palette = {}
+          for word in list:gmatch("%S+") do
+            local n = tonumber(word)
+            if not n or n % 1 ~= 0 or n < 0 or n >= map.w * map.h then
+              M.routeSnapshotError = "the Rust worker returned an invalid terrain palette"
+              return
+            end
+            palette[#palette + 1] = n
+          end
+          map.palette = palette
+        end
+        for _, map in ipairs(S.maps) do
+          if not map.palette then M.routeSnapshotError = "the Rust worker missed a wilderness bitmap"; return end
+        end
+        S.palette = true
+      end, S)
+    end
+    readPalettes(1)
   end
   pump()
 end
 
-function M.routeSnapshotQuery(request, done)
-  local S = request.snapshot
-  if M.routeSnapshot ~= S then return done(false) end
-  local grid, dry = M.gridCosts("Alyria", request.noSailing), M.gridCosts("Alyria", true)
-  if not grid.img or grid.w ~= S.w or grid.h ~= S.h then return done(false) end
-  local costs, blocked, road, land = {}, {}, {}, {}
-  local img = grid.img
-  local terrain = (M.cfg.world or {}).terrain or {}
-  for i, cell in ipairs(S.palette) do
-    costs[i] = string.format("%.17g", grid.cost(cell) or 0)
-    land[i] = dry.cost(cell) and 1 or 0
-    local x, y = cell % img.w, math.floor(cell / img.w)
-    local o = img.off + (img.h - 1 - y) * img.row + x * 3 + 1
-    local b, g, r = img.data:byte(o, o + 2)
-    local cost = terrain[string.format("%02x%02x%02x", r, g, b)]
-    road[i] = M.isRoadTerrain(cost) and 1 or 0
-  end
-  for k, v in pairs(grid.moves or {}) do
-    if v and k >= 0 and k < grid.w * grid.h * 8 then blocked[#blocked + 1] = k end
-  end
-  table.sort(blocked)
-  local setup = "terrain 1|" .. table.concat(costs, " ") .. "|" .. table.concat(blocked, " ")
-    .. "|" .. table.concat(road, " ") .. "|" .. table.concat(land, " ")
-  local function plan()
-    M.routeWorkerRequest(request.line, function(line)
-      if M.routeSnapshot ~= S or S.generation ~= (M.routeSnapshotGeneration or 0) then return done(false) end
-      done(line ~= nil, line)
-    end, S)
-  end
-  if S.worker and S.terrain == setup then return plan() end
-  M.routeWorkerRequest(setup, function(reply)
-    if reply ~= "terrain-ready" or M.routeSnapshot ~= S then return done(false) end
-    S.terrain = setup
-    plan()
-  end, S)
+function M.routeSnapshotReady(S)
+  return S and S.palette and S.generation == (M.routeSnapshotGeneration or 0)
+    and os.time() - S.started < M.ROOM_GRAPH_AGE
 end
 
-function M.routeSnapshotPlan(here, targets, used, stats)
-  local job, S = M.routeJob, M.routeSnapshot
-  if not job or job.thread ~= coroutine.running() then return end
-  if not S or S.generation ~= (M.routeSnapshotGeneration or 0) or os.time() - S.started >= M.ROOM_GRAPH_AGE then
+function M.waitForRouteSnapshot(job, done)
+  if type(spawn) ~= "function" or not io.exists(getMudletHomeDir() .. "/oven-route-worker") then
+    return done(false, "the Rust worker is unavailable")
+  end
+  local deadline = now() + 12
+  if not M.routeSnapshotBuilding and not (M.routeSnapshot and M.routeSnapshot.preparing) then
+    M.routeSnapshotError = nil
+  end
+  say("preparing the Rust route snapshot…")
+  local function check()
+    if M.routeJob ~= job then return end
+    if M.routeSnapshotReady(M.routeSnapshot) then return done(true, M.routeSnapshot) end
+    if M.routeSnapshotError then return done(false, M.routeSnapshotError) end
+    if now() >= deadline then return done(false, "the Rust route snapshot isn't ready") end
     M.routeSnapshotSoon()
-    return
+    tempTimer(0.15, check)
   end
-  if not S.palette then return end
-  if M.cellRoom("Alyria", 0, 0) ~= S.offset then M.routeSnapshotChanged(); return end
-  for flag in pairs(used) do
-    if flag ~= "noGates" and flag ~= "noSailing" and flag ~= "recall" and flag ~= "defaultrecall" and flag ~= "clan" then return end
+  check()
+end
+
+function M.routeSnapshotQuery(request, done)
+  local S = request.snapshot
+  if M.routeSnapshot ~= S then return done(false, "the route snapshot changed") end
+  local function terrainSetup(id, map)
+    local grid, dry = M.gridCosts(map.name, request.noSailing), M.gridCosts(map.name, true)
+    if not grid.img or grid.w ~= map.w or grid.h ~= map.h then return end
+    local costs, blocked, road, land = {}, {}, {}, {}
+    local img = grid.img
+    local terrain = (M.cfg.world or {}).terrain or {}
+    for i, cell in ipairs(map.palette) do
+      costs[i] = string.format("%.17g", grid.cost(cell) or 0)
+      land[i] = dry.cost(cell) and 1 or 0
+      local x, y = cell % img.w, math.floor(cell / img.w)
+      local o = img.off + (img.h - 1 - y) * img.row + x * 3 + 1
+      local b, g, r = img.data:byte(o, o + 2)
+      local cost = terrain[string.format("%02x%02x%02x", r, g, b)]
+      road[i] = M.isRoadTerrain(cost) and 1 or 0
+    end
+    for k, v in pairs(grid.moves or {}) do
+      if v and k >= 0 and k < grid.w * grid.h * 8 then blocked[#blocked + 1] = k end
+    end
+    table.sort(blocked)
+    return "terrain " .. id .. "|" .. table.concat(costs, " ") .. "|" .. table.concat(blocked, " ")
+      .. "|" .. table.concat(road, " ") .. "|" .. table.concat(land, " ")
   end
-  local function onAlyria(id)
-    local p = M.worldPos(id)
-    return p and p.map == "Alyria"
+  local function plan()
+    M.routeWorkerRequest(request.line, function(line, _, reason)
+      if M.routeSnapshot ~= S or S.generation ~= (M.routeSnapshotGeneration or 0) then
+        return done(false, "the route snapshot changed")
+      end
+      if not line then return done(false, reason or "the worker disconnected") end
+      done(true, line)
+    end, S)
   end
-  if not onAlyria(here) then return end
-  if not S.recallHubs and M.isWildRoom(here) and M.homeExitRows()[here] then return end
-  for _, target in ipairs(targets) do if not onAlyria(tonumber(target)) then return end end
-  for _, stamp in pairs(M.runRefused or {}) do
-    if os.time() - stamp <= M.RUN_REFUSED_FOR then return end
+  local maps = S.maps or { { name = "Alyria", w = S.w, h = S.h, palette = S.palette } }
+  local function configure(id)
+    local map = maps[id]
+    if not map then return plan() end
+    local setup = terrainSetup(id, map)
+    if not setup then return done(false, "the wilderness bitmap changed") end
+    if S.worker and type(S.terrain) == "table" and S.terrain[id] == setup then return configure(id + 1) end
+    M.routeWorkerRequest(setup, function(reply, _, reason)
+      if reply ~= "terrain-ready" or M.routeSnapshot ~= S then
+        return done(false, reason or "the worker didn't accept the current terrain")
+      end
+      if type(S.terrain) ~= "table" then S.terrain = {} end
+      S.terrain[id] = setup
+      configure(id + 1)
+    end, S)
+  end
+  configure(1)
+end
+
+function M.routeSnapshotPlan(here, targets, used, stats, retried)
+  local S = M.routeSnapshot
+  if not M.routeSnapshotReady(S) then
+    local ready, snapshot = coroutine.yield({waitSnapshot = true})
+    if not ready then return nil, snapshot end
+    S = snapshot
+  end
+  for _, map in ipairs(S.maps or { { name = "Alyria", offset = S.offset } }) do
+    if M.cellRoom(map.name, 0, 0) ~= map.offset then
+      M.routeSnapshotChanged()
+      if not retried then return M.routeSnapshotPlan(here, targets, used, stats, true) end
+      return nil, "the wilderness map bounds changed"
+    end
   end
   local a, b = M.terrainCosts()
   local typical = M.terrainTypical(a, b)
@@ -20836,35 +20925,73 @@ function M.routeSnapshotPlan(here, targets, used, stats)
     line = line .. "|" .. table.concat({kind, from, to, string.format("%.17g", cost), seconds, 0, 0, cmd or "-"}, " ")
   end
   for _, recall in ipairs(M.recallOptions(here, used)) do
-    if not S.recallHubs then return end
-    if onAlyria(recall.to) then
-      option("recall", here, recall.to, 0, M.TRIP_SECONDS[recall.kind], recall.kind == "defaultrecall" and "default")
-    end
+    if not S.recallHubs then return nil, "the Rust worker needs an update for recall routes" end
+    option("recall", here, recall.to, 0, M.TRIP_SECONDS[recall.kind], recall.kind == "defaultrecall" and "default")
   end
   local info = M.gmcpGet("room.info")
   local current = type(info) == "table" and tonumber(info.num) == here and info
   local hall = tonumber(M.cfg.clanHall)
-  if hall and not used.clan and hall ~= here and onAlyria(hall)
+  if hall and not used.clan and hall ~= here
       and not (current and (M.cfg.clanCrossZone or {})[info.zone]) then option("clan", here, hall, 0, M.TRIP_SECONDS.clan) end
   local ga, gb, age = M.worldgateCells()
-  if ga and gb and not used.noGates then
-    if onAlyria(ga) ~= onAlyria(gb) then return end
-  end
-  if ga and gb and age and not used.noGates and onAlyria(ga) then
-    option("gate", ga, gb, 2 * typical, M.TRIP_SECONDS.gate)
-    option("gate", gb, ga, 2 * typical, M.TRIP_SECONDS.gate)
+  if ga and gb and age and not used.noGates then
+    local command = M.routeSnapshotHex("enter gate")
+    option("gate", ga, gb, 2 * typical, M.TRIP_SECONDS.gate, command)
+    option("gate", gb, ga, 2 * typical, M.TRIP_SECONDS.gate, command)
   end
   if current and not M.isWildRoom(here) and type(info.exits) == "table" then
     for cmd, to in pairs(info.exits) do
-      if M.DIR_OPP[cmd] and M.isWildRoom(to) and onAlyria(tonumber(to)) then
+      if M.DIR_OPP[cmd] and M.isWildRoom(to) and tostring(info.wilds) ~= "true" then
         option("step", here, tonumber(to), typical, M.TRIP_WALK_SECONDS, M.routeSnapshotHex(cmd))
       end
     end
   end
+  local exclusions = {}
+  local function avoid(kind, from, key)
+    exclusions[#exclusions + 1] = table.concat({ "avoid", kind, from, key }, " ")
+  end
+  local function runKey(key)
+    local from, name = key:match("^(%d+):(.+)$")
+    if not from then name, from = key:match("^(.+):(%d+)$") end
+    avoid("run", from or 0, M.routeSnapshotHex(name or key))
+  end
+  for key, enabled in pairs(used) do
+    if enabled then
+      local name = key:match("^run:(.+)$") or key:match("^interrupted run:(.+)$")
+      local from, cmd = key:match("^exit:(%d+):(.+)$")
+      if name then runKey(name)
+      elseif from then avoid("step", from, M.routeSnapshotHex(cmd))
+      else
+        local kind, a, b = key:match("^(%a+):(%d+):(%d+)$")
+        if kind == "wild" or kind == "teleport" then avoid(kind, a, b) end
+      end
+    end
+  end
+  for key, stamp in pairs(M.runRefused or {}) do
+    if os.time() - stamp <= M.RUN_REFUSED_FOR then runKey(key) end
+  end
+  for i, link in ipairs(S.links or {}) do if used[link.key] then avoid("ride", 0, i) end end
+  if #exclusions > 0 then
+    if not S.constraints then return nil, "the Rust worker needs an update for blocked route legs" end
+    table.sort(exclusions)
+    line = line .. "|" .. table.concat(exclusions, "|")
+  end
   local started = stats and now()
   local ok, reply = coroutine.yield({snapshot = S, line = line, noSailing = used.noSailing})
-  local plan = ok and M.routeSnapshotDecode(reply, S, here, targets, nil, age, used.noSailing)
-  if stats and plan then stats.snapshot = (now() - started) * 1000 end
+  if stats then stats.snapshot = (stats.snapshot or 0) + (now() - started) * 1000 end
+  if not ok then
+    if not retried then
+      if stats then stats.legs[#stats.legs + 1] = "retrying Rust: " .. tostring(reply) end
+      local worker = S.worker
+      S.worker, S.terrain = nil, nil
+      if worker then pcall(worker.process.close) end
+      return M.routeSnapshotPlan(here, targets, used, stats, true)
+    end
+    return nil, reply
+  end
+  if reply == "no-route" then return nil end
+  local plan = M.routeSnapshotDecode(reply, S, here, targets, nil, age, used.noSailing)
+  if not plan then return nil, "the Rust route didn't match the live map" end
   return plan
 end
 
@@ -20879,7 +21006,7 @@ function M.routeSnapshotDecode(reply, S, here, targets, recall, age, noSailing)
   end
   local dirs = {"n", "s", "e", "w", "ne", "nw", "se", "sw"}
   local at, legs = here, {}
-  local grid, dry
+  local grid, dry, lastMap
   for part in reply:gmatch("|([^|]+)") do
     local kind, from, to, n, st, secs, fare, vessel, command, steps =
       part:match("^(%a+) (%d+) (%d+) (%d+) (%S+) (%S+) (%S+) ([01]) (%S+)%s*(.*)$")
@@ -20908,10 +21035,11 @@ function M.routeSnapshotDecode(reply, S, here, targets, recall, age, noSailing)
       if last ~= to or count ~= n then return end
     elseif kind == "Wild" then
       local p, q = M.worldPos(from), M.worldPos(to)
-      if not (p and q and p.map == "Alyria" and q.map == p.map) then return end
+      if not (p and q and q.map == p.map) then return end
       local x, y = p.x, p.y
-      grid = grid or M.gridCosts(p.map, noSailing)
-      dry = dry or M.gridCosts(p.map, true)
+      if lastMap ~= p.map then
+        grid, dry, lastMap = M.gridCosts(p.map, noSailing), M.gridCosts(p.map, true), p.map
+      end
       local cells = { y * grid.w + x }
       leg.dirs, leg.map = {}, p.map
       for word in steps:gmatch("%S+") do
@@ -21039,6 +21167,7 @@ function M.runRouteJob(fn, ...)
       end
       return request
     end
+    if request.waitSnapshot then return M.waitForRouteSnapshot(job, resume) end
     local search = request.snapshot and M.routeSnapshotQuery or M.routeWorkerSearch
     search(request, function(worked, ...)
       if not worked and not request.snapshot then job.workerFailed = true end
@@ -21053,11 +21182,14 @@ function M.callTripPlanner(here, targets, used, trace, memo)
   local thread = coroutine.running()
   local job = M.routeJob
   local async = job and job.thread == thread
-  local ok, plan
-  if async then
-    plan = M.routeSnapshotPlan(here, targets, used, stats)
-    if not plan then plan = M.planTrip(here, targets, used, trace, stats, memo) end
-    ok = true
+  local ok, plan, reason
+  if M.cfg.routeWorker then
+    if async then
+      plan, reason = M.routeSnapshotPlan(here, targets, used, stats)
+      ok = not reason
+    else
+      ok, reason = false, "the Rust route was requested outside the planning job"
+    end
   else
     ok, plan = pcall(M.planTrip, here, targets, used, trace, stats, memo)
   end
@@ -21069,14 +21201,15 @@ function M.callTripPlanner(here, targets, used, trace, memo)
     if stats.snapshot then
       detail = string.format("planner %.1f ms · Rust snapshot %.1f ms",
         (now() - stats.started) * 1000, stats.snapshot)
-      localTime = "Rust built and ranked the route from the saved map snapshot"
+      localTime = plan and "Rust built and ranked the route from the saved map snapshot" or "Rust planning ended"
     end
+    if M.cfg.routeWorker and not plan then localTime = reason or "Rust found no route" end
     say(detail .. " · " .. localTime)
     table.insert(stats.legs, 1, localTime)
     table.insert(stats.legs, 1, detail)
     M.recordRouteFailure(here, targets, stats.legs)
   end
-  return ok, plan
+  return ok, reason or plan
 end
 
 function M.goTo(id, arrived, onNoRoute, goalName, preferNearbyWalk, memo)
@@ -21103,7 +21236,7 @@ function M.goToInner(targets, arrived, onNoRoute, goalName, preferNearbyWalk, me
   local plan, fallback
   local trace = {}
   local gold = M.travelFunds()
-  if preferNearbyWalk and #targets == 1 then plan = M.nearbyMappedWalk(here, targets[1]) end
+  if not M.cfg.routeWorker and preferNearbyWalk and #targets == 1 then plan = M.nearbyMappedWalk(here, targets[1]) end
   if not plan then
     local batchSize = gateSite and #targets or M.GO_CANDIDATES
     for first = 1, #targets, batchSize do
@@ -21170,10 +21303,14 @@ function M.goToInner(targets, arrived, onNoRoute, goalName, preferNearbyWalk, me
   if #plan.legs == 1 and leg1.kind == "walk" then
     local info = M.gmcpGet and M.gmcpGet("room.info")
     stays = ((type(info) == "table" and tostring(info.wilds) == "true") or M.isWildRoom(here)) and leg1.n <= M.GO_ASK_STEPS
-    if not stays and getPath(here, target) then
-      local hk = M.placeKey(here)
-      stays = hk ~= nil
-      for _, r in ipairs(speedWalkPath) do if M.placeKey(tonumber(r)) ~= hk then stays = false; break end end
+    if not stays then
+      local _, path = M.legPath(leg1)
+      if not path and not M.cfg.routeWorker and getPath(here, target) then path = speedWalkPath end
+      if path then
+        local hk = M.placeKey(here)
+        stays = hk ~= nil
+        for _, r in ipairs(path) do if M.placeKey(tonumber(r)) ~= hk then stays = false; break end end
+      end
     end
   end
   if stays then
@@ -21311,7 +21448,7 @@ function M.mapMarkRoute(id)
   if not here or here == id then return M.mapShow(id) end
   return M.runRouteJob(function()
     if M.routeJob then M.routeJob.markPreview = true end
-    local plan = M.nearbyMappedWalk(here, id)
+    local plan = not M.cfg.routeWorker and M.nearbyMappedWalk(here, id)
     if not plan then
       local ok, candidate = M.callTripPlanner(here, { id }, {}, {})
       if ok then plan = candidate end
@@ -27711,7 +27848,7 @@ function M.showStatus()
   if M.cfg.routeWorker then
     if running then workerStatus = "running"
     elseif ready then workerStatus = "ready"
-    else workerStatus = "unavailable · Lua fallback" end
+    else workerStatus = "unavailable" end
   end
   local snap = M.routeSnapshot
   if M.cfg.routeWorker and snap and snap.palette and snap.generation == (M.routeSnapshotGeneration or 0) then

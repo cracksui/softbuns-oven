@@ -97,6 +97,35 @@ struct MapSnapshot {
     run_statistics: HashMap<(Room, String), (usize, bool)>,
 }
 
+#[derive(Default)]
+struct Exclusions {
+    runs: HashMap<Room, HashSet<String>>,
+    steps: HashMap<Room, HashSet<String>>,
+    wild: HashSet<(Room, Room)>,
+    teleports: HashSet<(Room, Room)>,
+    rides: HashSet<String>,
+}
+
+impl Exclusions {
+    fn step(&self, from: Room, cmd: &str) -> bool {
+        self.steps.get(&from).is_some_and(|commands| commands.contains(cmd))
+    }
+
+    fn run(&self, from: Room, name: &str) -> bool {
+        [from, 0].into_iter().any(|room|
+            self.runs.get(&room).is_some_and(|names| names.contains(name)))
+    }
+
+    fn leg(&self, leg: &Leg) -> bool {
+        match leg.kind {
+            Kind::Step | Kind::Portal | Kind::Gate => self.step(leg.from, &leg.command),
+            Kind::Teleport => self.teleports.contains(&(leg.from, leg.to)),
+            Kind::Ride => self.rides.contains(&leg.command),
+            _ => false,
+        }
+    }
+}
+
 struct Request {
     here: Room,
     targets: HashSet<Room>,
@@ -105,6 +134,7 @@ struct Request {
     typical: f64,
     run_stamina: f64,
     dynamic: Vec<Leg>,
+    excluded: Exclusions,
 }
 
 struct Planner {
@@ -255,7 +285,7 @@ impl Planner {
         }
     }
 
-    fn map_steps(&self, start: Room, reverse: bool, area: Option<i64>) -> WalkTree {
+    fn map_steps(&self, start: Room, reverse: bool, area: Option<i64>, excluded: &Exclusions) -> WalkTree {
         let map = &self.map;
         let exits = if reverse { &map.reverse } else { &map.exits };
         let mut tree = WalkTree::default();
@@ -268,7 +298,7 @@ impl Planner {
             let steps = tree.steps[&room] + 1;
             for (to, command) in exits.get(&room).into_iter().flatten() {
                 let to = *to;
-                if tree.steps.contains_key(&to) {
+                if tree.steps.contains_key(&to) || excluded.step(if reverse { to } else { room }, command) {
                     continue;
                 }
                 let dest = map.rooms.get(&to);
@@ -303,14 +333,15 @@ impl Planner {
         for (wild, room, enter, exit) in &map.gates {
             let mut leg = Leg::new(*wild, *room, Kind::Step, 1, request.typical, WALK_SECONDS);
             leg.command.clone_from(enter);
-            graph.add(leg);
+            if !request.excluded.leg(&leg) { graph.add(leg); }
             if !exit.is_empty() {
                 let mut leg = Leg::new(*room, *wild, Kind::Step, 1, request.typical, WALK_SECONDS);
                 leg.command.clone_from(exit);
-                graph.add(leg);
+                if !request.excluded.leg(&leg) { graph.add(leg); }
             }
         }
         for leg in map.services.iter().chain(&request.dynamic) {
+            if request.excluded.leg(leg) { continue; }
             if matches!(leg.kind, Kind::Ride | Kind::Teleport) {
                 hubs.extend([leg.from, leg.to]);
             }
@@ -321,6 +352,7 @@ impl Planner {
             graph.add(leg);
         }
         for (from, name) in &map.runs {
+            if request.excluded.run(*from, name) { continue; }
             let key = (*from, name.clone());
             if let Some(&to) = map.local_arrivals.get(&key).or_else(|| map.arrivals.get(name)) {
                 if *from == to { continue; }
@@ -357,7 +389,7 @@ impl Planner {
             }
         }
         for (root, reverse, area) in trees {
-            let tree = Rc::new(self.map_steps(root, reverse, area));
+            let tree = Rc::new(self.map_steps(root, reverse, area, &request.excluded));
             for &other in &local {
                 if let Some(&steps) = tree.steps.get(&other).filter(|&&n| n > 0) {
                     let (from, to) = if reverse { (other, root) } else { (root, other) };
@@ -369,7 +401,7 @@ impl Planner {
         }
         for &from in &wild {
             for &to in &wild {
-                if from == to { continue; }
+                if from == to || request.excluded.wild.contains(&(from, to)) { continue; }
                 if let Some(n) = map.wilds[&from].distance(map.wilds[&to]).filter(|n| *n <= SHORT) {
                     let mut leg = Leg::new(from, to, Kind::Wild, n, 0.0, n.max(1) as f64 * WALK_SECONDS);
                     leg.verify = true;
@@ -465,6 +497,7 @@ impl Planner {
                 let mut pairs = Vec::new();
                 for &from in graph.wild.iter().filter(|id| forward.contains(id)) {
                     for &to in graph.wild.iter().filter(|id| backward.contains(id)) {
+                        if request.excluded.wild.contains(&(from, to)) { continue; }
                         if let Some(n) = self.map.wilds[&from].distance(self.map.wilds[&to]).filter(|n| *n > 0 && *n <= LONG) {
                             pairs.push((n, from, to));
                         }
@@ -644,7 +677,7 @@ pub(super) fn run(file: &Path, live: bool) -> Result<(), ErrorBox> {
     let mut planner = Planner::load(file)?;
     let mut output = io::BufWriter::new(io::stdout().lock());
     if live {
-        writeln!(output, "snapshot-ready recall-hubs")?;
+        writeln!(output, "snapshot-ready recall-hubs constraints")?;
     } else {
         writeln!(output, "snapshot-ready")?;
     }
@@ -698,9 +731,25 @@ pub(super) fn run(file: &Path, live: bool) -> Result<(), ErrorBox> {
             return Err("invalid snapshot request".into());
         }
         let mut dynamic = Vec::new();
+        let mut excluded = Exclusions::default();
         for piece in pieces {
             let mut f = piece.split_whitespace();
-            let kind = match f.next() {
+            let option = f.next();
+            if option == Some("avoid") {
+                let kind = f.next().ok_or("missing excluded leg type")?;
+                let from = number(&mut f)?;
+                let key = f.next().ok_or("missing excluded leg key")?;
+                match kind {
+                    "run" => { excluded.runs.entry(from).or_default().insert(key.into()); }
+                    "step" => { excluded.steps.entry(from).or_default().insert(key.into()); }
+                    "wild" => { excluded.wild.insert((from, key.parse()?)); }
+                    "teleport" => { excluded.teleports.insert((from, key.parse()?)); }
+                    "ride" => { excluded.rides.insert(key.into()); }
+                    _ => return Err("unknown excluded travel option".into()),
+                }
+                continue;
+            }
+            let kind = match option {
                 Some("recall") => Kind::Recall,
                 Some("clan") => Kind::Clan,
                 Some("gate") => Kind::Gate,
@@ -710,7 +759,7 @@ pub(super) fn run(file: &Path, live: bool) -> Result<(), ErrorBox> {
             dynamic.push(leg_fields(&mut f, kind)?);
         }
         let request = Request { here, targets, stamina: (stamina >= 0.0).then_some(stamina),
-            budget: (budget >= 0.0).then_some(budget), typical, run_stamina, dynamic };
+            budget: (budget >= 0.0).then_some(budget), typical, run_stamina, dynamic, excluded };
         if let Some((legs, cost)) = planner.plan(&request) {
             write!(output, "route {:.8} {:.8} {:.8}", cost.seconds, cost.stamina, cost.fare)?;
             for leg in legs {
@@ -758,8 +807,27 @@ mod tests {
     fn request() -> Request {
         Request {
             here: 1, targets: HashSet::from([3]), stamina: None, budget: None,
-            typical: 1.0, run_stamina: 1.0, dynamic: Vec::new(),
+            typical: 1.0, run_stamina: 1.0, dynamic: Vec::new(), excluded: Exclusions::default(),
         }
+    }
+
+    #[test]
+    fn excludes_a_failed_direction_from_both_searches() {
+        let mut planner = Planner {
+            map: MapSnapshot::default(), grids: HashMap::new(), roads: HashMap::new(),
+            terrain_flags: HashMap::new(), ranges: Vec::new(),
+        };
+        for id in 1..=3 {
+            planner.map.rooms.insert(id, RoomInfo { area: 1, locked: false, wild: false });
+        }
+        for (from, to) in [(1, 2), (2, 3)] {
+            planner.map.exits.entry(from).or_default().push((to, "65".into()));
+            planner.map.reverse.entry(to).or_default().push((from, "65".into()));
+        }
+        let mut req = request();
+        assert!(planner.plan(&req).is_some());
+        req.excluded.steps.entry(2).or_default().insert("65".into());
+        assert!(planner.plan(&req).is_none());
     }
 
     #[test]
