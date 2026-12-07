@@ -14,23 +14,13 @@ type ErrorBox = Box<dyn Error>;
 type Room = i64;
 const WALK_SECONDS: f64 = 0.4;
 const REST_RATE: f64 = 5.0;
-const WATER_TILES: usize = 16;
 
-// A crossing ends on dry land. It may start in the water: only where you already are, afloat (the way back to
-// shore). How far: the stamina from the start of the walk to its last water tile within the budget Oven sends
-// (a share of max stamina - you rest on land, never in the water); no budget: WATER_TILES water tiles.
-fn water_tiles(cells: &[usize], indices: &[usize], land: &[u8], grid: &Grid, budget: Option<f64>) -> Option<usize> {
+// A crossing ends on dry land. It may start in the water (afloat where a walk stopped: the way back to shore).
+// Water isn't limited in length: it's walked and rested in like land; the game says which water needs a vessel.
+fn water_tiles(cells: &[usize], indices: &[usize], land: &[u8]) -> Option<usize> {
     let dry = |cell: usize| land[indices[cell]] != 0;
-    let (mut count, mut spent, mut used) = (0, 0.0, 0.0);
-    for &cell in &cells[1..] {
-        spent += grid.cost(cell);
-        if !dry(cell) {
-            count += 1;
-            used = spent;
-        }
-    }
-    let within = match budget { Some(budget) => used <= budget, None => count <= WATER_TILES };
-    (within && (count == 0 || dry(*cells.last()?))).then_some(count)
+    let count = cells[1..].iter().filter(|&&cell| !dry(cell)).count();
+    (count == 0 || dry(*cells.last()?)).then_some(count)
 }
 
 const SHORT: usize = 120;
@@ -153,8 +143,6 @@ struct Planner {
     roads: HashMap<usize, Vec<u8>>,
     terrain_flags: HashMap<usize, (Vec<u8>, Vec<u8>)>,
     ranges: Vec<(usize, Room)>,
-    // stamina a walk may spend up to its last water tile (Oven's max stamina share); None: WATER_TILES tiles
-    water_budget: Option<f64>,
 }
 
 fn number<'a, T: std::str::FromStr>(fields: &mut impl Iterator<Item = &'a str>) -> Result<T, ErrorBox>
@@ -267,7 +255,7 @@ impl Planner {
                 return Err("invalid road snapshot".into());
             }
         }
-        let mut planner = Self { map, grids, roads, terrain_flags: HashMap::new(), ranges, water_budget: None };
+        let mut planner = Self { map, grids, roads, terrain_flags: HashMap::new(), ranges };
         let anchors: Vec<_> = planner.map.rooms.iter().filter(|(_, room)| room.wild).map(|(&id, _)| id)
             .chain(planner.map.gates.iter().flat_map(|(from, to, _, _)| [*from, *to]))
             .chain(planner.map.services.iter().flat_map(|leg| [leg.from, leg.to]))
@@ -442,7 +430,7 @@ impl Planner {
             let (_, mut path) = search.run(grid, from, to, 1.0, (limit + 1).pow(2), true, Some(limit), None);
             let mut water = 0;
             if let (Some((_, cells)), Some((indices, dry))) = (&path, land) {
-                if let Some(count) = water_tiles(cells, indices, dry, grid, self.water_budget) {
+                if let Some(count) = water_tiles(cells, indices, dry) {
                     water = count;
                 } else if dry[indices[to]] != 0 {
                     (_, path) = search.run(grid, from, to, 1.0, (limit + 1).pow(2), true, Some(limit), land);
@@ -718,7 +706,6 @@ pub(super) fn run(file: &Path, live: bool) -> Result<(), ErrorBox> {
             };
             let roads = flags(parts.next())?;
             let dry = flags(parts.next())?;
-            let budget = parts.next().map(str::parse::<f64>).transpose()?.filter(|b| *b > 0.0);
             let (grid, _) = planner.grids.get_mut(&id).ok_or("unknown terrain map")?;
             let count = grid.palette.as_ref().ok_or("missing palette")?.samples.len();
             if roads.len() != count || dry.len() != count {
@@ -726,7 +713,6 @@ pub(super) fn run(file: &Path, live: bool) -> Result<(), ErrorBox> {
             }
             grid.configure(&format!("{costs}|{blocked}"))?;
             planner.terrain_flags.insert(id, (roads, dry));
-            planner.water_budget = budget;
             writeln!(output, "terrain-ready")?;
             output.flush()?;
             continue;
@@ -829,7 +815,7 @@ mod tests {
     fn excludes_a_failed_direction_from_both_searches() {
         let mut planner = Planner {
             map: MapSnapshot::default(), grids: HashMap::new(), roads: HashMap::new(),
-            terrain_flags: HashMap::new(), ranges: Vec::new(), water_budget: None,
+            terrain_flags: HashMap::new(), ranges: Vec::new(),
         };
         for id in 1..=3 {
             planner.map.rooms.insert(id, RoomInfo { area: 1, locked: false, wild: false });
@@ -871,7 +857,7 @@ mod tests {
     }
 
     #[test]
-    fn verifies_short_water_crossings_and_rejects_long_ones() {
+    fn verifies_water_crossings_of_any_length() {
         let width = 22;
         let mut indices = vec![0; width];
         indices[1..14].fill(1);
@@ -886,7 +872,7 @@ mod tests {
             grids: HashMap::from([(1, (grid, Search::new(width)))]),
             roads: HashMap::new(),
             terrain_flags: HashMap::from([(1, (vec![0, 0], vec![1, 0]))]),
-            ranges: Vec::new(), water_budget: None,
+            ranges: Vec::new(),
         };
         planner.map.wilds.insert(1, Position { map: 1, x: 0, y: 0 });
         planner.map.wilds.insert(3, Position { map: 1, x: 21, y: 0 });
@@ -897,7 +883,7 @@ mod tests {
         let palette = planner.grids.get_mut(&1).unwrap().0.palette.as_mut().unwrap();
         palette.indices[1..18].fill(1);
         planner.verify(&mut leg, SHORT);
-        assert!(!leg.stamina.is_finite());
+        assert!(leg.stamina.is_finite() && leg.vessel, "17 water tiles: no length limit");
     }
 
     #[test]
@@ -917,7 +903,7 @@ mod tests {
             grids: HashMap::from([(1, (grid, Search::new(width)))]),
             roads: HashMap::new(),
             terrain_flags: HashMap::from([(1, (vec![0, 0], vec![1, 0]))]),
-            ranges: Vec::new(), water_budget: None,
+            ranges: Vec::new(),
         };
         planner.map.wilds.insert(1, Position { map: 1, x: 0, y: 0 });
         planner.map.wilds.insert(2, Position { map: 1, x: 7, y: 0 });
@@ -928,39 +914,6 @@ mod tests {
         let mut leg = Leg::new(2, 1, Kind::Wild, 7, 0.0, 0.0);
         planner.verify(&mut leg, SHORT);
         assert!(!leg.stamina.is_finite());
-    }
-
-    #[test]
-    fn a_stamina_budget_sets_how_far_a_crossing_goes() {
-        // shore, 40 water tiles, shore: over 16 tiles, within a stamina budget of 45 (a step costs 1)
-        let width = 42;
-        let mut indices = vec![1; width];
-        indices[0] = 0;
-        indices[41] = 0;
-        let grid = Grid {
-            width, height: 1, costs: Vec::new(), blocked: vec![0; width],
-            palette: Some(super::super::Palette {
-                indices, samples: vec![0, 1], costs: vec![1.0, 1.0], blocked_cells: Vec::new(),
-            }),
-        };
-        let mut planner = Planner {
-            map: MapSnapshot::default(),
-            grids: HashMap::from([(1, (grid, Search::new(width)))]),
-            roads: HashMap::new(),
-            terrain_flags: HashMap::from([(1, (vec![0, 0], vec![1, 0]))]),
-            ranges: Vec::new(), water_budget: None,
-        };
-        planner.map.wilds.insert(1, Position { map: 1, x: 0, y: 0 });
-        planner.map.wilds.insert(2, Position { map: 1, x: 41, y: 0 });
-        let mut leg = Leg::new(1, 2, Kind::Wild, 41, 0.0, 0.0);
-        planner.verify(&mut leg, SHORT);
-        assert!(!leg.stamina.is_finite(), "no budget: 16 tiles");
-        planner.water_budget = Some(45.0);
-        planner.verify(&mut leg, SHORT);
-        assert!(leg.stamina.is_finite() && leg.vessel && leg.steps == 41);
-        planner.water_budget = Some(30.0);
-        planner.verify(&mut leg, SHORT);
-        assert!(!leg.stamina.is_finite(), "over the budget");
     }
 
     #[test]
@@ -976,7 +929,7 @@ mod tests {
             grids: HashMap::from([(1, (grid, Search::new(160)))]),
             roads: HashMap::new(),
             terrain_flags: HashMap::new(),
-            ranges: Vec::new(), water_budget: None,
+            ranges: Vec::new(),
         };
         planner.map.wilds.insert(100, Position { map: 1, x: 0, y: 0 });
         planner.map.wilds.insert(250, Position { map: 1, x: 150, y: 0 });

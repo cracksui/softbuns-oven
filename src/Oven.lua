@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.245"
+M.version = "1.99.246"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -20893,7 +20893,6 @@ function M.routeSnapshotQuery(request, done)
     table.sort(blocked)
     return "terrain " .. id .. "|" .. table.concat(costs, " ") .. "|" .. table.concat(blocked, " ")
       .. "|" .. table.concat(road, " ") .. "|" .. table.concat(land, " ")
-      .. "|" .. string.format("%.17g", M.tripWaterBudget() or -1)
   end
   local function plan()
     M.routeWorkerRequest(request.line, function(line, _, reason)
@@ -21078,7 +21077,7 @@ function M.routeSnapshotDecode(reply, S, here, targets, recall, age, noSailing)
         cells[#cells + 1] = cell
       end
       if #leg.dirs ~= n or x ~= q.x or y ~= q.y then return end
-      local water = M.wildWaterTiles(cells, dry, grid)
+      local water = M.wildWaterTiles(cells, dry)
       if not water then return end
       leg.vessel = water > 0
     elseif kind == "Step" or kind == "Portal" then
@@ -23089,29 +23088,15 @@ end
 M.TRIP_WILD_STEPS = 120
 M.TRIP_BRIDGE_STEPS = 280
 M.TRIP_BRIDGE_ATTEMPTS = 6
-M.TRIP_WATER_TILES = 16
 
 -- A crossing ends on dry land; it may start in the water (afloat where a walk stopped: the way back to shore).
--- How far: what a rested stamina bar pays for, from the start of the walk to its last water tile - you rest on
--- land before a walk, never in the water (2026-12-07: Hellbent's gate is 47 water tiles out, ~1200 of 1600 st).
--- Max stamina not known yet, or no costs to count: 16 water tiles. The count of water tiles is returned.
-function M.tripWaterBudget()
-  local mx = M.stMax()
-  return mx and mx > 0 and mx * M.TRIP_WATER_SHARE or nil
-end
-M.TRIP_WATER_SHARE = 0.9
-
-function M.wildWaterTiles(path, dry, grid)
-  local budget = grid and M.tripWaterBudget()
-  local count, spent, upToWater = 0, 0, 0
+-- Water isn't limited in length: you walk it and rest in it like land (2026-12-07: Hellbent's gate is 47 water
+-- tiles out); the game says which water needs a vessel ("You need a sailing vessel": sailingRefused). The count
+-- of water tiles is returned (a walk with water is shown as a crossing).
+function M.wildWaterTiles(path, dry)
+  local count = 0
   for i = 2, #path do
-    spent = spent + (budget and grid.cost(path[i]) or 0)
-    if not dry.cost(path[i]) then
-      count, upToWater = count + 1, spent
-      if budget then
-        if upToWater > budget then return nil end
-      elseif count > M.TRIP_WATER_TILES then return nil end
-    end
+    if not dry.cost(path[i]) then count = count + 1 end
   end
   if count > 0 and not dry.cost(path[#path]) then return nil end
   return count
@@ -23142,7 +23127,7 @@ local function shortWildPath(G, dry, x0, y0, x1, y1, stats, limit)
     local score
     score, seg, expanded = M.astar(w, h, function(i) return weighted(G, i) end, from, to, 1, (limit + 1)^2, G.moves)
   end
-  local water = seg and M.wildWaterTiles(seg, dry, G)
+  local water = seg and M.wildWaterTiles(seg, dry)
   if seg and not water then
     if not dry.cost(to) then return end
     local _, alternative, extra = M.astar(w, h, function(i) return weighted(dry, i) end, from, to, 1, (limit + 1)^2, G.moves)

@@ -5009,7 +5009,7 @@ def ways_require_a_confirmed_response():
 
 
 @test
-def wilderness_water_limit_rejects_long_and_landless_crossings():
+def wilderness_water_crossings_end_on_land():
     o = Oven()
     o.lua("""
       local land = {[1] = true, [15] = true, [19] = true, [20] = true}
@@ -5020,12 +5020,9 @@ def wilderness_water_limit_rejects_long_and_landless_crossings():
       land[15] = nil
       assert(not sbo.wildWaterTiles(path, dry), "cannot end in water")
       for i = 16, 19 do path[i] = i end
-      assert(not sbo.wildWaterTiles(path, dry), "a 17-tile crossing is over the budget")
-      land[1], land[2], land[10] = nil, true, true
-      -- starting in the water (afloat where a crossing stopped): back to land counts, up to the budget
-      assert(sbo.wildWaterTiles(path, dry) == 15, "may start in water when it ends on land")
-      land[2], land[10] = nil, nil
-      assert(not sbo.wildWaterTiles(path, dry), "from the water, still within 16 tiles")
+      assert(sbo.wildWaterTiles(path, dry) == 17, "no length limit: water is walked like land")
+      land[1] = nil
+      assert(sbo.wildWaterTiles(path, dry) == 17, "may start in water when it ends on land")
       assert(sbo.wildWaterTiles({19, 20}, dry) == 0)
     """)
 
@@ -7028,23 +7025,15 @@ def crossing_back_to_shore_from_the_water():
 
 
 @test
-def crossing_length_comes_from_stamina():
-    # 2026-12-07: Hellbent's gate is 47 water tiles out - a crossing is as long as a rested stamina bar allows
-    # (from the start of the walk to its last water tile), not 16 tiles
+def crossing_to_hellbent_is_not_capped():
+    # 2026-12-07: Hellbent's gate is 47 water tiles out; water is walked and rested in like land
     o = Oven()
     o.lua("""
       DRY = { cost = function(c) return (c == 0 or c >= 49) and 1 or nil end }
-      GRID = { cost = function(c) return 25 end }
       PATH = {}
       for i = 0, 50 do PATH[#PATH + 1] = i end   -- shore, 48 water tiles, shore
-      sbo.stMax = function() return 1600 end
     """)
-    eq(o.ev("sbo.wildWaterTiles(PATH, DRY, GRID)"), 48, "48 tiles at 25 st: 1200 of a 1440 budget")
-    eq(o.ev("sbo.wildWaterTiles(PATH, DRY)"), None, "no costs given: still 16 tiles")
-    o.lua("sbo.stMax = function() return 1200 end")
-    eq(o.ev("sbo.wildWaterTiles(PATH, DRY, GRID)"), None, "a smaller bar: too far")
-    o.lua("sbo.stMax = function() return nil end")
-    eq(o.ev("sbo.wildWaterTiles(PATH, DRY, GRID)"), None, "max stamina not known: 16 tiles")
+    eq(o.ev("sbo.wildWaterTiles(PATH, DRY)"), 48, "48 water tiles, shore to shore")
 
 
 @test
