@@ -8811,6 +8811,55 @@ def class_plan():
 
 
 @test
+def class_plan_exact_analysis():
+    o = Oven()
+    with open(o.home + "/oven_samples.txt", "w") as f:
+        f.write("""===== 2026-12-07 18:48:15 | kind=skills | cmd=skill analyze psi psi psi psi
+  8 float 135skp When casting float, grants 27 air-res
+  35 telekinetic shield 135skp When casting telekinetic shield, increases ar by 16
+  40 word of recall 135skp (no bonuses from class redundancy)
+A total of 3 skills and spells.
+----- with colour codes
+===== end
+""")
+    o.lua(r"""
+      sbo.viewOut = function(out)
+        local text = {}
+        for _, row in ipairs(out) do
+          for _, cell in ipairs(row) do text[#text+1] = cell[2] end
+          text[#text+1] = '\n'
+        end
+        OUT = table.concat(text)
+      end
+      sbo.inGame = function() return true end
+      sbo.quietly = function(cmd, kind, cb)
+        SENT, CALLS, REPLY = cmd, (CALLS or 0) + 1, cb
+      end
+      sbo.classPlan('psi psi psi psionic')
+    """)
+    out = o.ev("OUT")
+    assert "increases ar by 16" in out and "grants 27 air-res" in out
+    assert "+135" in next(line for line in out.splitlines() if "increases ar by 16" in line)
+    assert o.ev("CALLS") is None
+    o.lua("sbo.classPlan('psi psi'); sbo.classPlan('psionic psi')")
+    out = o.ev("OUT")
+    assert "Effect unverified" in out and "increases ar by" not in out
+    eq(o.ev("CALLS"), 1, "exact path requested only once")
+    eq(o.ev("SENT"), "skill analyze psionic psionic", "asks for the requested path")
+    o.lua("REPLY({ '1 telekinetic shield 30skp When casting telekinetic shield, increases ar by 3', 'A total of 2 skills and spells.' })")
+    assert "Effect unverified" in o.ev("OUT")
+    o.lua("""sbo.start('skills', '', 'skill analyze psi psi')
+      sbo.cap.plain = { '1 telekinetic shield 30skp When casting telekinetic shield, increases ar by 3', 'A total of 1 skills and spells.' }
+      sbo.cap.decho = sbo.cap.plain
+      sbo.finish('prompt')
+      sbo.classPlan('psi psi')
+    """)
+    assert "increases ar by 3" in o.ev("OUT") and "increases ar by 16" not in o.ev("OUT")
+    with open(o.home + "/oven_classes.txt") as f:
+        assert "===== analyze psionic psionic |" in f.read()
+
+
+@test
 def class_learn():
     o = Oven()
     o.lua("""SENT = {}; send = function(c) SENT[#SENT+1] = c; sbo.onSend(nil, c) end

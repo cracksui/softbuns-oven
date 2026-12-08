@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.264"
+M.version = "1.99.265"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -9151,7 +9151,94 @@ function M.myClassPath()
   return c.class and { c.class:lower() } or {}
 end
 
+local function classPath(arg)
+  local path = {}
+  for word in arg:lower():gmatch("%S+") do
+    local match = M.CLASS_SKILLS[word] and word
+    if not match then
+      for name in pairs(M.CLASS_SKILLS) do
+        if name:sub(1, #word) == word then
+          if match then return nil, "ambiguous class '" .. word .. "'" end
+          match = name
+        end
+      end
+    end
+    if not match then return nil, "no class '" .. word .. "'" end
+    path[#path + 1] = match
+  end
+  if #path > 4 then return nil, "four classes at most" end
+  return path
+end
+
+function M.classAnalysisArg(cmd)
+  local verb, arg = tostring(cmd or ""):lower():match("^%s*(%a+)%s+analyze%s+(.+)$")
+  if verb and #verb >= 3 and ("skills"):sub(1, #verb) == verb then return arg end
+end
+
+local function analysisRows(lines)
+  local rows, count, total = {}, 0
+  for _, line in ipairs(lines) do
+    local name, power, effect = line:match("^%s*%d+%s+(.-)%s+(%d+)skp%s*(.-)%s*$")
+    if name then
+      name = name:lower()
+      if not rows[name] then count = count + 1 end
+      rows[name] = { power = tonumber(power), effect = effect }
+    end
+    total = total or tonumber(line:match("^%s*A total of (%d+) skills and spells%."))
+  end
+  if count > 0 and count == total then return rows end
+end
+
+local analyses, requested, currentPlan = nil, {}, 0
+local function classAnalyses()
+  if analyses then return analyses end
+  analyses = {}
+  for _, filename in ipairs({ M.samplesFile:gsub("%.txt$", ".old.txt"), M.samplesFile, file() }) do
+    local f = io.open(filename, "r")
+    if f then
+      local key, lines
+      for line in f:lines() do
+        if line:sub(1, 5) == "=====" then
+          if line == "===== end" and key then
+            analyses[key] = analysisRows(lines) or analyses[key]
+          end
+          local arg = line:match("^===== analyze (.-) |") or
+            M.classAnalysisArg(line:match("^===== .- | kind=skills | cmd=(.+)$"))
+          local path = arg and classPath(arg)
+          key, lines = path and table.concat(path, " "), {}
+        elseif key and line:match("^%-%-%-%-%- with colour codes") then
+          analyses[key] = analysisRows(lines) or analyses[key]
+          key = nil
+        elseif key then
+          lines[#lines + 1] = line
+        end
+      end
+      f:close()
+    end
+  end
+  return analyses
+end
+
+function M.noteClassAnalysis(arg, lines, alreadySaved)
+  local path = arg and classPath(arg)
+  local rows = path and lines and analysisRows(lines)
+  if not rows then return end
+  local key = table.concat(path, " ")
+  classAnalyses()[key] = rows
+  if not alreadySaved then
+    local f = io.open(file(), "a")
+    if f then
+      f:write("===== analyze ", key, " | ", os.date("%Y-%m-%d %H:%M:%S"), "\n")
+      for _, line in ipairs(lines) do f:write(line, "\n") end
+      f:write("===== end\n\n")
+      f:close()
+    end
+  end
+  return true
+end
+
 function M.classPlan(arg)
+  currentPlan = currentPlan + 1
   arg = trim(arg or ""):lower()
   local width = M.cfg.window and M.viewCols() or 100
   local race = ((M.cfg.char or {}).race or ""):lower()
@@ -9162,15 +9249,18 @@ function M.classPlan(arg)
   end
   -- a path given: everything about it
   if arg ~= "" then
-    local path = {}
-    for w in arg:gmatch("%a+") do
-      local c
-      for name in pairs(M.CLASS_SKILLS) do if name:sub(1, #w) == w then c = c and (c == name and c or false) or name end end
-      if not c then return M.say("no class '" .. w .. "' (" .. table.concat((function() local t = {} for n in pairs(M.CLASS_SKILLS) do t[#t + 1] = n end table.sort(t) return t end)(), ", ") .. ")") end
-      path[#path + 1] = c
-    end
-    if #path > 4 then return M.say("four classes at most") end
+    local path, err = classPath(arg)
+    if not path then return M.say(err) end
+    local key = table.concat(path, " ")
+    local analysis = classAnalyses()[key]
     local sk = M.classPathSkills(path)
+    for name, entry in pairs(sk) do
+      local row = analysis and analysis[name]
+      if row then
+        entry.nobonus = row.effect == "(no bonuses from class redundancy)"
+        entry.skp = entry.nobonus and 0 or row.power
+      end
+    end
     local t = totals(sk)
     local out = { header("class", "", width, "Class path: " .. table.concat(path, " → ")) }
     local races = M.classPathRaces(path)
@@ -9222,13 +9312,16 @@ function M.classPlan(arg)
     table.sort(list, function(a, b) if a.e.skp ~= b.e.skp then return a.e.skp > b.e.skp end return a.name < b.name end)
     if #list > 0 then
       out[#out + 1] = {}
-      out[#out + 1] = { { C.title, "Boosted by redundancy" }, { C.dim, "   skill power · from · what it does (the game's words, at +2 units)" } }
+      out[#out + 1] = { { C.title, "Boosted by redundancy" }, { C.dim, "   skill power · from · effect" } }
       for _, x in ipairs(list) do
         local from = {}
         for c, n in pairs(x.e.counts) do from[#from + 1] = c .. (n > 1 and (" ×" .. n) or "") end
         table.sort(from)
+        local row = analysis and analysis[x.name]
+        local effect = row and row.effect or "Effect unverified"
+        if effect == "(n/a)" then effect = "" end
         out[#out + 1] = { { C.key, "  " .. pad(x.name, 24) }, { C.plus, pad("+" .. x.e.skp, 6) },
-          { C.dim, pad(table.concat(from, ", "), 22) }, { C.text, x.e.text ~= "" and x.e.text or "" } }
+          { C.dim, pad(table.concat(from, ", "), 22) }, { row and C.text or C.dim, effect } }
       end
     end
     -- the rest, by the class that gives them
@@ -9248,7 +9341,21 @@ function M.classPlan(arg)
     end
     out[#out + 1] = {}
     out[#out + 1] = { { C.dim, "* no bonus from redundancy (hand to hand, slow, word of recall) · WEA, DEF, COM, TEK, MYS: the game only says they rise with agility or knowledge and level" } }
-    return M.viewOut(out, {})
+    M.viewOut(out, {})
+    if not analysis and #list > 0 and not requested[key] and
+        M.inGame(M.lastStatusPrompt or M.lastPromptText) and not
+        (M.cap or M.quietNext or M.helpFetch or M.classFetch or M.fighting() or M.walk or M.running) and M.mayAutoSend() then
+      requested[key] = true
+      local plan, page = currentPlan, M.viewHist[M.viewPos or #M.viewHist]
+      M.quietly("skill analyze " .. key, "skills", function(lines)
+        if M.noteClassAnalysis(key, lines) then
+          if plan == currentPlan and page == M.viewHist[M.viewPos or #M.viewHist] then M.classPlan(key) end
+        elseif plan == currentPlan then
+          M.say("class analysis incomplete · effect amounts remain unverified")
+        end
+      end)
+    end
+    return
   end
   -- no path: every class you could take next, with what it adds
   local mine = M.myClassPath()
@@ -9314,6 +9421,7 @@ function M.classLearnNext()
         f:write("===== end\n\n")
         f:close()
         C.saved = C.saved + 1
+        M.noteClassAnalysis(a, plain, true)
       end
     end
     later(6)
@@ -15452,7 +15560,7 @@ function M.onLineWork()
       tempTimer(0, function() M.finish("pager") end)
       return
     end
-    local skillList = cap and cap.kind == "skills" and (cap.quiet or (cap.skillTable and not cap.readOnly))
+    local skillList = cap and cap.kind == "skills" and (cap.quiet or (not cap.readOnly and (cap.skillTable or M.classAnalysisArg(cap.cmd))))
     if skillList and (cap.pages or 1) >= 20 then
       if cap.gag then deleteLine() end
       M.sendOwn("e", false)
@@ -15588,6 +15696,11 @@ function M.finish(reason)
   -- trim trailing blank lines
   while #cap.plain > 0 and trim(cap.plain[#cap.plain]) == "" do
     table.remove(cap.plain); table.remove(cap.decho)
+  end
+
+  if cap.kind == "skills" and not cap.quiet then
+    local arg = M.classAnalysisArg(cap.cmd)
+    if arg then M.noteClassAnalysis(arg, cap.plain) end
   end
 
   if M.isQuestShopHelp(cap) then
