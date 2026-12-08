@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.258"
+M.version = "1.99.259"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -30605,6 +30605,7 @@ local selfSpells = {
   bless = true, shield = true, haste = true, sanctuary = true,
 }
 local ROW_HEIGHT = 24
+local PANEL_LAYOUT = 1
 local GAME_MINUTE = 15 -- the recording shows 56 affect minutes elapsing in 14 wall-clock minutes
 local function state()
   M.affectPanelState = M.affectPanelState or { effects = {}, pending = {} }
@@ -30732,8 +30733,8 @@ function M.affectPanelRead(lines)
   end
   S.effects, S.synced, S.syncError = fresh, true, nil
   S.readAt, S.readCount, S.readTimed = at, count, timed
-  pcall(M.affectPanelDraw)
-  return true
+  local drawn, err = pcall(M.affectPanelDraw)
+  return true, not drawn and err or nil
 end
 
 function M.affectPanelEvent(a, removed)
@@ -30862,13 +30863,14 @@ function M.affectPanelSync(explicit)
   read = function(lines)
     if M.affectPanelState ~= S or S.syncing ~= read then return end
     M.affectPanelStopSync()
-    local ok, received = pcall(M.affectPanelRead, lines)
+    local ok, received, drawError = pcall(M.affectPanelRead, lines)
     if not ok or not received then
       S.syncError = "No affect list received · try Sync again"
       pcall(M.affectPanelDraw)
       feedback(S.syncError)
     else
-      feedback(("synced %d · %d timed"):format(S.readCount, S.readTimed))
+      local result = ("synced %d · %d timed"):format(S.readCount, S.readTimed)
+      feedback(drawError and (result .. " · panel redraw failed: " .. tostring(drawError)) or result)
     end
   end
   S.syncing, S.syncError = read, nil
@@ -31063,12 +31065,20 @@ function M.affectPanelToggle()
       x = "-485px", y = "-485px", width = 470, height = 415, adjLabelstyle = M.PANEL_STYLE,
       titleTxtColor = M.hex("title") })
     M.panelPlace("ovenAffects", M.affectPanel)
+  end
+  local old = M.affectPanelUI
+  if not old or old.layout ~= PANEL_LAYOUT then
+    if old then
+      for _, widget in pairs({old.scroll, old.status, old.sync}) do
+        if widget.delete then widget:delete() else widget:hide() end
+      end
+    end
     local inside = M.affectPanel.Inside or M.affectPanel
     local status = label("ovenAffectsStatus", 2, "75%", inside)
     local sync = label("ovenAffectsSync", "-76px", 70, inside, "AlignCenter")
     local scroll = Geyser.ScrollBox:new({ name = "ovenAffectsScroll", x = 0, y = ROW_HEIGHT + 4,
       width = "100%", height = "-1px" }, inside)
-    M.affectPanelUI = { status = status, sync = sync, scroll = scroll, rows = {} }
+    M.affectPanelUI = { layout = PANEL_LAYOUT, status = status, sync = sync, scroll = scroll, rows = {} }
   end
   -- The widget survives package updates. Rebind it even when the existing panel is reused.
   local sync = M.affectPanelUI.sync

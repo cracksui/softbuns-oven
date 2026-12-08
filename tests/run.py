@@ -3209,6 +3209,35 @@ def affects_sync_rebinds_existing_widgets_and_clears_a_stale_read_after_update()
 
 
 @test
+def affects_rebuilds_legacy_rows_when_the_panel_survives_an_update():
+    o = Oven(prev=SRC + """
+      sbo.affectPanelRead({"You are not affected."})
+      sbo.affectPanelToggle()
+      oldPanel = sbo.affectPanel
+      oldContents = sbo.affectPanelUI
+      oldContents.layout = nil
+      oldContents.rows[1].detail = nil
+    """)
+    o.lua("""
+      assert(sbo.affectPanel == oldPanel and sbo.affectPanelUI == oldContents)
+      sbo.affectPanel.hidden = true
+      sbo.affectPanelToggle()
+      assert(sbo.affectPanel == oldPanel and sbo.affectPanelUI ~= oldContents)
+      sbo.affectPanel.hidden = false
+      sbo.affectPanelDraw()
+      assert(sbo.affectPanelUI.rows[1].detail)
+      local read, redrawError = sbo.affectPanelRead({
+        "Displaying all affects and modifiers.",
+        "Spell: armor - Level 240, modifies ar by 2 for 4 minutes.",
+      })
+      assert(read and not redrawError)
+      local row = sbo.affectPanelUI.rows[2]
+      assert(row.name.text:find("Armor", 1, true))
+      assert(row.detail.text:find("+2 AR", 1, true) and row.timer.text:find("1:00", 1, true))
+    """)
+
+
+@test
 def aff_all_formats_gear_enchantments_and_extra_modifiers():
     o = Oven()
     o.lua('sbo.cfg.promptPattern = "<%d+hp"')
