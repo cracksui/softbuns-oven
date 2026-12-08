@@ -6093,6 +6093,11 @@ def eq_stat_totals():
     tot = next(l for l in lines if l.startswith("total"))
     assert "2 st 15 pb (from 2 of 3)" in tot and tot.split()[-3:] == ["7", "3", "(3)"], f"AR 7, str 3, three others: {tot}"
     assert "Armor " not in out, "no AR table at the bottom: it's in the headers"
+    o.lua('sbo.cfg.showEmpty = true; sbo.items["a ring of magma"] = {ar = 52}')
+    out = eqtext("You are using:", "<fastened to tail>   a ring of magma (new)", "<held>               a torch",
+        "(Tail    )  71  (Reduces damage taken by 53.250%)")
+    tail = out[out.index("── tail"):out.index("── held")]
+    assert "AR 71" in tail and "a ring of magma" in tail and "52" in tail and "empty" not in tail, tail
     # the column off (sbo config eq.stats off): no table, the weight still there
     o.lua("sbo.command('config eq.stats off')")
     out = eqtext("You are using:", "<worn on finger>      a silver ring", "<worn about body>    a cloak")

@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.268"
+M.version = "1.99.269"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -1008,7 +1008,7 @@ M.slotTable = {
   { key = "aura",      names = { "worn around body", "encompassing" }, only = "donation" },
   { key = "waist",     names = { "worn about waist", "worn around waist" } },
   { key = "hip",       names = { "worn on hip", "held on hip" } },
-  { key = "tail",      names = { "worn on tail" }, only = "tail" },
+  { key = "tail",      names = { "worn on tail", "fastened to tail" }, only = "tail" },
   { key = "wrist",     names = { "worn around wrist" }, n = 2 },
   { key = "hand (R)",  names = { "right hand", "wielded" } },
   { key = "hand (L)",  names = { "left hand", "held" } },
