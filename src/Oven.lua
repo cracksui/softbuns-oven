@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.271"
+M.version = "1.99.272"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -24644,7 +24644,7 @@ function M.drawTripPanel(T, open)
     if last.reason then lines[#lines + 1] = M.drgb("dim") .. "Reason        " .. M.drgb("text") .. safe(last.reason) end
   end
   local links
-  if last.status == "Stopped" and (last.target or last.query) then
+  if last.status == "Stopped" and not last.resumeDismissed and (last.target or last.query) then
     links = { { "Resume", M.goResume } }
   end
   M.pageShow(M.tripPg, lines, "decho", links)
@@ -29380,7 +29380,7 @@ end
 function M.barButtonAction(action)
   if action or M.routeJob then return "Stop" end
   local route = M.lastRoute
-  if route and route.status == "Stopped" and (route.target or route.query) then return "Resume" end
+  if route and route.status == "Stopped" and not route.resumeDismissed and (route.target or route.query) then return "Resume" end
 end
 
 -- sbo stop: whatever Oven is doing for you
@@ -29452,6 +29452,13 @@ function M.stopAll()
     local q = M.pickupPending
     M.pickupPending = nil
     report("LOOK", q.started, units(#q, "item") .. " queued")
+  end
+  local route = M.lastRoute
+  if route and route.status == "Stopped" and not route.resumeDismissed and (route.target or route.query) then
+    route.resumeDismissed = true
+    pcall(M.drawTripPanel)
+    if not stopped then say("Resume dismissed") end
+    stopped = true
   end
   M.syncBarStop()
   if not stopped then say("nothing to stop") end

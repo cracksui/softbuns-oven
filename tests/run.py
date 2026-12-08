@@ -10090,9 +10090,9 @@ def route_tab_highlights_the_active_leg():
       sbo.stopAll()
       assert(panelText:find("Stopped", 1, true) and panelText:find("room 3", 1, true) and not sbo.tabNew.route)
       assert(panelText:find("Stopped by the player.", 1, true))
-      assert(panelLinks[1][1] == "Resume")
+      assert(not panelLinks)
       sbo.mapRoom = 2
-      panelLinks[1][2]()
+      sbo.command("go resume")
       assert(not sbo.trip and sbo.goAsk.id[1] == 3)
       assert(sbo.goAsk.lines[1]:find("replanned", 1, true))
       assert(sbo.goAnswer("n") and sbo.lastRoute.status == "Stopped")
@@ -10686,6 +10686,17 @@ def prompt_stop_appears_for_cancelable_activity():
       sbo.walk = {}
       timers[sbo.barStopTimer][2]()
       assert(button.shown and button.text == "Stop")
+      sbo.walk = nil
+      sbo.trip = {target = 73313}
+      sbo.lastRoute = {target = 73313}
+      button.click()
+      assert(not sbo.trip and not button.shown and sbo.lastRoute.resumeDismissed)
+      sbo.lastRoute = {target = 73313}
+      sbo.finishRoute("Stopped", "stopped to heal")
+      timers[sbo.barStopTimer][2]()
+      assert(button.shown and button.text == "Resume")
+      sbo.command("stop")
+      assert(not button.shown and sbo.lastRoute.resumeDismissed)
       local refresh = sbo.barStopTimer
       sbo.showBar(false)
       assert(not button.shown and not timers[refresh])
