@@ -3079,6 +3079,11 @@ def affects_badge_opens_single_line_rows_and_confirms_actions_from_game():
         and widgets[2].timer.text:find("Cure"))
       assert(widgets[3].detail.text:find(sbo.hex("minus"), 1, true))
       assert(widgets[5].detail.text:find(sbo.hex("plus"), 1, true))
+      assert(widgets[5].name.shown and widgets[5].timer.shown and widgets[5].level.shown)
+      assert((widgets[5].detail.text:gsub("<[^>]+>", "")) == "+2 AR")
+      assert((widgets[6].detail.text:gsub("<[^>]+>", "")) == "+2 AR torso")
+      assert(widgets[6].detail.shown and not widgets[6].name.shown and not widgets[6].timer.shown
+        and not widgets[6].level.shown)
       assert(widgets[2].detail.text:find("Blocks vision", 1, true))
       assert(widgets[2].box.windows[1] == "ovenAffectRow2Name" and #widgets[2].box.windows == 4)
       local sent = {}
@@ -3102,7 +3107,7 @@ def affects_badge_opens_single_line_rows_and_confirms_actions_from_game():
       sbo.affectPanelEvent({target = "you", skill = "armor", duration = 100, modifies = "ar", modifier = 3}, false)
       local after = sbo.affectPanelRows(os.time())
       assert(after[2].action == "Refresh" and after[2].left >= 1499
-        and table.concat(after[2].facts, ", ") == "+2 AR torso, +3 AR")
+        and table.concat(after[2].facts, ", ") == "+3 AR, +2 AR torso")
       sbo.command("affects action cure pestilence = remedy")
       local custom = sbo.affectPanelRows(os.time())
       assert(custom[1].command == "remedy")
@@ -3122,15 +3127,15 @@ def affects_footer_summarizes_current_modifiers_and_named_conditions():
         "You are affected by the following:",
         "Spell: armor - Level 240, modifies ar by 2 for 8 minutes.",
         "Spell: shield - Level 120, modifies ar by 5.",
+        "Spell: haste - Level 120, modifies attack-speed by 12.",
         "Spell: blindness - Level 100, modifies none by 0.",
         "Spell: xorn blood - Level 100, modifies vitality by -3.",
       })
       sbo.affectPanelToggle()
       local ui = sbo.affectPanelUI
-      local function asText(widget) return (widget.text:gsub("<[^>]+>", "")) end
-      assert(asText(ui.buffSummary):find("+7 AR", 1, true))
-      assert(asText(ui.debuffSummary):find("−3 vitality", 1, true)
-        and asText(ui.debuffSummary):find("Blindness", 1, true))
+      local function asText(widget) return (widget.text:gsub("<br>", "\\n"):gsub("<[^>]+>", "")) end
+      assert(asText(ui.buffSummary):find("Buffs\\n+12 attack speed\\n+7 AR", 1, true))
+      assert(asText(ui.debuffSummary):find("Debuffs\\n−3 vitality\\nBlindness", 1, true))
       sbo.affectPanelState.effects.armor.deadline = os.time() - 1
       sbo.affectPanelDraw()
       assert(asText(ui.buffSummary):find("+5 AR", 1, true))

@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.262"
+M.version = "1.99.263"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -30606,7 +30606,8 @@ local selfSpells = {
   bless = true, shield = true, haste = true, sanctuary = true,
 }
 local ROW_HEIGHT = 24
-local PANEL_LAYOUT = 3
+local PANEL_LAYOUT = 4
+local SUMMARY_HEIGHT = 112
 local GAME_MINUTE = 15 -- the recording shows 56 affect minutes elapsing in 14 wall-clock minutes
 local function state()
   M.affectPanelState = M.affectPanelState or { effects = {}, pending = {} }
@@ -30644,10 +30645,16 @@ local function effect(name, source, seconds, old, at)
     deadline = seconds and (at + seconds), span = seconds and math.max(seconds, old and old.span or 0) }
 end
 
-local function noteModifier(row, verb, stat, value)
+local function noteModifier(row, verb, stat, value, position)
   if not stat or stat == "none" or not value then return end
   row.mods = row.mods or {}
-  row.mods[verb .. "|" .. stat .. "|" .. value] = {verb = verb, stat = stat, value = value}
+  local key = verb .. "|" .. stat .. "|" .. value
+  if row.mods[key] then return end
+  if not position then
+    position = 1
+    for _, mod in pairs(row.mods) do position = math.max(position, (mod.position or 0) + 1) end
+  end
+  row.mods[key] = {verb = verb, stat = stat, value = value, position = position}
 end
 
 local modifierLabels = {
@@ -30661,8 +30668,16 @@ local conditionLabels = {
   levitation = "Floats above the ground",
 }
 local function modifierText(e)
-  local facts = {}
-  for _, m in pairs(e.mods or {}) do
+  local facts, modifiers = {}, {}
+  for _, mod in pairs(e.mods or {}) do modifiers[#modifiers + 1] = mod end
+  if e.name then
+    table.sort(modifiers, function(a, b)
+      local first, second = a.position or math.huge, b.position or math.huge
+      if first ~= second then return first < second end
+      return a.stat < b.stat
+    end)
+  end
+  for _, m in ipairs(modifiers) do
     local stat = m.stat:gsub("%-prcnt$", ""):gsub("%-prc$", "")
     local label = modifierLabels[stat] or (stat:match("^ar%-(.+)") and ("AR " .. stat:sub(4))) or stat:gsub("-", " ")
     local amount = tostring(m.value)
@@ -30677,7 +30692,7 @@ local function modifierText(e)
       facts[#facts + 1] = amount .. " " .. label
     end
   end
-  table.sort(facts)
+  if not e.name then table.sort(facts) end
   if #facts == 0 and conditionLabels[e.name] then facts[1] = conditionLabels[e.name] end
   return facts
 end
@@ -30763,11 +30778,14 @@ function M.affectPanelEvent(a, removed)
     row.gear = fromGear and old or (previous and previous.gear)
     row.level = tonumber(a.level) or (previous and previous.level)
     if a.modifies and a.modifier ~= nil then
-      local stat = nameKey(a.modifies)
+      local stat, position = nameKey(a.modifies)
       for key, m in pairs(row.mods or {}) do
-        if m.verb == "modifies" and m.stat == stat then row.mods[key] = nil end
+        if m.verb == "modifies" and m.stat == stat then
+          if m.position then position = math.min(position or m.position, m.position) end
+          row.mods[key] = nil
+        end
       end
-      noteModifier(row, "modifies", stat, tonumber(a.modifier))
+      noteModifier(row, "modifies", stat, tonumber(a.modifier), position)
     end
     S.effects[name] = row
     if seconds or not row.deadline then S.pending[name] = nil end
@@ -30846,14 +30864,14 @@ end
 
 local function paint(l, text, fg, bg, border, markup)
   local css = "background:" .. bg .. "; color:" .. fg .. "; padding: 0 4px; " ..
-    "font-size: 10pt; qproperty-alignment: 'AlignVCenter | " .. l.align .. "';" ..
+    "font-size: 10pt; qproperty-alignment: '" .. (l.valign or "AlignVCenter") .. " | " .. l.align .. "';" ..
     (border and ("border: 1px solid " .. border .. "; border-radius: 3px;") or "")
   if l.affectCss ~= css then l:setStyleSheet(css); l.affectCss = css end
   local content = markup or escape(text)
   if l.affectText ~= content then l:echo("<nobr>" .. content .. "</nobr>"); l.affectText = content end
 end
 
-local function coloredModifiers(facts)
+local function coloredModifiers(facts, separator)
   local fragments = {}
   for _, fact in ipairs(facts) do
     local value, stat = fact:match("^(%+[%d.]+%%?)( .+)$")
@@ -30871,7 +30889,7 @@ local function coloredModifiers(facts)
         M.hex("plus") .. ';">' .. escape(amount) .. '</span>') or escape(fact)
     end
   end
-  if #fragments > 0 then return table.concat(fragments, " · ") end
+  if #fragments > 0 then return table.concat(fragments, separator or " · ") end
 end
 
 local function drawAffectSummary(widget, title, rows, seen)
@@ -30903,12 +30921,15 @@ local function drawAffectSummary(widget, title, rows, seen)
   table.sort(named)
   addAll(facts, named)
   if #facts == 0 then facts[1] = count > 0 and "No net modifiers" or seen and "None" or "—" end
-  local detail = table.concat(facts, " · ")
   local role = title == "Debuffs" and "minus" or "key"
-  local heading = title .. " · "
-  local markup = '<span style="color:' .. M.hex(role) .. ';">' .. escape(heading) .. '</span>' ..
-    coloredModifiers(facts)
-  paint(widget, heading .. detail, M.hex("text"), M.hex("raised"), nil, markup)
+  local markup = '<b style="color:' .. M.hex(role) .. ';">' .. escape(title) .. '</b><br>' ..
+    coloredModifiers(facts, "<br>")
+  local height = (#facts + 1) * 20 + 6
+  if widget.affectSummaryHeight ~= height then
+    widget:resize("49%", height)
+    widget.affectSummaryHeight = height
+  end
+  paint(widget, title, M.hex("text"), M.hex("raised"), nil, markup)
   widget:setToolTip(title .. " · " .. count .. " active\n" .. table.concat(facts, "\n"))
 end
 
@@ -31038,6 +31059,7 @@ function M.affectPanelDraw()
     if not U.rows[n] then U.rows[n] = panelRow(n, U.scroll) end
     local slot = U.rows[n]
     slot.box:show()
+    slot.name:show()
     slot.row, slot.toggle = nil, nil
     return slot
   end
@@ -31071,9 +31093,10 @@ function M.affectPanelDraw()
             slot.level:setToolTip("Affect level " .. row.level)
             slot.level:show()
           else slot.level:hide() end
-          paint(slot.detail, detail ~= "" and detail or "—",
-            M.hex(detail == "" and "dim" or "text"), M.hex("surface"), nil, coloredModifiers(row.facts))
-          slot.detail:setToolTip(detail ~= "" and help or "The game reported no modifier details")
+          local first = row.facts[1]
+          paint(slot.detail, first or "—", M.hex(first and "text" or "dim"), M.hex("surface"),
+            nil, first and coloredModifiers({first}))
+          slot.detail:setToolTip(first and help or "The game reported no modifier details")
           slot.detail:show()
           local fg, fill = M.hex("dim"), M.hex("track")
           local time = row.expired and "Expired" or nil
@@ -31110,6 +31133,16 @@ function M.affectPanelDraw()
             slot.timer:show()
           else
             slot.timer:hide()
+          end
+          for i = 2, #row.facts do
+            local extra = nextRow()
+            extra.name:hide()
+            extra.level:hide()
+            extra.timer:hide()
+            local fact = row.facts[i]
+            paint(extra.detail, fact, M.hex("text"), M.hex("surface"), nil, coloredModifiers({fact}))
+            extra.detail:setToolTip(help)
+            extra.detail:show()
           end
         end
       end
@@ -31166,7 +31199,11 @@ function M.affectPanelToggle()
   local old = M.affectPanelUI
   if not old or old.layout ~= PANEL_LAYOUT then
     if old then
-      for _, widget in pairs({old.scroll, old.status, old.sync, old.buffSummary, old.debuffSummary}) do
+      local widgets = {old.scroll, old.status, old.sync, old.summaryScroll}
+      if not old.summaryScroll then
+        widgets[4], widgets[5] = old.buffSummary, old.debuffSummary
+      end
+      for _, widget in pairs(widgets) do
         if widget.delete then widget:delete() else widget:hide() end
       end
     end
@@ -31174,13 +31211,14 @@ function M.affectPanelToggle()
     local status = label("ovenAffectsStatus", 2, "75%", inside)
     local sync = label("ovenAffectsSync", "-76px", 70, inside, "AlignCenter")
     local scroll = Geyser.ScrollBox:new({ name = "ovenAffectsScroll", x = 0, y = ROW_HEIGHT + 4,
-      width = "100%", height = "-52px" }, inside)
-    local buffSummary = label("ovenAffectsBuffSummary", 2, "99%", inside)
-    local debuffSummary = label("ovenAffectsDebuffSummary", 2, "99%", inside)
-    buffSummary:move(2, "-50px")
-    debuffSummary:move(2, "-25px")
+      width = "100%", height = -(SUMMARY_HEIGHT + 4) .. "px" }, inside)
+    local summaryScroll = Geyser.ScrollBox:new({ name = "ovenAffectsSummaryScroll", x = 0,
+      y = -SUMMARY_HEIGHT .. "px", width = "100%", height = SUMMARY_HEIGHT }, inside)
+    local buffSummary = label("ovenAffectsBuffSummary", 2, "49%", summaryScroll)
+    local debuffSummary = label("ovenAffectsDebuffSummary", "50%", "49%", summaryScroll)
+    buffSummary.valign, debuffSummary.valign = "AlignTop", "AlignTop"
     M.affectPanelUI = { layout = PANEL_LAYOUT, status = status, sync = sync, scroll = scroll, rows = {},
-      buffSummary = buffSummary, debuffSummary = debuffSummary }
+      summaryScroll = summaryScroll, buffSummary = buffSummary, debuffSummary = debuffSummary }
   end
   -- The widget survives package updates. Rebind it even when the existing panel is reused.
   local sync = M.affectPanelUI.sync
