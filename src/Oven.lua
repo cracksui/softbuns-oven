@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.257"
+M.version = "1.99.258"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -30858,11 +30858,10 @@ function M.affectPanelSync(explicit)
     pcall(M.affectPanelDraw)
     return
   end
-  local read, timer
+  local read
   read = function(lines)
     if M.affectPanelState ~= S or S.syncing ~= read then return end
-    if timer then killTimer(timer) end
-    S.syncing = nil
+    M.affectPanelStopSync()
     local ok, received = pcall(M.affectPanelRead, lines)
     if not ok or not received then
       S.syncError = "No affect list received · try Sync again"
@@ -30873,24 +30872,29 @@ function M.affectPanelSync(explicit)
     end
   end
   S.syncing, S.syncError = read, nil
-  timer = tempTimer(6, function()
-    if M.affectPanelState ~= S or S.syncing ~= read then return end
-    if M.quietNext and M.quietNext.fn == read then M.quietNext = nil end
-    if M.cap and M.cap.quietFn == read then M.cancelCapture() end
+  S.syncTimer = tempTimer(6, function()
+    S.syncTimer = nil
     read(nil)
   end)
   if explicit then say("affects: requesting aff all…") end
   pcall(M.affectPanelDraw)
   local ok = pcall(M.quietly, "aff all", "affects", read)
-  if not ok then
-    if M.quietNext and M.quietNext.fn == read then M.quietNext = nil end
-    if M.cap and M.cap.quietFn == read then M.cancelCapture() end
-    return read(nil)
-  end
+  if not ok then return read(nil) end
   -- A scripted send may skip the command event. Capture its incoming reply in that case.
   if M.quietNext and M.quietNext.fn == read and not M.cap then
     M.start("affects", "", "aff all")
   end
+end
+
+function M.affectPanelStopSync()
+  local S = M.affectPanelState
+  if not S then return end
+  if S.syncTimer then killTimer(S.syncTimer) end
+  local read = S.syncing
+  S.syncing, S.syncTimer = nil, nil
+  if not read then return end
+  if M.quietNext and M.quietNext.fn == read then M.quietNext = nil end
+  if M.cap and M.cap.quietFn == read then M.cancelCapture() end
 end
 
 local function act(row)
@@ -31062,13 +31066,15 @@ function M.affectPanelToggle()
     local inside = M.affectPanel.Inside or M.affectPanel
     local status = label("ovenAffectsStatus", 2, "75%", inside)
     local sync = label("ovenAffectsSync", "-76px", 70, inside, "AlignCenter")
-    sync:setCursor("PointingHand")
-    sync:setToolTip("Read aff all and update the effects shown here")
-    sync:setClickCallback(function() M.affectPanelSync(true) end)
     local scroll = Geyser.ScrollBox:new({ name = "ovenAffectsScroll", x = 0, y = ROW_HEIGHT + 4,
       width = "100%", height = "-1px" }, inside)
     M.affectPanelUI = { status = status, sync = sync, scroll = scroll, rows = {} }
   end
+  -- The widget survives package updates. Rebind it even when the existing panel is reused.
+  local sync = M.affectPanelUI.sync
+  sync:setCursor("PointingHand")
+  sync:setToolTip("Read aff all and update the effects shown here")
+  sync:setClickCallback(function() M.affectPanelSync(true) end)
   M.affectPanel:show()
   M.affectPanelClock()
   M.affectPanelDraw()
@@ -31082,6 +31088,7 @@ end
 end)() end
 
 function M.teardown()
+  M.affectPanelStopSync()
   if M.affectClock then killTimer(M.affectClock); M.affectClock = nil end
   M.affectPanelClose()
   M.questShopPending = nil

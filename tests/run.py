@@ -3186,6 +3186,29 @@ def affects_sync_recovers_if_capture_is_cancelled_or_the_send_event_is_missing()
 
 
 @test
+def affects_sync_rebinds_existing_widgets_and_clears_a_stale_read_after_update():
+    o = Oven(prev=SRC + """
+      sbo.affectPanelRead({"You are not affected."})
+      sbo.affectPanelToggle()
+      oldSync = sbo.affectPanelUI.sync
+      oldSync:setClickCallback(function() OLD_CLICK = true end)
+      sbo.affectPanelState.syncing = true
+    """)
+    o.lua("""
+      assert(sbo.affectPanelUI.sync == oldSync and not sbo.affectPanelState.syncing)
+      sbo.affectPanel.hidden = true
+      sbo.affectPanelToggle()
+      assert(sbo.affectPanelUI.sync == oldSync)
+      gmcp.char = {status = {state = "playing"}}
+      gmcp.room = {info = {num = "123"}}
+      sbo.log = function(text) SYNC_LOG = text end
+      send = function(command) if command == "aff all" then SENT = true end end
+      oldSync.click()
+      assert(SENT and not OLD_CLICK and SYNC_LOG:find("requesting aff all", 1, true))
+    """)
+
+
+@test
 def aff_all_formats_gear_enchantments_and_extra_modifiers():
     o = Oven()
     o.lua('sbo.cfg.promptPattern = "<%d+hp"')
