@@ -103,7 +103,9 @@ function setBorderTop(h) BT=h end function getBorderTop() return BT or 0 end
 
 CREATED, DELETED = {}, {}
 Geyser.ScrollBox={new=function(self,o,container) local t={name=o.name} CREATED[#CREATED+1]=o.name .. (container and " (in window)" or " (ON MAIN SCREEN!)")
-  function t:get_width() return 700 end function t:get_height() return 500 end function t:delete() DELETED[#DELETED+1]=t.name end return t end}
+  function t:get_width() return 700 end function t:get_height() return 500 end
+  function t:move(x,y) t.x0=x; t.y0=y end function t:resize(w,h) t.w=w; t.h=h end
+  function t:delete() DELETED[#DELETED+1]=t.name end return t end}
 Geyser.Label={new=function(self,o) local t={name=o.name}
   function t:setStyleSheet(s) t.css=s end function t:setCursor() end function t:show() t.shown=true end function t:hide() t.shown=false end
   function t:resize(w,h) t.w=w; t.h=h end function t:move(x,y) t.x0=x; t.y0=y; t.y=y end

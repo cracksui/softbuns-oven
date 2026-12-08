@@ -3145,6 +3145,36 @@ def affects_footer_summarizes_current_modifiers_and_named_conditions():
 
 
 @test
+def affects_footer_fits_reported_totals_and_has_a_draggable_divider():
+    o = Oven()
+    o.lua("""
+      sbo.affectPanelRead({
+        "You are affected by the following:",
+        "Spell: armor - Level 240, modifies ar by 2 for 8 minutes.",
+        "Spell: armor - Level 240, modifies ar-torso by 3.",
+        "Spell: armor - Level 240, modifies ar-head by 4.",
+        "Spell: armor - Level 240, modifies ar-legs by 5.",
+        "Spell: armor - Level 240, modifies ar-arms by 6.",
+        "Spell: armor - Level 240, modifies ar-hands by 7.",
+      })
+      sbo.affectPanelToggle()
+      local ui = sbo.affectPanelUI
+      local fitted = ui.summaryHeight
+      assert(fitted > 112 and ui.summaryScroll.h == fitted)
+      MOUSE = {100, 200}
+      ui.divider.click({button = "LeftButton"})
+      MOUSE = {100, 150}
+      ui.divider.onMove()
+      ui.divider.onRelease()
+      assert(ui.summaryHeight == fitted + 50 and sbo.cfg.affectSummaryHeight == fitted + 50)
+      assert(ui.scroll.h == -(fitted + 69) .. "px")
+      ui.divider.click({button = "LeftButton"})
+      ui.divider.onRelease()
+      assert(ui.summaryHeight == fitted and not sbo.cfg.affectSummaryHeight)
+    """)
+
+
+@test
 def affects_only_offers_automatic_refresh_for_timed_buffs():
     o = Oven()
     o.lua("""

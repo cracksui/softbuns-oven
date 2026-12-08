@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.263"
+M.version = "1.99.264"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -30606,8 +30606,9 @@ local selfSpells = {
   bless = true, shield = true, haste = true, sanctuary = true,
 }
 local ROW_HEIGHT = 24
-local PANEL_LAYOUT = 4
+local PANEL_LAYOUT = 5
 local SUMMARY_HEIGHT = 112
+local DIVIDER_HEIGHT = 16
 local GAME_MINUTE = 15 -- the recording shows 56 affect minutes elapsing in 14 wall-clock minutes
 local function state()
   M.affectPanelState = M.affectPanelState or { effects = {}, pending = {} }
@@ -30926,11 +30927,58 @@ local function drawAffectSummary(widget, title, rows, seen)
     coloredModifiers(facts, "<br>")
   local height = (#facts + 1) * 20 + 6
   if widget.affectSummaryHeight ~= height then
-    widget:resize("49%", height)
+    widget:resize(widget.summaryWidth, height)
     widget.affectSummaryHeight = height
   end
   paint(widget, title, M.hex("text"), M.hex("raised"), nil, markup)
   widget:setToolTip(title .. " · " .. count .. " active\n" .. table.concat(facts, "\n"))
+  return height
+end
+
+local function layoutAffectSummary(U)
+  local panel = M.affectPanel
+  local inside = panel.Inside or panel
+  local panelHeight = tonumber(inside.get_height and inside:get_height()) or tonumber(panel:get_height()) or 415
+  local maximum = math.max(24, math.floor(panelHeight * 0.78) - DIVIDER_HEIGHT)
+  local minimum = math.min(66, maximum)
+  local auto = math.min(U.summaryNeeded or SUMMARY_HEIGHT, math.floor(panelHeight * 0.50))
+  local height = math.max(minimum, math.min(maximum, tonumber(M.cfg.affectSummaryHeight) or auto))
+  height = math.floor(height)
+  if U.summaryHeight == height then return end
+  U.summaryHeight = height
+  U.scroll:resize("100%", -(height + DIVIDER_HEIGHT + 3) .. "px")
+  U.summaryScroll:move(0, -height .. "px")
+  U.summaryScroll:resize("100%", height)
+  U.divider:move(2, -(height + DIVIDER_HEIGHT) .. "px")
+end
+
+local function affectSummaryDivider(divider, U)
+  divider:resize("99%", DIVIDER_HEIGHT)
+  divider:setCursor("SizeVer")
+  paint(divider, "↕ Summary", M.hex("key"), M.hex("raised"))
+  divider:setToolTip("Drag up to enlarge the summary or down to shrink it. Click to fit automatically.")
+  divider:setClickCallback(function(ev)
+    if type(ev) == "table" and ev.button and ev.button ~= "LeftButton" then return end
+    local _, y = getMousePosition()
+    if y then U.summaryDrag = {y = y, height = U.summaryHeight or SUMMARY_HEIGHT} end
+  end)
+  divider:setMoveCallback(function()
+    local drag = U.summaryDrag
+    if not drag then return end
+    local _, y = getMousePosition()
+    if not y or not drag.moved and math.abs(drag.y - y) < 3 then return end
+    drag.moved = true
+    M.cfg.affectSummaryHeight = drag.height + drag.y - y
+    layoutAffectSummary(U)
+  end)
+  divider:setReleaseCallback(function()
+    local drag = U.summaryDrag
+    U.summaryDrag = nil
+    if not drag then return end
+    M.cfg.affectSummaryHeight = drag.moved and U.summaryHeight or nil
+    layoutAffectSummary(U)
+    M.saveSettings()
+  end)
 end
 
 function M.affectPanelSync(explicit)
@@ -31051,8 +31099,10 @@ function M.affectPanelDraw()
   paint(U.status, status, M.hex(S.syncError and "minus" or "dim"), M.hex("surface"))
   local groups = { Debuffs = {}, Buffs = {}, ["Other effects"] = {}, ["Always active"] = {} }
   for _, row in ipairs(rows) do table.insert(groups[row.group], row) end
-  drawAffectSummary(U.buffSummary, "Buffs", groups.Buffs, synced)
-  drawAffectSummary(U.debuffSummary, "Debuffs", groups.Debuffs, synced)
+  local buffsHeight = drawAffectSummary(U.buffSummary, "Buffs", groups.Buffs, synced)
+  local debuffsHeight = drawAffectSummary(U.debuffSummary, "Debuffs", groups.Debuffs, synced)
+  U.summaryNeeded = math.max(buffsHeight, debuffsHeight)
+  layoutAffectSummary(U)
   local n = 0
   local function nextRow()
     n = n + 1
@@ -31199,9 +31249,9 @@ function M.affectPanelToggle()
   local old = M.affectPanelUI
   if not old or old.layout ~= PANEL_LAYOUT then
     if old then
-      local widgets = {old.scroll, old.status, old.sync, old.summaryScroll}
+      local widgets = {old.scroll, old.status, old.sync, old.divider, old.summaryScroll}
       if not old.summaryScroll then
-        widgets[4], widgets[5] = old.buffSummary, old.debuffSummary
+        widgets[5], widgets[6] = old.buffSummary, old.debuffSummary
       end
       for _, widget in pairs(widgets) do
         if widget.delete then widget:delete() else widget:hide() end
@@ -31215,10 +31265,13 @@ function M.affectPanelToggle()
     local summaryScroll = Geyser.ScrollBox:new({ name = "ovenAffectsSummaryScroll", x = 0,
       y = -SUMMARY_HEIGHT .. "px", width = "100%", height = SUMMARY_HEIGHT }, inside)
     local buffSummary = label("ovenAffectsBuffSummary", 2, "49%", summaryScroll)
-    local debuffSummary = label("ovenAffectsDebuffSummary", "50%", "49%", summaryScroll)
+    local debuffSummary = label("ovenAffectsDebuffSummary", "50%", "-18px", summaryScroll)
+    local divider = label("ovenAffectsSummaryDivider", 2, "99%", inside, "AlignCenter")
     buffSummary.valign, debuffSummary.valign = "AlignTop", "AlignTop"
+    buffSummary.summaryWidth, debuffSummary.summaryWidth = "49%", "-18px"
     M.affectPanelUI = { layout = PANEL_LAYOUT, status = status, sync = sync, scroll = scroll, rows = {},
-      summaryScroll = summaryScroll, buffSummary = buffSummary, debuffSummary = debuffSummary }
+      summaryScroll = summaryScroll, buffSummary = buffSummary, debuffSummary = debuffSummary, divider = divider }
+    affectSummaryDivider(divider, M.affectPanelUI)
   end
   -- The widget survives package updates. Rebind it even when the existing panel is reused.
   local sync = M.affectPanelUI.sync
