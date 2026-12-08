@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.256"
+M.version = "1.99.257"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -30835,9 +30835,15 @@ local function paint(l, text, fg, bg, border)
   if l.affectText ~= text then l:echo("<nobr>" .. escape(text) .. "</nobr>"); l.affectText = text end
 end
 
-function M.affectPanelSync()
+function M.affectPanelSync(explicit)
   local S = state()
-  if S.syncing then return end
+  if S.syncing then
+    if explicit then say("affects: already waiting for aff all") end
+    return
+  end
+  local function feedback(message)
+    if explicit or not M.affectPanel or M.affectPanel.hidden then say("affects: " .. message) end
+  end
   local reason
   if M.quietNext or M.cap then
     reason = "Another game reply is being read"
@@ -30848,8 +30854,8 @@ function M.affectPanelSync()
   end
   if reason then
     S.syncError = reason
-    M.affectPanelDraw()
-    if not M.affectPanel or M.affectPanel.hidden then say("affects: " .. reason) end
+    feedback(reason)
+    pcall(M.affectPanelDraw)
     return
   end
   local read, timer
@@ -30861,9 +30867,9 @@ function M.affectPanelSync()
     if not ok or not received then
       S.syncError = "No affect list received · try Sync again"
       pcall(M.affectPanelDraw)
-      if not M.affectPanel or M.affectPanel.hidden then say("affects: " .. S.syncError) end
-    elseif not M.affectPanel or M.affectPanel.hidden then
-      say(("affects: synced %d · %d timed"):format(S.readCount, S.readTimed))
+      feedback(S.syncError)
+    else
+      feedback(("synced %d · %d timed"):format(S.readCount, S.readTimed))
     end
   end
   S.syncing, S.syncError = read, nil
@@ -30873,6 +30879,7 @@ function M.affectPanelSync()
     if M.cap and M.cap.quietFn == read then M.cancelCapture() end
     read(nil)
   end)
+  if explicit then say("affects: requesting aff all…") end
   pcall(M.affectPanelDraw)
   local ok = pcall(M.quietly, "aff all", "affects", read)
   if not ok then
@@ -31019,7 +31026,7 @@ end
 
 function M.affectPanelCommand(args)
   if args == "" then return M.affectPanelToggle() end
-  if args == "sync" then return M.affectPanelSync() end
+  if args == "sync" then return M.affectPanelSync(true) end
   if args == "hide" then return M.affectPanelClose() end
   local kind, name, command = args:match("^action%s+(%a+)%s+([^=]+)%s*=%s*(.+)$")
   local group = kind == "cure" and "Debuffs" or kind == "refresh" and "Buffs"
@@ -31055,7 +31062,9 @@ function M.affectPanelToggle()
     local inside = M.affectPanel.Inside or M.affectPanel
     local status = label("ovenAffectsStatus", 2, "75%", inside)
     local sync = label("ovenAffectsSync", "-76px", 70, inside, "AlignCenter")
-    sync:setClickCallback(M.affectPanelSync)
+    sync:setCursor("PointingHand")
+    sync:setToolTip("Read aff all and update the effects shown here")
+    sync:setClickCallback(function() M.affectPanelSync(true) end)
     local scroll = Geyser.ScrollBox:new({ name = "ovenAffectsScroll", x = 0, y = ROW_HEIGHT + 4,
       width = "100%", height = "-1px" }, inside)
     M.affectPanelUI = { status = status, sync = sync, scroll = scroll, rows = {} }

@@ -3111,6 +3111,9 @@ def affects_sync_reads_the_game_reply_and_reports_when_no_timers_are_present():
     o = Oven()
     o.lua("""
       local panel = sbo.affectPanelToggle
+      local logs = {}
+      sbo.log = function(message) logs[#logs + 1] = message end
+      SYNC_LOG = logs
       SENT_AFFECTS = 0
       send = function(command)
         if command == "aff all" then
@@ -3125,6 +3128,8 @@ def affects_sync_reads_the_game_reply_and_reports_when_no_timers_are_present():
       sbo.affectPanelUI.sync.click()
       sbo.affectPanelUI.sync.click()
       assert(SENT_AFFECTS == 1 and sbo.cap.quiet and sbo.affectPanelUI.status.text:find("Reading"))
+      assert(logs[#logs - 1]:find("requesting aff all", 1, true))
+      assert(logs[#logs]:find("already waiting for aff all", 1, true))
     """)
     o.feed("Displaying all affects and modifiers.",
            "You are affected by the following:",
@@ -3136,6 +3141,7 @@ def affects_sync_reads_the_game_reply_and_reports_when_no_timers_are_present():
       assert(not sbo.cap)
       runTimers()
       assert(sbo.affectPanelUI.status.text:find("2 effects · 0 timed", 1, true))
+      assert(table.concat(SYNC_LOG, " "):find("synced 2 · 0 timed", 1, true))
       local rows = sbo.affectPanelRows(os.time())
       assert(rows[1].name == "stone skin" and rows[1].group == "Buffs" and rows[1].facts[1] == "+3 AR")
       assert(rows[2].group == "Always active")
