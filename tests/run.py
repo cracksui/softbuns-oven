@@ -3130,6 +3130,46 @@ def affects_only_offers_automatic_refresh_for_timed_buffs():
 
 
 @test
+def affects_updates_automatically_from_gmcp_and_wear_off_messages():
+    o = Oven()
+    o.lua("""
+      sbo.affectPanelRead({
+        "Displaying all affects and modifiers.",
+        "Equipped Item 'notes' is enchanted with:",
+        "Magic: armor - Level 120, grants skill at 75%.",
+      })
+      sbo.affectPanelToggle()
+      gmcp.char = {affect_application_msg = {
+        target = "you", skill = "armor", duration = 140, level = 240, modifies = "ar", modifier = 2,
+      }}
+      handlers["gmcp.char.affect_application_msg"]()
+      local row = sbo.affectPanelUI.rows[2]
+      assert(row.row.name == "armor" and row.row.group == "Buffs" and row.row.level == 240)
+      assert(row.timer.text:find("35m", 1, true))
+      gmcp.char.affect_application_msg = {
+        target = "you", skill = "armor", duration = 3, level = 241, modifies = "ar", modifier = 3,
+      }
+      handlers["gmcp.char.affect_application_msg"]()
+      assert(row.timer.text:find("&lt;1m", 1, true) and row.row.level == 241)
+      gmcp.char.affect_application_msg = {
+        target = "you", skill = "xorn blood", duration = 3, level = 100, modifies = "vitality", modifier = -3,
+      }
+      handlers["gmcp.char.affect_application_msg"]()
+      local _, _, debuffs = sbo.affectPanelRows(os.time())
+      assert(debuffs == 1)
+      gmcp.char.affect_removal_msg = {target = "you", skill = "xorn blood"}
+      handlers["gmcp.char.affect_removal_msg"]()
+      local _, _, debuffs = sbo.affectPanelRows(os.time())
+      assert(debuffs == 0)
+    """)
+    o.feed("[Off: You lose ARMOR] The hardened air around you dissipates.")
+    o.lua("""
+      local rows = sbo.affectPanelRows(os.time())
+      assert(#rows == 1 and rows[1].group == "Always active" and rows[1].level == 120)
+    """)
+
+
+@test
 def affects_sync_reads_the_game_reply_and_reports_when_no_timers_are_present():
     o = Oven()
     o.lua("""
@@ -3257,7 +3297,7 @@ def affects_rebuilds_legacy_rows_when_the_panel_survives_an_update():
       local row = sbo.affectPanelUI.rows[2]
       assert(row.name.text:find("Armor", 1, true))
       assert((row.detail.text:gsub("<[^>]+>", "")):find("+2 AR", 1, true)
-        and row.timer.text:find("1:00", 1, true))
+        and row.timer.text:find("1m", 1, true))
     """)
 
 

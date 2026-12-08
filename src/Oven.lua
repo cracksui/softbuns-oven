@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.260"
+M.version = "1.99.261"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -15294,6 +15294,7 @@ function M.scanMarksShow()
 end
 
 function M.onLineWork()
+  if line:find("[Off: You lose ", 1, true) then pcall(M.affectPanelOffLine, line) end
   if M.limbo or M.limboMap then M.limboLine(line) end
   local cap = M.cap
   pcall(M.dummyNoteLine, line)
@@ -30705,25 +30706,27 @@ function M.affectPanelRead(lines)
       if minutes then seconds = minutes * GAME_MINUTE end
       local verb, stat, value =
         t:match("Level%s+%d+,%s+(%a+)%s+(%S+)%s+%a+%s+([+-]?%d+%%?)")
-      local old = S.effects[name]
-      local prior = fresh[name]
+      local old, prior, row = S.effects[name], fresh[name]
       if gear or (not seconds and source:lower() == "magic") then
-        if not fresh[name] then fresh[name] = effect(name, "gear", nil, nil, at) end
+        local active = prior and prior.source ~= "gear" and prior
+        row = (active and active.gear) or (not active and prior) or effect(name, "gear", nil, nil, at)
+        if active then active.gear = row else fresh[name] = row end
       else
-        local row = effect(name, source:lower(), seconds, old, at)
-        if not row.deadline and old and old.deadline and old.deadline > at and not fresh[name] then
+        row = effect(name, source:lower(), seconds, old, at)
+        if not row.deadline and old and old.deadline and old.deadline > at and not prior then
           row.deadline, row.span = old.deadline, old.span
         end
-        if not prior or row.deadline or prior.group == "Always active" then
-          if prior and prior.group ~= "Always active" then row.mods = prior.mods end
-          fresh[name] = row
+        if prior and prior.source == "gear" then
+          row.gear = prior
+        elseif prior then
+          row.mods, row.gear = prior.mods, prior.gear
+          if not row.deadline then row = prior end
         end
+        fresh[name] = row
       end
-      if not (gear and prior and prior.group ~= "Always active") then
-        fresh[name].level = tonumber(level)
-        if verb == "modifies" or verb == "grants" or verb == "alters" then
-          noteModifier(fresh[name], verb, stat, value)
-        end
+      row.level = tonumber(level)
+      if verb == "modifies" or verb == "grants" or verb == "alters" then
+        noteModifier(row, verb, stat, value)
       end
     end
   end
@@ -30744,16 +30747,21 @@ function M.affectPanelEvent(a, removed)
   local name = nameKey(a.skill)
   if name == "" then return end
   local S = state()
+  local old = S.effects[name]
   if removed then
-    S.effects[name], S.pending[name] = nil, nil
+    if not old or old.source == "gear" then return end
+    S.effects[name], S.pending[name] = old.gear, nil
   else
-    local old, duration = S.effects[name], tonumber(a.duration)
-    local source = old and old.source or selfSpells[name] and "spell" or duration == -1 and "racial"
+    local duration = tonumber(a.duration)
     local seconds = duration and duration > 0 and duration * GAME_MINUTE or nil
-    -- Passive modifier updates can arrive with duration 0. Keep a timer already read for that effect.
-    local row = not seconds and old or effect(name, source, seconds, nil, os.time())
-    if old and old.mods then row.mods = old.mods end
-    row.level = tonumber(a.level) or (old and old.level)
+    local fromGear = old and old.source == "gear" and seconds
+    local previous = not fromGear and old
+    local source = previous and previous.source or selfBuffSpell(name) and "spell" or duration == -1 and "racial"
+    -- A duration of zero can report another modifier for an already timed effect.
+    local row = not seconds and previous or effect(name, source, seconds, nil, os.time())
+    row.mods = previous and previous.mods
+    row.gear = fromGear and old or (previous and previous.gear)
+    row.level = tonumber(a.level) or (previous and previous.level)
     if a.modifies and a.modifier ~= nil then
       local stat = nameKey(a.modifies)
       for key, m in pairs(row.mods or {}) do
@@ -30765,6 +30773,11 @@ function M.affectPanelEvent(a, removed)
     if seconds or not row.deadline then S.pending[name] = nil end
   end
   M.affectPanelDraw()
+end
+
+function M.affectPanelOffLine(line)
+  local name = line:match("^%s*%[Off: You lose ([^%]]+)%]")
+  if name then M.affectPanelEvent({target = "you", skill = name}, true) end
 end
 
 local function known(name)
@@ -31027,7 +31040,7 @@ function M.affectPanelDraw()
           local fg, fill = M.hex("dim"), M.hex("track")
           local time = row.expired and "Expired" or nil
           if not row.expired and row.left and row.left > 0 then
-            time = string.format("%d:%02d", math.floor(row.left / 60), row.left % 60)
+            time = row.left < 60 and "<1m" or (math.ceil(row.left / 60) .. "m")
             local role = group == "Debuffs" and "minus" or row.left <= 60 and "title" or "key"
             fg = M.hex(role)
             local active, track = timerFill(role), M.hex("track")
@@ -31040,7 +31053,7 @@ function M.affectPanelDraw()
           end
           if time then
             paint(slot.timer, time, fg, fill)
-            slot.timer:setToolTip(row.expired and "Pinned buff has expired" or "Estimated real time remaining")
+            slot.timer:setToolTip(row.expired and "Pinned buff has expired" or "Estimated real minutes remaining")
             slot.timer:show()
           else
             slot.timer:hide()
