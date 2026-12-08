@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.267"
+M.version = "1.99.268"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -3509,17 +3509,25 @@ function M.phaseLabel(ph)
     .. (ph.tags and (" · " .. table.concat(ph.tags, " · ")) or "")
 end
 
+function M.questCanResume(room)
+  local route = M.lastRoute
+  return room ~= nil and route ~= nil and route.status == "Stopped" and tonumber(route.target) == tonumber(room)
+end
+
 local function questCardHtml(id, Q, wrap)
   wrap = wrap or HUD_WRAP
   local html, widest = {}, 0
   local acts = {}   -- line → the step a click there goes to
   local function add(h, w) html[#html + 1] = h; widest = math.max(widest, w) end
-  local function destination(h, w, act)
-    -- Leave room between Go and the destination for the Mark label.
-    add("   <u>" .. span(C.slot, "go ▸") .. "</u>" .. string.rep("&nbsp;", 8) .. h, w + 15)
+  local function destination(h, w, act, room)
+    act.resumeRoom = M.questCanResume(room) and room or nil
+    local text = act.resumeRoom and "Resume ▸" or "go ▸"
+    -- Leave room between the travel action and the destination for Mark.
+    add("   <u>" .. span(C.slot, text) .. "</u>" .. string.rep("&nbsp;", 8) .. h, w + 11 + ulen(text))
     act.canMark = true
     acts[#html] = act
   end
+  local stopped = M.lastRoute and M.lastRoute.status == "Stopped"
   local name = Q.name or ("#" .. id)
   local finished = questFinished(Q)
   local bar = ""
@@ -3570,7 +3578,7 @@ local function questCardHtml(id, Q, wrap)
     local tail = (who and (" · return to " .. who) or "") .. " · stays until you quest complete"
     add(span(C.plus, " complete") .. span(C.dim, tail), 9 + ulen(tail))
     if who then
-      destination(span(C.dim, "↩ ") .. span(C.item, who), ulen(who) + 4, { id = id, master = true })
+      destination(span(C.dim, "↩ ") .. span(C.item, who), ulen(who) + 4, { id = id, master = true }, stopped and M.questMasterTarget(id) or nil)
     end
     -- hand it in: sends "quest complete <number>"
     local cmd = "quest complete " .. id
@@ -3590,7 +3598,7 @@ local function questCardHtml(id, Q, wrap)
         local gr = M.gmcpQuestRoom(id, ph.n)
         if gr then
           local nm = getRoomName(gr) or ("#" .. gr)
-          destination(span(C.dim, "→ " .. nm), ulen(nm) + 6, { id = id, n = ph.n })
+          destination(span(C.dim, "→ " .. nm), ulen(nm) + 6, { id = id, n = ph.n }, gr)
         end
       else
         local label = M.phaseLabel(ph)
@@ -3606,7 +3614,7 @@ local function questCardHtml(id, Q, wrap)
           if gameRoom then
             local nm = getRoomName(gameRoom) or ("#" .. gameRoom)
             destination(span(C.dim, "→ ") .. span(C.plus, nm)
-              .. "&nbsp;&nbsp;" .. span(C.dim, "quest room"), ulen(nm) + 15, { id = id, n = ph.n })
+              .. "&nbsp;&nbsp;" .. span(C.dim, "quest room"), ulen(nm) + 15, { id = id, n = ph.n }, gameRoom)
           end
           local hint = M.questAnnwnHint(annwn, ph)
           if hint then
@@ -3630,7 +3638,7 @@ local function questCardHtml(id, Q, wrap)
               local nm = getRoomName(getRoom) or ("#" .. getRoom)
               local label = (carrying and "get another · " or "get it · ") .. source
               destination(span(C.dim, "→ ") .. span(C.flag, nm)
-                .. "&nbsp;&nbsp;" .. span(C.dim, label), ulen(nm) + ulen(label) + 4, { id = id, n = ph.n, get = true })
+                .. "&nbsp;&nbsp;" .. span(C.dim, label), ulen(nm) + ulen(label) + 4, { id = id, n = ph.n, get = true }, getRoom)
             elseif not hint then
               local text = itemArea and ("Look for it in " .. itemArea) or "Pickup location unknown"
               add("   " .. span(C.dim, text), ulen(text) + 3)
@@ -3639,7 +3647,7 @@ local function questCardHtml(id, Q, wrap)
             who = trim(who)
             if dRoom then
               destination(span(C.dim, "→ ") .. span(C.flag, who)
-                .. "&nbsp;&nbsp;" .. span(C.dim, "deliver"), ulen(who) + 12, { id = id, n = ph.n, deliver = true })
+                .. "&nbsp;&nbsp;" .. span(C.dim, "deliver"), ulen(who) + 12, { id = id, n = ph.n, deliver = true }, dRoom)
             else
               add("   " .. span(C.dim, "→ " .. who .. " · not seen yet"), ulen(who) + 16)
             end
@@ -3650,7 +3658,7 @@ local function questCardHtml(id, Q, wrap)
           if ok and room and room ~= gameRoom then
             local nm = getRoomName(room) or ("#" .. room)
             destination(span(C.dim, "→ ") .. span(C.flag, nm)
-              .. (gameRoom and ("&nbsp;&nbsp;" .. span(C.dim, "also")) or ""), ulen(nm) + (gameRoom and 10 or 4), { id = id, n = ph.n, guess = gameRoom and true or nil })
+              .. (gameRoom and ("&nbsp;&nbsp;" .. span(C.dim, "also")) or ""), ulen(nm) + (gameRoom and 10 or 4), { id = id, n = ph.n, guess = gameRoom and true or nil }, room)
           end
           end
         end
@@ -3665,7 +3673,7 @@ local function questCardHtml(id, Q, wrap)
     end
     local who = M.questReturnTo(Q)
     if who then
-      destination(span(C.dim, "↩ " .. who), ulen(who) + 4, { id = id, master = true })
+      destination(span(C.dim, "↩ " .. who), ulen(who) + 4, { id = id, master = true }, stopped and M.questMasterTarget(id) or nil)
     end
   else
     add(span(C.dim, " (click to load its steps)"), 27)
@@ -4004,6 +4012,7 @@ function M.drawQuestTracker()
       lab:rawEcho(lineHtml:format(h))
       lab.questMarkWidth = act and (act.canMark or act.annwnUrl) and cw or nil
       lab.questAnnwnLink = act and act.annwnUrl or nil
+      lab.questMarkColumn = act and act.resumeRoom and 12 or 8
       if lab.questMarkWidth then
         if not lab.questMark then
           lab.questMark = Geyser.Label:new({ name = "ovenQuestMark" .. i .. "_" .. j, x = 0, y = 0, width = 32, height = 16 })
@@ -4121,6 +4130,7 @@ end
 -- a link on a card line: fold, a step (done ones too), go ▸, back to the questmaster, turn in
 function M.questAct(a)
   if not a or a.drag then return end
+  if not a.markOnly and M.questCanResume(a.resumeRoom) then return M.goResume() end
   if a.url then return M.questOpenAnnwn(a.id, a.url) end
   if a.sightings then return M.mobsShow(a.sightings, a.area) end
   if a.mark then
@@ -4272,7 +4282,7 @@ function M.layoutQuestHud()
             local cw = lab.questMarkWidth
             if cw then
               local linkWidth = math.ceil(6 * cw)
-              local linkX = lab.questAnnwnLink and (x + w - 9 - linkWidth) or (x + 9 + math.floor(8 * cw))
+              local linkX = lab.questAnnwnLink and (x + w - 9 - linkWidth) or (x + 9 + math.floor(lab.questMarkColumn * cw))
               lab.questMark:move(linkX, math.floor(ly))
               lab.questMark:resize(linkWidth, math.ceil(lh))
               lab.questMark:show()
@@ -4687,7 +4697,7 @@ end
 
 -- back to whoever gave the quest (or the one to return to): the room you took it in; else where that questmaster
 -- was when you took another quest from them; else the room they were last seen in; else by name
-function M.questGoMaster(id, markOnly)
+function M.questMasterTarget(id)
   local Q = M.quests[tostring(id)] or {}
   local who = M.questReturnTo(Q)
   local function bare(n) return (n or ""):lower():gsub("^the ", "") end
@@ -4707,6 +4717,11 @@ function M.questGoMaster(id, markOnly)
       if n and roomExists(n) then room, why = n, "where they were last seen"; break end
     end
   end
+  return room, why, who
+end
+
+function M.questGoMaster(id, markOnly)
+  local room, why, who = M.questMasterTarget(id)
   if room then
     if markOnly then return M.mapMarkRoute(room) end
     M.say(string.format("#%s → %s · %s #%d (%s)", id, who or "the questmaster", getRoomName(room) or "?", room, why))
@@ -24560,6 +24575,7 @@ function M.finishRoute(status, reason)
   last.status, last.reason = status, reason
   if M.tabNew then M.tabNew.route = nil end
   pcall(M.drawTripPanel)
+  if M.questHud then pcall(M.drawQuestTracker) end
 end
 
 function M.drawTripPanel(T, open)
@@ -24653,6 +24669,7 @@ end
 
 -- going: the first leg of the plan from where you are; when it's done, planned again from there
 function M.tripStart(targets, approval, preview, arrived, goalName, plan)
+  local wasStopped = M.lastRoute and M.lastRoute.status == "Stopped"
   M.clearMarkedRoute(true)
   M.routeRuntime = nil
   if type(targets) ~= "table" then targets = { targets } end
@@ -24666,6 +24683,7 @@ function M.tripStart(targets, approval, preview, arrived, goalName, plan)
     goalName = goalName, targets = goalName and not M.trip.manualGoal and targets or nil, gateSite = plan and plan.gateSite }
   pcall(M.worldOnRoom, true)
   if preview then pcall(M.drawTripPanel, M.trip, true) end
+  if wasStopped and M.questHud then pcall(M.drawQuestTracker) end
   M.tripContinue()
 end
 function M.tripContinue()
