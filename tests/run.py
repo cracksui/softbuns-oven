@@ -4903,7 +4903,9 @@ def travel_uses_configured_ganuk_mayor_destination():
       sbo.dbx("INSERT INTO shop_items (room, no, item, level, amount, cost, last) VALUES (10636, 11, %s, 25, 'No limit', 22500, 0)",
         "A token for passage to the Mayor's Destinat")
       assert(#sbo.travelLinks() == 0)
-      sbo.mayorDestinationLine("+++ The Rune Mayor's destination of choice is Atlantis's recall. Ganuk Jr. runs a shop.")
+    """)
+    o.feed("*The Rune Mayor's Iron Worm destination of choice is Atlantis's recall.")
+    o.lua(r"""
       local edges = sbo.tripEdges(10636, 18892, {})
       assert(#edges == 1 and edges[1].to == 18892)
       local link = edges[1].link
@@ -4912,6 +4914,8 @@ def travel_uses_configured_ganuk_mayor_destination():
       sbo.sendOwn = function(cmd) SENT = cmd end
       sbo.travelStart({legs = {{link = link}}}, 18892)
       assert(SENT == "look gan")
+      sbo.mayorDestinationLine("*The Rune Mayor's Iron Worm destination of choice is Sigil's recall.")
+      assert(SENT == "look gan" and sbo.travel.stage == "checkingMayor" and sbo.cfg.mayorsDestination == "Sigil")
       sbo.mayorDestinationLine("+++ The Rune Mayor's destination of choice is Sigil's recall.")
       assert(SENT == "look gan" and not sbo.travel and sbo.cfg.mayorsDestination == "Sigil")
       sbo.travelStart({legs = {{link = link}}}, 18892)

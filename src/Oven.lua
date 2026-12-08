@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.265"
+M.version = "1.99.266"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -15440,7 +15440,7 @@ function M.onLineWork()
     M.wrongDir(M.walk.dirs[M.walk.step])
   end
   if M.trip and trim(line) == "You need a sailing vessel to go there." then M.sailingRefused() end
-  if line:find("The Rune Mayor's destination of choice is ", 1, true) then pcall(M.mayorDestinationLine, line) end
+  if line:find("The Rune Mayor's ", 1, true) then pcall(M.mayorDestinationLine, line) end
   if M.travel then pcall(M.travelLine, line) end
   if line:find("Your clan doesn't have a clan hall.", 1, true) and trim(line) == "Your clan doesn't have a clan hall." then
     pcall(M.gohallRefused, true)
@@ -25373,7 +25373,9 @@ function M.stopMayorFare(reason)
 end
 
 function M.mayorDestinationLine(line)
-  local dest = trim(line):match("^%+%+%+ The Rune Mayor's destination of choice is (.-)'s recall%.")
+  local text = trim(line)
+  local shopDest = text:match("^%+%+%+ The Rune Mayor's destination of choice is (.-)'s recall%.")
+  local dest = shopDest or text:match("^%*%s*The Rune Mayor's Iron Worm destination of choice is (.-)'s recall%.")
   if not dest or dest == "" then return end
   local T = M.travel
   if M.cfg.mayorsDestination ~= dest then
@@ -25381,7 +25383,7 @@ function M.mayorDestinationLine(line)
     M.routeSnapshotChanged()
     M.saveSettings()
   end
-  if not T or T.stage ~= "checkingMayor" or M.currentRoom() ~= T.link.shop then return end
+  if not shopDest or not T or T.stage ~= "checkingMayor" or M.currentRoom() ~= T.link.shop then return end
   local _, areaId = M.travelAreaFor(dest)
   if areaId ~= T.link.areaId then
     return M.stopMayorFare("the mayor's token now goes to " .. dest .. "; run sbo go again")
