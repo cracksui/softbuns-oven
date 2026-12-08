@@ -3075,10 +3075,12 @@ def affects_badge_opens_single_line_rows_and_confirms_actions_from_game():
       sbo.barClick({x = sbo.bar:get_width() - 2})
       assert(updated)
       local widgets = sbo.affectPanelUI.rows
-      assert(widgets[2].name.text:find("Blindness") and widgets[2].timer.text:find("Unknown")
+      assert(widgets[2].name.text:find("Blindness") and not widgets[2].timer.shown
         and widgets[2].action.text:find("Cure"))
+      assert(widgets[3].detail.text:find(sbo.hex("minus"), 1, true))
+      assert(widgets[5].detail.text:find(sbo.hex("plus"), 1, true))
       assert(widgets[2].detail.text:find("Blocks vision", 1, true))
-      assert(widgets[2].box.windows[1] == "ovenAffectRow2Name" and #widgets[2].box.windows == 4)
+      assert(widgets[2].box.windows[1] == "ovenAffectRow2Name" and #widgets[2].box.windows == 5)
       local sent = {}
       sbo.sendOwn = function(command) sent[#sent + 1] = command end
       widgets[2].action.click()
@@ -3103,6 +3105,27 @@ def affects_badge_opens_single_line_rows_and_confirms_actions_from_game():
       assert(not custom[1].command)
       sbo.command("affects hide")
       assert(not sbo.affectPanel.shown)
+    """)
+
+
+@test
+def affects_only_offers_automatic_refresh_for_timed_buffs():
+    o = Oven()
+    o.lua("""
+      sbo.cfg.skills = {bless = {lrnd = 75}, armor = {lrnd = 75}}
+      sbo.affectPanelRead({
+        "You are affected by the following:",
+        "Spell: bless - Level 87, modifies saving-spell by 2.",
+        "Spell: armor - Level 240, modifies ar by 2 for 4 minutes.",
+      })
+      sbo.affectPanelToggle()
+      local widgets = sbo.affectPanelUI.rows
+      assert(widgets[2].row.name == "armor" and widgets[2].timer.shown and widgets[2].action.shown)
+      assert(widgets[3].row.name == "bless" and not widgets[3].timer.shown and not widgets[3].action.shown)
+      assert(widgets[2].level.text:find("L240", 1, true) and widgets[3].level.text:find("L87", 1, true))
+      assert(widgets[3].detail.text:find(sbo.hex("plus"), 1, true))
+      sbo.affectPanelEvent({target = "you", skill = "armor", duration = 4, level = 220, modifies = "ar", modifier = 2})
+      assert(widgets[2].level.text:find("L220", 1, true))
     """)
 
 
@@ -3233,7 +3256,8 @@ def affects_rebuilds_legacy_rows_when_the_panel_survives_an_update():
       assert(read and not redrawError)
       local row = sbo.affectPanelUI.rows[2]
       assert(row.name.text:find("Armor", 1, true))
-      assert(row.detail.text:find("+2 AR", 1, true) and row.timer.text:find("1:00", 1, true))
+      assert((row.detail.text:gsub("<[^>]+>", "")):find("+2 AR", 1, true)
+        and row.timer.text:find("1:00", 1, true))
     """)
 
 
