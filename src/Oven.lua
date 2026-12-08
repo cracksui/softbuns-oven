@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.261"
+M.version = "1.99.262"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -30606,7 +30606,7 @@ local selfSpells = {
   bless = true, shield = true, haste = true, sanctuary = true,
 }
 local ROW_HEIGHT = 24
-local PANEL_LAYOUT = 2
+local PANEL_LAYOUT = 3
 local GAME_MINUTE = 15 -- the recording shows 56 affect minutes elapsing in 14 wall-clock minutes
 local function state()
   M.affectPanelState = M.affectPanelState or { effects = {}, pending = {} }
@@ -30808,7 +30808,7 @@ function M.affectPanelRows(at)
     local reagents = help and help.reagents
     if not reagents and spell == "cure blindness" then reagents = "1 water reagent, 1 runestone reagent" end
     if ended then expired = expired + 1 end
-    rows[#rows + 1] = {name = e.name, group = group, level = e.level, left = left, span = e.span, facts = modifierText(e),
+    rows[#rows + 1] = {name = e.name, group = group, level = e.level, left = left, span = e.span, facts = modifierText(e), mods = e.mods,
       expired = ended, command = command, action = action, reagents = reagents, pinned = pinned[e.name] == true,
       pending = (S.pending[e.name] or 0) > at}
   end
@@ -30872,6 +30872,44 @@ local function coloredModifiers(facts)
     end
   end
   if #fragments > 0 then return table.concat(fragments, " · ") end
+end
+
+local function drawAffectSummary(widget, title, rows, seen)
+  local totals, named = {}, {}
+  local count = 0
+  for _, row in ipairs(rows) do
+    if not row.expired then
+      count = count + 1
+      local numeric = false
+      for _, mod in pairs(row.mods or {}) do
+        local number, unit = tostring(mod.value):match("^([+-]?[%d.]+)(%%?)$")
+        number = tonumber(number)
+        if number and mod.verb ~= "grants" then
+          local key = mod.stat .. "|" .. unit
+          local sum = totals[key] or { stat = mod.stat, unit = unit, amount = 0 }
+          sum.amount = sum.amount + number
+          totals[key] = sum
+          numeric = true
+        end
+      end
+      if not numeric then named[#named + 1] = row.name:gsub("^%l", string.upper) end
+    end
+  end
+  local combined = {}
+  for _, sum in pairs(totals) do
+    if sum.amount ~= 0 then noteModifier(combined, "modifies", sum.stat, sum.amount .. sum.unit) end
+  end
+  local facts = modifierText(combined)
+  table.sort(named)
+  addAll(facts, named)
+  if #facts == 0 then facts[1] = count > 0 and "No net modifiers" or seen and "None" or "—" end
+  local detail = table.concat(facts, " · ")
+  local role = title == "Debuffs" and "minus" or "key"
+  local heading = title .. " · "
+  local markup = '<span style="color:' .. M.hex(role) .. ';">' .. escape(heading) .. '</span>' ..
+    coloredModifiers(facts)
+  paint(widget, heading .. detail, M.hex("text"), M.hex("raised"), nil, markup)
+  widget:setToolTip(title .. " · " .. count .. " active\n" .. table.concat(facts, "\n"))
 end
 
 function M.affectPanelSync(explicit)
@@ -30943,7 +30981,7 @@ local function act(row)
   M.lastUserCmdAt = now()
   state().pending[row.name] = os.time() + 10
   say("affects: " .. row.command)
-  M.affectPanelDraw()
+  pcall(M.affectPanelDraw)
   M.sendOwn(row.command)
 end
 
@@ -30953,10 +30991,9 @@ local function panelRow(i, parent)
     width = "100%", height = ROW_HEIGHT}, parent)
   local U = { box = box, name = label(base .. "Name", 2, "26%", box),
     level = label(base .. "Level", "27%", "10%", box, "AlignCenter"),
-    detail = label(base .. "Detail", "37%", "31%", box),
-    timer = label(base .. "Timer", "69%", "13%", box, "AlignCenter"),
-    action = label(base .. "Action", "83%", "16%", box, "AlignCenter") }
-  U.action:setClickCallback(function() act(U.row) end)
+    detail = label(base .. "Detail", "37%", "43%", box),
+    timer = label(base .. "Timer", "81%", "18%", box, "AlignCenter") }
+  U.timer:setClickCallback(function() act(U.row) end)
   U.name:setClickCallback(function()
     local row = U.row
     if row and row.group == "Buffs" and (row.command or row.pinned) then
@@ -30993,6 +31030,8 @@ function M.affectPanelDraw()
   paint(U.status, status, M.hex(S.syncError and "minus" or "dim"), M.hex("surface"))
   local groups = { Debuffs = {}, Buffs = {}, ["Other effects"] = {}, ["Always active"] = {} }
   for _, row in ipairs(rows) do table.insert(groups[row.group], row) end
+  drawAffectSummary(U.buffSummary, "Buffs", groups.Buffs, synced)
+  drawAffectSummary(U.debuffSummary, "Debuffs", groups.Debuffs, synced)
   local n = 0
   local function nextRow()
     n = n + 1
@@ -31015,7 +31054,6 @@ function M.affectPanelDraw()
       slot.level:hide()
       slot.detail:hide()
       slot.timer:hide()
-      slot.action:hide()
       if not always or S.always then
         for _, row in ipairs(list) do
           slot = nextRow()
@@ -31039,7 +31077,9 @@ function M.affectPanelDraw()
           slot.detail:show()
           local fg, fill = M.hex("dim"), M.hex("track")
           local time = row.expired and "Expired" or nil
-          if not row.expired and row.left and row.left > 0 then
+          if row.expired then
+            fg, fill = M.hex("minus"), timerFill("minus")
+          elseif row.left and row.left > 0 then
             time = row.left < 60 and "<1m" or (math.ceil(row.left / 60) .. "m")
             local role = group == "Debuffs" and "minus" or row.left <= 60 and "title" or "key"
             fg = M.hex(role)
@@ -31051,20 +31091,26 @@ function M.affectPanelDraw()
                 active, math.max(0, fraction - 0.001), active, fraction, track, track)
             end
           end
+          local clickable = row.command and not row.pending
+          if row.action == "Cure" and row.command and not time then
+            time, fg = "Cure", M.hex("minus")
+          end
           if time then
-            paint(slot.timer, time, fg, fill)
-            slot.timer:setToolTip(row.expired and "Pinned buff has expired" or "Estimated real minutes remaining")
+            local tip = row.expired and "Pinned buff has expired" or row.left and "Estimated real minutes remaining" or ""
+            if row.pending and row.command then
+              time, fg = "Waiting…", M.hex("dim")
+              tip = "Waiting for the game to confirm " .. row.command
+            elseif clickable then
+              tip = (tip ~= "" and (tip .. "\n") or "") .. "Click to " .. row.action:lower() .. " · " .. row.command
+                .. (row.reagents and (" · " .. row.reagents) or "")
+            end
+            paint(slot.timer, time, fg, fill, clickable and fg or nil)
+            slot.timer:setCursor(clickable and "PointingHand" or "Arrow")
+            slot.timer:setToolTip(tip)
             slot.timer:show()
           else
             slot.timer:hide()
           end
-          if row.action then
-            paint(slot.action, row.pending and "Waiting…" or row.action,
-              row.command and not row.pending and fg or M.hex("dim"), M.hex("surface"), M.hex("rule"))
-            slot.action:setToolTip(row.command and (row.command .. (row.reagents and (" · " .. row.reagents) or ""))
-              or "No known remedy available")
-            slot.action:show()
-          else slot.action:hide() end
         end
       end
     end
@@ -31077,7 +31123,6 @@ function M.affectPanelDraw()
     slot.level:hide()
     slot.detail:hide()
     slot.timer:hide()
-    slot.action:hide()
   end
   for i = n + 1, #U.rows do U.rows[i].box:hide() end
 end
@@ -31121,7 +31166,7 @@ function M.affectPanelToggle()
   local old = M.affectPanelUI
   if not old or old.layout ~= PANEL_LAYOUT then
     if old then
-      for _, widget in pairs({old.scroll, old.status, old.sync}) do
+      for _, widget in pairs({old.scroll, old.status, old.sync, old.buffSummary, old.debuffSummary}) do
         if widget.delete then widget:delete() else widget:hide() end
       end
     end
@@ -31129,8 +31174,13 @@ function M.affectPanelToggle()
     local status = label("ovenAffectsStatus", 2, "75%", inside)
     local sync = label("ovenAffectsSync", "-76px", 70, inside, "AlignCenter")
     local scroll = Geyser.ScrollBox:new({ name = "ovenAffectsScroll", x = 0, y = ROW_HEIGHT + 4,
-      width = "100%", height = "-1px" }, inside)
-    M.affectPanelUI = { layout = PANEL_LAYOUT, status = status, sync = sync, scroll = scroll, rows = {} }
+      width = "100%", height = "-52px" }, inside)
+    local buffSummary = label("ovenAffectsBuffSummary", 2, "99%", inside)
+    local debuffSummary = label("ovenAffectsDebuffSummary", 2, "99%", inside)
+    buffSummary:move(2, "-50px")
+    debuffSummary:move(2, "-25px")
+    M.affectPanelUI = { layout = PANEL_LAYOUT, status = status, sync = sync, scroll = scroll, rows = {},
+      buffSummary = buffSummary, debuffSummary = debuffSummary }
   end
   -- The widget survives package updates. Rebind it even when the existing panel is reused.
   local sync = M.affectPanelUI.sync

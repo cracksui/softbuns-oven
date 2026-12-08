@@ -3075,17 +3075,17 @@ def affects_badge_opens_single_line_rows_and_confirms_actions_from_game():
       sbo.barClick({x = sbo.bar:get_width() - 2})
       assert(updated)
       local widgets = sbo.affectPanelUI.rows
-      assert(widgets[2].name.text:find("Blindness") and not widgets[2].timer.shown
-        and widgets[2].action.text:find("Cure"))
+      assert(widgets[2].name.text:find("Blindness") and widgets[2].timer.shown
+        and widgets[2].timer.text:find("Cure"))
       assert(widgets[3].detail.text:find(sbo.hex("minus"), 1, true))
       assert(widgets[5].detail.text:find(sbo.hex("plus"), 1, true))
       assert(widgets[2].detail.text:find("Blocks vision", 1, true))
-      assert(widgets[2].box.windows[1] == "ovenAffectRow2Name" and #widgets[2].box.windows == 5)
+      assert(widgets[2].box.windows[1] == "ovenAffectRow2Name" and #widgets[2].box.windows == 4)
       local sent = {}
       sbo.sendOwn = function(command) sent[#sent + 1] = command end
-      widgets[2].action.click()
-      widgets[2].action.click()
-      assert(#sent == 1 and sent[1] == "cast 'cure blindness'" and widgets[2].action.text:find("Waiting"))
+      widgets[2].timer.click()
+      widgets[2].timer.click()
+      assert(#sent == 1 and sent[1] == "cast 'cure blindness'" and widgets[2].timer.text:find("Waiting"))
       sbo.affectPanelEvent({target = "you", skill = "blindness"}, true)
       assert((sbo.bar.html:gsub("<[^>]+>", "")):find("Affects 0/1", 1, true))
       for _, widget in ipairs(widgets) do
@@ -3093,6 +3093,12 @@ def affects_badge_opens_single_line_rows_and_confirms_actions_from_game():
       end
       local later, expiredLater = sbo.affectPanelRows(at + 80)
       assert(expiredLater == 1 and later[2].name == "armor" and later[2].action == "Reapply")
+      sbo.affectPanelState.effects.armor.deadline = os.time() - 1
+      sbo.affectPanelDraw()
+      local expiredTimer = widgets[4].timer
+      assert(expiredTimer.text:find("Expired", 1, true) and expiredTimer.css:find(sbo.hex("minus"), 1, true))
+      expiredTimer.click()
+      assert(sent[2] == "cast 'armor'")
       sbo.affectPanelEvent({target = "you", skill = "armor", duration = 100, modifies = "ar", modifier = 3}, false)
       local after = sbo.affectPanelRows(os.time())
       assert(after[2].action == "Refresh" and after[2].left >= 1499
@@ -3109,6 +3115,31 @@ def affects_badge_opens_single_line_rows_and_confirms_actions_from_game():
 
 
 @test
+def affects_footer_summarizes_current_modifiers_and_named_conditions():
+    o = Oven()
+    o.lua("""
+      sbo.affectPanelRead({
+        "You are affected by the following:",
+        "Spell: armor - Level 240, modifies ar by 2 for 8 minutes.",
+        "Spell: shield - Level 120, modifies ar by 5.",
+        "Spell: blindness - Level 100, modifies none by 0.",
+        "Spell: xorn blood - Level 100, modifies vitality by -3.",
+      })
+      sbo.affectPanelToggle()
+      local ui = sbo.affectPanelUI
+      local function asText(widget) return (widget.text:gsub("<[^>]+>", "")) end
+      assert(asText(ui.buffSummary):find("+7 AR", 1, true))
+      assert(asText(ui.debuffSummary):find("−3 vitality", 1, true)
+        and asText(ui.debuffSummary):find("Blindness", 1, true))
+      sbo.affectPanelState.effects.armor.deadline = os.time() - 1
+      sbo.affectPanelDraw()
+      assert(asText(ui.buffSummary):find("+5 AR", 1, true))
+      sbo.affectPanelEvent({target = "you", skill = "xorn blood"}, true)
+      assert(not asText(ui.debuffSummary):find("vitality", 1, true))
+    """)
+
+
+@test
 def affects_only_offers_automatic_refresh_for_timed_buffs():
     o = Oven()
     o.lua("""
@@ -3120,8 +3151,8 @@ def affects_only_offers_automatic_refresh_for_timed_buffs():
       })
       sbo.affectPanelToggle()
       local widgets = sbo.affectPanelUI.rows
-      assert(widgets[2].row.name == "armor" and widgets[2].timer.shown and widgets[2].action.shown)
-      assert(widgets[3].row.name == "bless" and not widgets[3].timer.shown and not widgets[3].action.shown)
+      assert(widgets[2].row.name == "armor" and widgets[2].timer.shown and widgets[2].row.command)
+      assert(widgets[3].row.name == "bless" and not widgets[3].timer.shown and not widgets[3].row.command)
       assert(widgets[2].level.text:find("L240", 1, true) and widgets[3].level.text:find("L87", 1, true))
       assert(widgets[3].detail.text:find(sbo.hex("plus"), 1, true))
       sbo.affectPanelEvent({target = "you", skill = "armor", duration = 4, level = 220, modifies = "ar", modifier = 2})
