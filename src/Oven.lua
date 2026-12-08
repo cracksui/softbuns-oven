@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.269"
+M.version = "1.99.270"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -1064,8 +1064,8 @@ end
 -- the eq total's groups: which stats go together, in the order they're shown
 local EQ_TOTAL_GROUPS = {
   { name = "attributes", "strength", "knowledge", "wisdom", "agility", "vitality", "personality", "courage", "luck",
-    "intelligence", "dexterity", "constitution", "charisma" },
-  { name = "pools", "hp", "spell-points", "stamina", "sanity", "hp-regen", "hp-regen-max", "sp-regen", "sp-regen-max",
+    "sanity", "intelligence", "dexterity", "constitution", "charisma" },
+  { name = "pools", "hp", "spell-points", "stamina", "hp-regen", "hp-regen-max", "sp-regen", "sp-regen-max",
     "stamina-regen", match = { "regen", "^mana", "^move" } },
   { name = "armor", "AR", "ar-head", "ar-torso", "ar-arms", "ar-legs", match = { "^ar%-", "^armor" } },
   { name = "offense", "accuracy", "hit-roll", "damage-roll", "SCC",
@@ -1140,12 +1140,14 @@ function M.eqDivider(out, r, width)
   out[#out + 1] = row
 end
 
--- eq as a table: a column per stat your gear has (AR, the attributes, hp / sp / st), headed once at the
--- top, and how many other stats each piece has; an item never looked at shows "?"
+-- The nine primary attributes always have columns. AR and hp / sp / st appear when gear adds them.
+-- Other modifiers have a count, and an item never looked at shows "?".
 M.EQ_COLS = {
   -- two letters each (strength is sr: st is stamina, as the prompt has it)
-  { "AR", "ar" }, { "sr", "strength" }, { "kn", "knowledge" }, { "wi", "wisdom" }, { "ag", "agility" },
-  { "vi", "vitality" }, { "pe", "personality" }, { "co", "courage" }, { "lu", "luck" }, { "sa", "sanity" },
+  { "AR", "ar" }, { "sr", "strength", always = true }, { "kn", "knowledge", always = true },
+  { "wi", "wisdom", always = true }, { "ag", "agility", always = true }, { "vi", "vitality", always = true },
+  { "pe", "personality", always = true }, { "co", "courage", always = true },
+  { "lu", "luck", always = true }, { "sa", "sanity", always = true },
   { "hp", "hp" }, { "sp", "spell-points" }, { "st", "stamina" },
 }
 function M.eqTable(out, rows, width)
@@ -1179,7 +1181,7 @@ function M.eqTable(out, rows, width)
   local colSum = {}
   for _, st in pairs(stats) do for k, n in pairs(st.v) do colSum[k] = (colSum[k] or 0) + n end end
   for _, c in ipairs(M.EQ_COLS) do
-    if used[c[2]] then
+    if c.always or used[c[2]] then
       local w = math.max(ulen(c[1]), ulen(tostring(colSum[c[2]] or "")))
       for _, st in pairs(stats) do local n = st.v[c[2]]; if n then w = math.max(w, ulen(tostring(n))) end end
       cols[#cols + 1] = { head = c[1], key = c[2], w = w }
