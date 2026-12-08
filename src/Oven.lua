@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.266"
+M.version = "1.99.267"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -21506,6 +21506,16 @@ function M.goToNow(...)
   return M.runRouteJob(M.goToInner, ...)
 end
 
+-- The Garden is reached by two timed teleports beyond the hidden exit at the Peak.
+M.manualApproaches = {
+  [73313] = {
+    room = 73290, name = "The Garden of Paradise",
+    warning = "Partial route: stops at At the Peak (#73290). The rest crosses CPK. "
+      .. "Levitate, search for up, then go up, northeast, west and wait for the teleport. "
+      .. "Use scan to find the east end of the dizzy hallway and wait there for the Garden teleport."
+  }
+}
+
 function M.goToInner(targets, arrived, onNoRoute, goalName, preferNearbyWalk, memo)
   local gateSite = memo and memo.gateSite
   local noGates, gateChecked, recallAsked = gateSite or M.goNoGates, M.goGateChecked, M.goRecallAsked
@@ -21561,6 +21571,21 @@ function M.goToInner(targets, arrived, onNoRoute, goalName, preferNearbyWalk, me
     local ok, approach = M.callTripPlanner(here, targets, {barriers = true, noGates = noGates}, trace, memo)
     if ok then plan = approach end
   end
+  local goal = #targets == 1 and tonumber(targets[1])
+  local approach = goal and M.manualApproaches[goal]
+  if not plan and approach and roomExists(approach.room) and not gateSite then
+    if here == approach.room then
+      M.lastRoute = { target = goal, goalName = goalName, route = { "⚠ " .. approach.warning }, done = {} }
+      M.finishRoute("Stopped", "Manual travel required")
+      M.log("<oven_minus>   ⚠ " .. approach.warning .. "<reset>")
+      return
+    end
+    local ok, partial = M.callTripPlanner(here, { approach.room }, { noGates = noGates }, trace, memo)
+    if ok and partial and #partial.legs > 0 then
+      plan = partial
+      plan.manualGoal = goal
+    end
+  end
   if not plan then
     M.recordRouteFailure(here, targets, trace)
     if onNoRoute then return onNoRoute() end
@@ -21603,7 +21628,7 @@ function M.goToInner(targets, arrived, onNoRoute, goalName, preferNearbyWalk, me
       end
     end
   end
-  if stays then
+  if stays and not plan.manualGoal then
     M.notifyWalk(string.format("%d step%s…", leg1.n, leg1.n == 1 and "" or "s"))
     return M.tripStart(accepted, M.tripApproval(plan), nil, arrived, goalName, plan)
   end
@@ -21629,11 +21654,12 @@ function M.goToInner(targets, arrived, onNoRoute, goalName, preferNearbyWalk, me
   end
   M.goGateChecked = nil
   local place = M.placeLabel(target)
-  local label = goalName or (nm(target) .. (place and (" (" .. place .. ")") or ""))
+  local label = goalName or (plan.manualGoal and M.manualApproaches[plan.manualGoal].name) or (nm(target) .. (place and (" (" .. place .. ")") or ""))
   M.askTrip(plan, accepted, label .. " - the way:", nil, arrived, goalName)
 end
 
 function M.askTrip(plan, targets, title, resume, arrived, goalName)
+  plan.manualGoal = plan.manualGoal or (resume and resume.manualGoal)
   local lines, tail = M.planLines(plan)
   local overlay = {}
   for _, segment in ipairs(resume and resume.worldDone or {}) do overlay[#overlay + 1] = segment end
@@ -24477,6 +24503,7 @@ function M.planLines(plan, separateWalks)
       else line(tostring(L.kind), name(leg.from), tostring(L.dest), commas(M.legFare(leg)) .. " gold") end
     end
   end
+  if plan.manualGoal then lines[#lines + 1] = "⚠ " .. M.manualApproaches[plan.manualGoal].warning end
   local gold, bank = M.goldOnHand()
   local tail = (plan.gold or 0) == 0 and "the trip is free" or string.format("the trip costs %s gold in all", commas(plan.gold or 0))
   if gold and gold < (plan.gold or 0) then
@@ -24538,8 +24565,8 @@ end
 function M.drawTripPanel(T, open)
   if M.mapMode == "world" then M.worldDraw() end
   if T and T.route then
-    M.lastRoute = { target = T.target, route = T.route, done = T.routeDone, to = T.routeTo,
-      goalName = T.goalName, targets = T.goalName and T.targets or nil, trace = M.lastRoute and M.lastRoute.trace }
+    M.lastRoute = { target = T.manualGoal or T.target, route = T.route, done = T.routeDone, to = T.routeTo,
+      goalName = T.goalName, targets = T.goalName and not T.manualGoal and T.targets or nil, trace = M.lastRoute and M.lastRoute.trace }
   end
   local last = M.lastRoute
   local route = last and last.route
@@ -24578,7 +24605,11 @@ function M.drawTripPanel(T, open)
     local label = M.drgb("text") .. "  "
     if not last.status and i == 1 then label = M.drgb("key") .. "▶ "
     elseif last.status == "Arrived" and i == 1 and last.to == last.target then label = M.drgb("dim") .. "✓ " end
-    lines[#lines + 1] = label .. M.planLineColour(text, "decho")
+    if text:sub(1, #"⚠") == "⚠" then
+      lines[#lines + 1] = M.drgb("minus") .. "  " .. safe(text)
+    else
+      lines[#lines + 1] = label .. M.planLineColour(text, "decho")
+    end
   end
   if #last.done > 0 then
     lines[#lines + 1] = ""
@@ -24626,13 +24657,13 @@ function M.tripStart(targets, approval, preview, arrived, goalName, plan)
   M.routeRuntime = nil
   if type(targets) ~= "table" then targets = { targets } end
   M.trip = { targets = targets, target = targets[1], used = {}, legs = 0, approval = approval, route = preview, routeDone = {},
-    arrived = arrived, started = now(), goalName = goalName }
+    arrived = arrived, started = now(), goalName = goalName, manualGoal = plan and plan.manualGoal }
   if plan then
     if plan.gateSite then M.trip.used.noGates = true end
     M.trip.rest = { legs = plan.legs, at = plan.legs[1] and plan.legs[1].from, cost = plan.cost, gold = plan.gold }
   end
-  M.lastRoute = { target = targets[1], route = preview or {}, done = M.trip.routeDone,
-    goalName = goalName, targets = goalName and targets or nil, gateSite = plan and plan.gateSite }
+  M.lastRoute = { target = M.trip.manualGoal or targets[1], route = preview or {}, done = M.trip.routeDone,
+    goalName = goalName, targets = goalName and not M.trip.manualGoal and targets or nil, gateSite = plan and plan.gateSite }
   pcall(M.worldOnRoom, true)
   if preview then pcall(M.drawTripPanel, M.trip, true) end
   M.tripContinue()
@@ -24662,6 +24693,11 @@ function M.tripContinueInner()
   for _, t in ipairs(T.targets) do
     if tonumber(t) == here then
       M.trip = nil
+      if T.manualGoal then
+        M.finishRoute("Stopped", "Manual travel required")
+        M.log("<oven_minus>   ⚠ " .. M.manualApproaches[T.manualGoal].warning .. "<reset>")
+        return
+      end
       if T.goalName and M.lastRoute then M.lastRoute.target = here end
       M.notifyWalk("arrived")
       if T.arrived then T.arrived(here) end
@@ -24805,7 +24841,7 @@ function M.tripContinueInner()
   pcall(function()
     local shown = { leg }
     for i = 2, #plan.legs do shown[#shown + 1] = plan.legs[i] end
-    local route = M.planLines({ legs = shown, cost = plan.cost, gold = plan.gold }, true)
+    local route = M.planLines({ legs = shown, cost = plan.cost, gold = plan.gold, manualGoal = T.manualGoal }, true)
     T.routeDone = T.routeDone or {}
     if T.routeTo == here and T.route then T.routeDone[#T.routeDone + 1] = T.route[1] end
     local open = not T.route

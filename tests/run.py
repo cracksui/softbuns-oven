@@ -5667,6 +5667,49 @@ def route_barrier_keeps_the_goal_and_handles_the_doorway():
 
 
 @test
+def garden_partial_route_warns_and_keeps_the_quest_destination():
+    o = Oven()
+    o.lua("""
+      MAPSTUB({[61967] = {}, [73290] = {}, [73313] = {}})
+      sbo.mapRoom = 61967
+      sbo.placeLabel = function() return "Xaventry" end
+      getRoomName = function(id) return "Room " .. id end
+      sbo.recallToAsk = function() return false end
+      sbo.worldgateCells = function() return nil, nil, 0 end
+      sbo.routeJob = {}
+      local calls = {}
+      sbo.callTripPlanner = function(here, targets, used)
+        calls[#calls + 1] = { targets[1], used.barriers }
+        if targets[1] == 73290 then
+          return true, { legs = {{kind = "walk", from = here, to = 73290, n = 12}}, cost = 12, gold = 0 }
+        end
+        return true
+      end
+      local output = {}
+      sbo.log = function(line) output[#output + 1] = line end
+      sbo.goToInner({73313}, function() error("the quest has not been reached") end)
+      assert(calls[1][1] == 73313 and calls[2][2] and calls[3][1] == 73290)
+      local ask = assert(sbo.goAsk)
+      assert(not sbo.trip and ask.id[1] == 73290 and ask.plan.manualGoal == 73313)
+      assert(output[#output - 1]:find("<oven_minus>   ⚠ Partial route", 1, true))
+      assert(output[#output]:find("y to go", 1, true))
+      sbo.goAsk = nil
+      local continue = sbo.tripContinue
+      sbo.tripContinue = function() end
+      sbo.tripStart(ask.id, ask.approval, ask.lines, ask.arrived, ask.goalName, ask.plan)
+      sbo.tripContinue = continue
+      sbo.mapRoom = 73290
+      sbo.tripContinueInner()
+      assert(not sbo.trip and sbo.lastRoute.status == "Stopped" and sbo.lastRoute.target == 73313)
+      assert(output[#output]:find("Manual", 1, true) or output[#output]:find("Partial route", 1, true))
+      sbo.busyWhy = function() end
+      sbo.goTo = function(target) RESUME_TARGET = target end
+      sbo.goResume()
+      assert(RESUME_TARGET == 73313)
+    """)
+
+
+@test
 def map_exit_manager_adds_and_removes_exact_edges():
     o = Oven()
     o.lua("""
