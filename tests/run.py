@@ -5112,48 +5112,6 @@ def quest_mark_reveals_local_room_from_world_map():
 
 
 @test
-def quest_go_link_resumes_only_the_stopped_destination():
-    o = Oven()
-    o.lua("""
-      MAPSTUB({[73290] = {}, [73313] = {}, [73314] = {}})
-      getRoomName = function(id) return "Room " .. id end
-      local quest = {phases = {{n = 1, text = "Journey to the Garden."}, {n = 2, text = "Journey elsewhere.", done = true}}}
-      sbo.quests["632"] = quest
-      sbo.gmcpQuestRoom = function(_, n) return n == 1 and 73313 or 73314 end
-      sbo.questHud = {}
-      local draws = 0
-      sbo.drawQuestTracker = function() draws = draws + 1 end
-      sbo.drawTripPanel = function() end
-      sbo.lastRoute = {target = 73313}
-      sbo.finishRoute("Stopped", "stopped to heal")
-      assert(draws == 1)
-      local html, _, acts = sbo.questCardHtml("632", quest)
-      local resume
-      for i, act in pairs(acts) do
-        if act.canMark and act.n == 1 then
-          assert(act.resumeRoom == 73313 and html[i]:find("Resume ▸", 1, true))
-          resume = act
-        elseif act.canMark then
-          assert(not act.resumeRoom and html[i]:find("go ▸", 1, true))
-        end
-      end
-      assert(resume)
-      sbo.goResume = function() RESUMED = true end
-      sbo.mapMarkRoute = function(room) MARKED = room end
-      sbo.questAct(resume)
-      assert(RESUMED)
-      RESUMED, resume.markOnly = nil, true
-      sbo.questAct(resume)
-      assert(MARKED == 73313 and not RESUMED)
-      sbo.tripContinue = function() end
-      sbo.tripStart({73313})
-      assert(draws == 2)
-      html = sbo.questCardHtml("632", quest)
-      assert(not table.concat(html):find("Resume ▸", 1, true))
-    """)
-
-
-@test
 def walk_pauses_for_healing_in_the_clear_and_can_resume():
     for clicked in (False, True):
         o = Oven()
@@ -10710,6 +10668,24 @@ def prompt_stop_appears_for_cancelable_activity():
       sbo.goAsk = {}
       timers[sbo.barStopTimer][2]()
       assert(button.shown and sbo.bar.html:find("GO: ", 1, true) and sbo.bar.html:find("awaiting confirmation", 1, true))
+      local buttonX, buttonY = stopX, stopY
+      sbo.goAsk = nil
+      sbo.lastRoute = { target = 73313 }
+      sbo.finishRoute("Stopped", "stopped to heal")
+      timers[sbo.barStopTimer][2]()
+      assert(button.shown and button.text == "Resume" and stopX == buttonX and stopY == buttonY)
+      sbo.goResume = function() RESUME_TARGET = sbo.lastRoute.target; sbo.goAsk = {} end
+      button.click()
+      assert(RESUME_TARGET == 73313)
+      timers[sbo.barStopTimer][2]()
+      assert(button.text == "Stop")
+      sbo.goAsk = nil
+      sbo.lastRoute.status = "Arrived"
+      timers[sbo.barStopTimer][2]()
+      assert(not button.shown)
+      sbo.walk = {}
+      timers[sbo.barStopTimer][2]()
+      assert(button.shown and button.text == "Stop")
       local refresh = sbo.barStopTimer
       sbo.showBar(false)
       assert(not button.shown and not timers[refresh])
