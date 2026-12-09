@@ -2744,6 +2744,16 @@ def eqdb_list_and_lookup():
       assert(HISTORY:find("EQDB search history", 1, true))
       assert(HISTORY:find("eqdb wear legs levels 40 60", 1, true))
     """)
+    o.lua('sbo.eqdbNoteSend("eqdb wear neck levels 100 240")')
+    assert not ln("0")
+    assert not ln("No results found for that query.")
+    eq(o.ev("sbo.eqdbBarSegs()[2][2]"), "10:00", "zero results still spends the cooldown")
+    eq(o.ev('#sbo.dbGet("eqdb:history")'), 2, "zero-result search is recorded")
+    o.lua('T0 = T0 + 20; sbo.eqdbNoteSend("eqdb wear neck levels 100 240")')
+    o.feed("You can reference the equipment database in 09:48.")
+    eq(o.ev("sbo.eqdbBarSegs()[2][2]"), "9:48", "server cooldown overrides the local estimate")
+    eq(o.ev('#sbo.dbGet("eqdb:history")'), 2, "rejected retry is not recorded")
+    eq(o.ev('sbo.dbGet("eqdb:ready-at") - T0'), 588, "server deadline survives reload")
     # clicking a result: the page is read like a look, and the item is known from then on
     o2 = Oven()
     robe = ["Item 'a black monk's robe' is type armor, alignment 0, made of cloth (in (new) condition),[EQDB]",

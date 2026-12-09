@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.299"
+M.version = "1.99.300"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -8562,22 +8562,33 @@ end
 
 -- one line of eqdb's reply: true if it was handled (nothing more to do with it)
 function M.eqdbLine(l)
-  if not M.eqdbAt or os.time() - M.eqdbAt > 30 then return false end
   local t = trim(l)
+  local minutes, seconds = t:match("^You can reference the equipment database in (%d+):(%d%d)%.$")
+  if minutes and tonumber(seconds) < 60 then
+    local readyAt = os.time() + tonumber(minutes) * 60 + tonumber(seconds)
+    M.dbSet("eqdb:ready-at", readyAt)
+    M.startEqdbCooldown(readyAt)
+    M.eqdbAt = nil
+    return false
+  end
+  if not M.eqdbAt or os.time() - M.eqdbAt > 30 then return false end
   local rn, rname = l:match("^(%d+)%s+(.-)%s*$")
   if rn and rname ~= "" then M.eqdbNames = M.eqdbNames or {}; M.eqdbNames[tonumber(rn)] = rname end
   if t:match("^%-+ %d+ results? %-+$") or t:match("^%-+ Terminating at %d+ results %-+$") then
     tempTimer(0.5, function() pcall(M.eqdbOffer) end)   -- after the links' events
   end
   local what = t:match("^%-%-%- Searching for (.-) %-%-%-$")
-  if what and not M.eqdbAccepted then
+  local empty = t == "No results found for that query."
+  if (what or empty) and not M.eqdbAccepted then
     M.eqdbAccepted = true
     local history = M.dbGet("eqdb:history") or {}
     local at = os.time()
-    history[#history + 1] = { at = at, command = M.eqdbCommand or ("eqdb · " .. what) }
+    history[#history + 1] = { at = at, command = M.eqdbCommand or ("eqdb · " .. (what or "no results")) }
     M.dbSet("eqdb:history", history)
+    M.dbSet("eqdb:ready-at", at + 600)
     M.startEqdbCooldown(at + 600)
   end
+  if empty then M.eqdbAt = nil; return false end
   if not M.cfg.enabled then return false end   -- sbo off: the game's text as it is
   if what then
     restyle("── eqdb: " .. what:gsub("^between ", "") .. " " .. string.rep("─", 30), C.title)
@@ -16254,7 +16265,7 @@ function M.onLineWork()
   elseif M.recallPending and line:find("considered cross-zone", 1, true) then
     pcall(M.gohallRefused)
   end
-  if M.eqdbAt and not cap then
+  if not cap and (M.eqdbAt or line:find("You can reference the equipment database in ", 1, true)) then
     local okE, done = pcall(M.eqdbLine, line)
     if okE and done then pcall(M.recordLine, line, false); return end
   end
@@ -33010,8 +33021,12 @@ function M.init()
   }
   for _, h in ipairs(M.gmcpHandlersList()) do M.handlers[#M.handlers + 1] = h end
   M.loadItems()
-  local eqdbHistory = M.dbGet("eqdb:history") or {}
-  if eqdbHistory[#eqdbHistory] then M.startEqdbCooldown(eqdbHistory[#eqdbHistory].at + 600) end
+  local eqdbReady = M.dbGet("eqdb:ready-at")
+  if not eqdbReady then
+    local history = M.dbGet("eqdb:history") or {}
+    if history[#history] then eqdbReady = history[#history].at + 600 end
+  end
+  if eqdbReady then M.startEqdbCooldown(eqdbReady) end
   M.gmcpCatchUp()
   M.handlers[#M.handlers + 1] = registerAnonymousEventHandler("sysWindowResizeEvent", function() M.layoutBar(); pcall(M.drawBar); pcall(M.layoutQuestHud) end)
   -- after a connect, once other UI packages have rearranged things: your panels back where you had them
