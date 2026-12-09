@@ -2716,7 +2716,7 @@ def eqdb_list_and_lookup():
       replace = function(t) R[#R+1] = t end; deselect = function() end; resetFormat = function() end
       FG = 0; setFgColor = function() FG = FG + 1 end
       GAG = 0; deleteLine = function() GAG = GAG + 1 end""")
-    o.lua("sbo.eqdbNoteSend('eqdb wear legs levels 40 60')")
+    o.lua("T0 = os.time(); os.time = function() return T0 end; sbo.eqdbNoteSend('eqdb wear legs levels 40 60')")
     def ln(text):
         o.L.globals().line = text
         return o.ev("sbo.eqdbLine")(text)
@@ -2729,6 +2729,11 @@ def eqdb_list_and_lookup():
     assert ln("---------- Terminating at 100 results ----------") and "narrow the search" in o.ev("R[2]")
     # done: lines after it are someone else's
     assert not ln("53   something said in a channel")
+    eq(o.ev("sbo.eqdbBarSegs()[2][2]"), "10:00", "accepted search starts the countdown")
+    o.lua('T0 = T0 + 61; sbo.eqdbNoteSend("eqdb wear legs levels 40 60")')
+    eq(o.ev("sbo.eqdbBarSegs()[2][2]"), "8:59", "typing a retry does not restart the countdown")
+    o.lua("T0 = T0 + 539")
+    eq(o.ev("sbo.eqdbBarSegs()[2][2]"), "ready", "countdown expires")
     # clicking a result: the page is read like a look, and the item is known from then on
     o2 = Oven()
     robe = ["Item 'a black monk's robe' is type armor, alignment 0, made of cloth (in (new) condition),[EQDB]",
@@ -6592,6 +6597,8 @@ def raw_upgrades_list_all_positive_deltas_and_annwn_sources():
       armor("worn plate", "on the body", 22, 150)
       armor("worn cap", "on the head", 5, 150)
       armor("a bad plate", "on the body", 21, 150)
+      sbo.remember({name = "an archon-only plate", type = "armor", worn = "on the body", ar = 100, level = 150,
+        extra = {{"Requires", {{"white", "archon-level greater than or equal to 61"}}}}})
       armor("a better cap", "on the head", 99, 150)
       armor("a future plate", "on the body", 28, 241)
       for i = 1, 17 do armor("a greater plate " .. i, "on the torso", 22 + i, 155) end
@@ -6631,6 +6638,7 @@ def raw_upgrades_list_all_positive_deltas_and_annwn_sources():
     text = o.ev("viewText()")
     assert "AR 22 → 39 (+17)" in text and "HP +20" in text and "level 241 required" in text
     assert "a better cap" not in text and "a bad plate" not in text
+    assert "an archon-only plate" not in text and "1 restricted item hidden" in text
     assert "Annwn lookup pending" in text
     assert "a%20greater%20plate%2017" in o.ev("downloads[1][2]")
     last_path = o.ev("downloads[1][1]")
@@ -6721,6 +6729,12 @@ def raw_upgrades_list_all_positive_deltas_and_annwn_sources():
     assert text.index("strong dagger") < text.index("Hook · replacing old hook")
     o.lua("""
       sbo.command("eq upg ar slot torso")
+      assert(viewText():find("an archon-only plate", 1, true))
+      assert(viewText():find("archon-level greater than or equal to 61", 1, true))
+      findAction("[Hide restricted gear]")()
+      if downloads[#downloads][2]:find("archon%-only") then
+        annwnReply([[<h2>Item search results</h2>]])
+      end
       annwnReply([[<h2>Item search results</h2><a href="/item/14">a greater plate 17</a>]])
       annwnReply([[<h2>Item: a greater plate 17</h2>This item can be found in <a href="/area/20">Temple Crypt</a>.<br />]])
     """)

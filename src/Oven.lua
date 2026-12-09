@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.292"
+M.version = "1.99.293"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -7949,7 +7949,8 @@ function M.itemUsable(it, atLevel, restrictionOnly)
       if not what then what, op, val = text:match("^(.-) (greater than) (.+)$") end
       local maxRequirement = restrictionOnly and what == "level" and (op == "less than" or op == "less than or equal to"
         or (op == "equal to" and lvl and tonumber(val) and lvl > tonumber(val)))
-      if what and (not restrictionOnly or what == "race" or maxRequirement) then
+      local archonRequirement = what == "archon-level" or what == "archon level"
+      if what and (not restrictionOnly or what == "race" or archonRequirement or maxRequirement) then
         local have
         if what == "race" then have = c.race and c.race:lower()
         elseif what == "class" then
@@ -7964,7 +7965,7 @@ function M.itemUsable(it, atLevel, restrictionOnly)
           end
         elseif what == "current location" then return false, "only in " .. val
         elseif what == "alignment" then have = tonumber(((M.gmcpGet and M.gmcpGet("char.status")) or {}).align)
-        elseif what == "archon-level" or what == "archon level" then
+        elseif archonRequirement then
           local total = tonumber(c.total)
           have = total and total < 241 and 0 or tonumber(c.archonLevel)
           if have == nil and (c.class or ""):lower() == "archon" then have = tonumber(c.level) end
@@ -8441,7 +8442,10 @@ end
 
 function M.eqdbNoteSend(cmd)
   local c = trim(cmd or ""):lower()
-  if c:match("^eqdb%s") or c == "eqdb" then M.eqdbAt = os.time(); M.eqdbN = 0; M.eqdbHits = {}; M.eqdbNames = {} end
+  if c:match("^eqdb%s") or c == "eqdb" then
+    M.eqdbAt, M.eqdbAccepted, M.eqdbN = os.time(), nil, 0
+    M.eqdbHits, M.eqdbNames = {}, {}
+  end
 end
 
 -- a link the game sent (Mudlet's mxp.send event): while an eqdb list comes in, keep each result's lookup
@@ -8540,8 +8544,12 @@ function M.eqdbLine(l)
   if t:match("^%-+ %d+ results? %-+$") or t:match("^%-+ Terminating at %d+ results %-+$") then
     tempTimer(0.5, function() pcall(M.eqdbOffer) end)   -- after the links' events
   end
-  if not M.cfg.enabled then return false end   -- sbo off: the game's text as it is
   local what = t:match("^%-%-%- Searching for (.-) %-%-%-$")
+  if what and not M.eqdbAccepted then
+    M.eqdbAccepted = true
+    M.startEqdbCooldown()
+  end
+  if not M.cfg.enabled then return false end   -- sbo off: the game's text as it is
   if what then
     restyle("── eqdb: " .. what:gsub("^between ", "") .. " " .. string.rep("─", 30), C.title)
     return true
@@ -11724,6 +11732,24 @@ function M.roomFlagSegs(promptTags)
   return out
 end
 
+function M.startEqdbCooldown()
+  M.eqdbReadyAt = os.time() + 600
+  if M.eqdbBarTimer then killTimer(M.eqdbBarTimer) end
+  M.eqdbBarTimer = tempTimer(1, function()
+    if os.time() >= M.eqdbReadyAt then killTimer(M.eqdbBarTimer); M.eqdbBarTimer = nil end
+    if M.cfg.bar then M.drawBar() end
+  end, true)
+  if M.cfg.bar then M.drawBar() end
+end
+
+function M.eqdbBarSegs()
+  if not M.eqdbReadyAt then return {} end
+  local left = math.max(0, M.eqdbReadyAt - os.time())
+  return { { C.dim, "EQDB " },
+    { left > 0 and C.title or C.plus, left > 0 and ("%d:%02d"):format(math.floor(left / 60), left % 60) or "ready" },
+    { C.dim, " · " } }
+end
+
 function M.barAffectsSegs()
   local counts = M.affectCounts or {}
   local expired, debuffs = counts.expired or 0, counts.debuffs or 0
@@ -11756,6 +11782,9 @@ function M.drawBar()
       d = d .. M.drgb("dim") .. "   " .. M.segsToDecho({affects})[1]
     end
     activity = activity or {}
+    if M.sbar and M.cfg.barTop ~= false and M.eqdbReadyAt then
+      barEcho(M.segsToDecho({ M.eqdbBarSegs() })[1], M.sbar)
+    else addAll(activity, M.eqdbBarSegs()) end
     addAll(activity, M.versionTag())
     barEcho(d, nil, M.segsToDecho({ activity })[1])
     return
@@ -11771,6 +11800,7 @@ function M.drawBar()
   end
   local top = M.cfg.barTop ~= false
   local topSegs = {}
+  addAll(top and topSegs or segs, M.eqdbBarSegs())
   for _, tag in ipairs(p.tags) do
     -- SAFE stays here; Mail, Locker and the like go up top
     local where = (top and tag ~= "SAFE") and topSegs or segs
@@ -32728,6 +32758,7 @@ function M.teardown()
   M.handlers, M.lineTrigger, M.alias = nil, nil, nil
   if M.pollTimer then killTimer(M.pollTimer); M.pollTimer = nil end
   if M.sessTimer then killTimer(M.sessTimer); M.sessTimer = nil end
+  if M.eqdbBarTimer then killTimer(M.eqdbBarTimer); M.eqdbBarTimer = nil end
   if M.mapHandler then killAnonymousEventHandler(M.mapHandler); M.mapHandler = nil end
   if M.mapHoverTimer then killTimer(M.mapHoverTimer); M.mapHoverTimer = nil end   -- (0.16.4's hover)
   if M.mapHoverTip then pcall(function() M.mapHoverTip:hide() end) end
