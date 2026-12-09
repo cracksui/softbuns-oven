@@ -6968,8 +6968,15 @@ def shared_weapon_upgrades_respect_proficiency_and_flag_backstab_loss():
       assert(rows[1].offense.after > rows[1].offense.now and rows[1].losesBackstab)
       assert(sbo.backstabCompatible(sbo.items["piercing sword"]))
       assert(not sbo.backstabCompatible(sbo.items["untrained sword"]))
+      sbo.cfg.window, sbo.cfg.tabs = true, true
+      sbo.tabWindowShow, sbo.tabShow = function() end, function() end
+      local messages = {}
+      sbo.say = function(text) messages[#messages + 1] = text end
       sbo.command("upg all")
       assert(sbo.annwnPage.metric == "all" and sbo.annwnPage.rows[1].losesBackstab)
+      assert(messages[1]:find("Comparing your equipment", 1, true))
+      assert(messages[2]:find("1 upgrade candidate · Upgrades tab", 1, true))
+      assert(messages[2]:find("checking Annwn sources for page 1 (0/1)", 1, true))
     """)
 
 

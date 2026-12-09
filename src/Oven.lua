@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.291"
+M.version = "1.99.292"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -28304,6 +28304,19 @@ local function annwnCached(S, name)
   return saved
 end
 
+local function upgradeSourceProgress(S)
+  local pending, unavailable, total = 0, 0, 0
+  if S.area then return #S.areaPending, S.areaUnavailable, #S.eligible end
+  local first = (S.page - 1) * PAGE_SIZE + 1
+  for i = first, math.min(first + PAGE_SIZE - 1, #S.rows) do
+    local source = annwnCached(S, S.rows[i].item.name)
+    total = total + 1
+    if not source or not source.at and not source.unavailable then pending = pending + 1
+    elseif source.unavailable then unavailable = unavailable + 1 end
+  end
+  return pending, unavailable, total
+end
+
 local itemJobs = {}
 local function itemJob(name)
   for i, job in ipairs(itemJobs) do
@@ -28386,6 +28399,15 @@ annwnNext = function()
   local S = M.annwnPage
   if not S then return end
   if M.cfg.window and M.cfg.tabs and M.tabOn ~= "upgrades" and not M.tabIsOut("upgrades") then return end
+  if S.reportSources then
+    local pending, unavailable = upgradeSourceProgress(S)
+    if pending == 0 then
+      S.reportSources = nil
+      local scope = S.area and "this area" or ("page " .. S.page)
+      M.say(("Upgrades: source lookups finished for %s%s."):format(scope,
+        unavailable > 0 and (" · " .. unavailable .. " unavailable") or ""))
+    end
+  end
   if S.dirty and M.cfg.window and M.cfg.tabs then return M.showUpgrades() end
   if S.area then
     for _, name in ipairs(S.areaPending) do
@@ -28797,11 +28819,12 @@ local function makePage(S, width)
       end
     end
   end
-  for i = first, last do
-    local source = annwnCached(S, S.rows[i].item.name)
-    if not source or not source.at and not source.unavailable then
-      out[#out + 1] = { { C.dim, "Annwn lookup pending for this page" } }
-      break
+  if not S.area then
+    local pending, unavailable, total = upgradeSourceProgress(S)
+    if pending > 0 then
+      out[#out + 1] = { { C.dim, ("Annwn lookup pending for this page · %d of %d checked"):format(total - pending, total) } }
+    elseif unavailable > 0 then
+      out[#out + 1] = { { C.flag, ("%d Annwn lookup%s unavailable on this page"):format(unavailable, unavailable == 1 and "" or "s") } }
     end
   end
   local group
@@ -29007,6 +29030,8 @@ function M.rawUpgradeSearch(metric, args)
     end
   end
   if not valid then return M.say("usage: sbo eq upgrades " .. metric .. " [" .. key .. " <" .. (metric == "ar" and "wear slot" or "weapon type") .. ">]") end
+  local announce = metric == "all" and M.cfg.window and M.cfg.tabs
+  if announce then M.say("Comparing your equipment against the item database…") end
   local rows, unread, baselines = M.rawUpgradeRows(metric == "all" and "ar" or metric)
   if metric == "all" then
     local weapons, pending, equipped = M.rawUpgradeRows("damage")
@@ -29018,6 +29043,18 @@ function M.rawUpgradeSearch(metric, args)
   applyFilter(S, filter)
   M.upgradeViews = M.upgradeViews or {}
   M.upgradeViews[metric] = S
+  if announce then
+    local pending, _, total = upgradeSourceProgress(S)
+    local status = ("%d upgrade candidate%s · Upgrades tab"):format(#S.eligible, #S.eligible == 1 and "" or "s")
+    if not next(baselines) then
+      status = "No equipped comparison data · run eq and inspect your gear"
+    elseif pending > 0 then
+      S.reportSources = true
+      status = status .. (" · checking Annwn sources %s (%d/%d)"):format(
+        S.area and "for this area" or "for page 1", total - pending, total)
+    end
+    M.say(status)
+  end
   draw(S)
 end
 end)() end
