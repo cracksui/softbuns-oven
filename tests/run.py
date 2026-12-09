@@ -10992,14 +10992,51 @@ def combat_aligned_attributes_delayed_hp_without_splitting_mixed_damage():
     o.feed("<1000hp 500sp 200st>")
     o.lua("runTimers()")
     opening, pending, delayed, mixed, reading = list(o.ev("OUT").values())
-    assert "100%" in opening and "100%  Baron Rothchild  (last seen)" in pending
-    assert "Since last HP reading" in delayed and "-27% : lay out" in delayed and "73% -27%" in delayed
+    assert "100%" in opening and "--%  Baron Rothchild" in pending and "last seen" not in pending
+    assert "Since last HP reading" not in delayed and "-27% : lay out" in delayed and "73% -27%" in delayed
+    assert delayed.count("You:") == 1
     assert "~45% : pierce x3/1" in mixed and "~43% : kick" in mixed
     assert o.ev("CRIT_GOLD")
     assert "HIT :" not in mixed
-    assert "Since last HP reading" in reading and "You:    -25%" in reading and "48% -25%" in reading
-    assert "~45% : pierce x3/1" in reading and "~43% : kick" in reading
-    assert "-25% :" not in reading and "HIT :" not in reading
+    assert reading == "⚔ " + o.ev("sbo.enemyBar(48, 8)") + " 48% -25%  Baron Rothchild"
+    assert "You:" not in reading and "-25% :" not in reading
+
+
+@test
+def combat_aligned_condenses_confirmed_formation_activity():
+    o = Oven()
+    o.lua("""
+      sbo.cfg.combatAligned = true
+      OUT, GAGGED = {}, {}
+      sbo.combatEcho = function(segs)
+        local text = {}
+        for _, seg in ipairs(segs) do text[#text + 1] = seg[2] end
+        OUT[#OUT + 1] = table.concat(text)
+      end
+      deleteLine = function() GAGGED[#GAGGED + 1] = line end
+    """)
+    boss = "The Head Councilman"
+    prompt = "([49%]Visage)<2397hp 1949sp 762st>"
+    o.feed(prompt)
+    o.lua('sbo.live.target = {name = "the Head Councilman", pct = 10}')
+    o.feed("You fail to hit the Head Councilman with your first attack.", prompt)
+    o.lua('sbo.live.target = {name = "the Head Councilman", pct = 2}')
+    ally = boss + " is cut on the torso with Visage's slash causing heavy damage."
+    struck = "Visage is cut on the head by the Head Councilman's slash causing modest damage."
+    unrelated = boss + " is cut on the torso with a guard's slash causing heavy damage."
+    o.feed(ally, ally, struck, "Visage carefully sidesteps out of the way of the Head Councilman's first attack.",
+           unrelated, boss + " is jabbed on the arm with your pierce causing great damage.",
+           boss + " is barely clinging to life.", prompt)
+    o.feed(boss + " is jabbed on the arm with your pierce causing great damage.",
+           boss + " is barely clinging to life.", prompt)
+    o.lua('runTimers()')
+    _, two, three = list(o.ev("OUT").values())
+    assert "Visage: dealt ~48% slash x2 · took ~35% slash, DODGE attack" in two, two
+    assert "~52% : pierce" in two and "-8% : pierce" not in two, two
+    assert "2% -8%" in two and "last seen" not in two, two
+    assert three.splitlines()[-1] == "⚔ The Head Councilman is barely clinging to life.", three
+    gagged = list(o.ev("GAGGED").values())
+    assert ally in gagged and struck in gagged and unrelated not in gagged
 
 
 @test

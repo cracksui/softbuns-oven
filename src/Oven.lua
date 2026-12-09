@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.283"
+M.version = "1.99.284"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -12579,15 +12579,36 @@ do
     end
   end
 
-  local function appendHealth(out, prefix, pct, change, name)
+  local function appendHealth(out, prefix, pct, change, name, alive)
     out[#out + 1] = { C.dim, prefix .. "⚔ " }
     if pct then
-      out[#out + 1] = { hpCol(pct), M.enemyBar(pct, 8) .. string.format(" %d%%", pct) }
+      local percent = pct == 0 and alive and " <1%" or string.format(" %d%%", pct)
+      out[#out + 1] = { hpCol(pct), M.enemyBar(pct, 8) .. percent }
       M.combatHpChange({ drop = change and -change }, out)
     else
       out[#out + 1] = { C.dim, "--%" }
     end
     if name then out[#out + 1] = { C.item, "  " .. name } end
+  end
+
+  local function renderAlly(out, ally)
+    if not ally then return end
+    out[#out + 1] = { C.item, "\n" .. ally.name .. ": " }
+    local sides = {{ "dealt ", ally.dealt }, { "took ", ally.took }}
+    for i, side in ipairs(sides) do
+      local hits = damageCells(groupedHits(side[2]))
+      if #hits > 0 then
+        out[#out + 1] = { C.dim, (i == 2 and #ally.dealt > 0 and " · " or "") .. side[1] }
+        for j, hit in ipairs(hits) do
+          if j > 1 then out[#out + 1] = { C.dim, ", " } end
+          out[#out + 1] = { hit.damageWord and C.minus or resultColor(hit.result), hit.result }
+          local label = M.combatCellName(hit.name, hit.count, NAME_WIDTH, hit.crits)
+          local crit = (hit.crits or 0) > 0 and tostring(hit.crits)
+          out[#out + 1] = { C.text, " " .. (crit and label:sub(1, #label - #crit) or label) }
+          if crit then out[#out + 1] = { C.title, crit } end
+        end
+      end
+    end
   end
 
   function M.alignedCombatSegments(round, width)
@@ -12601,21 +12622,36 @@ do
     local available = (width or columns("main")) - PREFIX_WIDTH - 1
     local nameWidth = math.max(8, math.min(NAME_WIDTH, available - (CELL_WIDTH - NAME_WIDTH)))
     local perLine = math.max(1, math.floor(available / (CELL_WIDTH - NAME_WIDTH + nameWidth)))
+    local attributed = round.interval and round.damage and #round.damage.hits == 1
+      and not round.damage.uncertain and round.damage.hits[1].delta and round.damage.hits[1]
+    local you = groupedHits(round.you)
+    if attributed then
+      for i = #you, 1, -1 do
+        if you[i].name == attributed.name and (you[i].result == "HIT" or you[i].result == "CRIT") then
+          table.remove(you, i)
+        end
+      end
+      table.insert(you, 1, attributed)
+    elseif round.damage and not round.interval then
+      attachDamage(you, round.damage)
+    end
     if not round.healthUpdate then
-      renderSide(out, "Enemy:", round.yourChange, groupedHits(round.enemy), nameWidth, perLine)
+      if #round.enemy > 0 or (round.yourChange or 0) ~= 0 then
+        renderSide(out, "Enemy:", round.yourChange, groupedHits(round.enemy), nameWidth, perLine)
+      end
       for _, warning in ipairs(round.warnings) do
         out[#out + 1] = { "magenta", "\n" .. string.rep(" ", PREFIX_WIDTH + 2) .. warning }
       end
-      local you = groupedHits(round.you)
-      if round.damage and not round.interval then attachDamage(you, round.damage) end
-      renderSide(out, "You:", not round.interval and round.enemyChange or nil, you, nameWidth, perLine)
     end
-    if round.interval then
-      out[#out + 1] = { C.dim, (round.healthUpdate and "" or "\n") .. "  Since last HP reading" }
-      renderSide(out, "You:", round.enemyChange, round.damage.hits, nameWidth, perLine)
+    local youChange = (attributed or (not round.interval and not round.sharedDamage)) and round.enemyChange or nil
+    if #you > 0 or (youChange or 0) ~= 0 then renderSide(out, "You:", youChange, you, nameWidth, perLine) end
+    renderAlly(out, round.ally)
+    if round.pct == nil and round.condition then
+      out[#out + 1] = { C.dim, "\n⚔ " }
+      out[#out + 1] = { C.item, round.condition }
+    else
+      appendHealth(out, #out > 0 and "\n" or "", round.pct, round.enemyChange, round.name, round.condition and not round.ended)
     end
-    appendHealth(out, "\n", round.pct, round.enemyChange, round.name)
-    if round.lastSeen then out[#out + 1] = { C.dim, "  (last seen)" } end
     return out
   end
 
@@ -12666,14 +12702,44 @@ do
     R.name, R.key = R.name or actor, R.key or key
   end
 
+  local conditions = {
+    ["in terrible condition"] = true, ["vomiting blood"] = true, ["in perfect health"] = true,
+    ["barely clinging to life"] = true, ["some very significant wounds and scratches"] = true,
+    ["some significant wounds"] = true, ["several minor wounds and bruises"] = true,
+    ["several minor scratches"] = true, ["pales visibly as death nears"] = true,
+    ["looks pretty beaten up"] = true,
+  }
+
+  local function formationHit(text, ally, opponent)
+    if not ally or not opponent or ally:lower() == opponent then return end
+    local plain, crit = text:gsub(" %[CRIT%]$", "")
+    local victim, actor, kind, amount = plain:match("^(.-) is .- with (.-)'s (.-) causing (.-) damage[.!]+$")
+    if not victim then victim, actor, kind, amount = plain:match("^(.-) is .- by (.-)'s (.-) causing (.-) damage[.!]+$") end
+    local key = ally:lower()
+    local direction
+    if victim and actor then
+      if victim:lower() == opponent and actor:lower() == key then direction = "dealt"
+      elseif victim:lower() == key and actor:lower() == opponent then direction = "took" end
+    end
+    if direction then
+      return direction, { name = kind, amount = amount, count = 1, result = crit > 0 and "CRIT" or "HIT" }
+    end
+    victim, actor = plain:match("^(.-) %a+ sidesteps out of the way of (.-)'s %a+ attack%.$")
+    if victim and victim:lower() == key and actor:lower() == opponent then
+      return "took", { name = "attack", count = 1, result = "DODGE" }
+    end
+  end
+
   function M.alignedCombatLine(text, prompt)
     if not M.cfg.enabled or not M.cfg.combatAligned then return end
     local S = M.alignedCombat
     if not S then S = {}; M.alignedCombat = S end
     if prompt then
-      local hp
-      for _, v in ipairs(M.parsePrompt(text).vals) do if v[1] == "hp" then hp = v[2]; break end end
+      local hp, parsed = nil, M.parsePrompt(text)
+      for _, v in ipairs(parsed.vals) do if v[1] == "hp" then hp = v[2]; break end end
       if not hp then return end
+      S.ally = parsed.group and parsed.group.name or nil
+      if S.ally and (S.ally == "" or S.ally:lower() == tostring(M.characterName or ""):lower()) then S.ally = nil end
       local previousHP = S.hp
       local R, target = S.pending, M.live.target
       local freshTarget = target ~= S.target
@@ -12694,9 +12760,10 @@ do
         return
       end
       if S.ended or S.room ~= room or not S.at or at - S.at > 10 or S.key ~= R.key then
-        S.number, S.pct, S.enemyCrits, S.yourCrits, S.damage = 0, nil, 0, 0, nil
+        S.number, S.pct, S.enemyCrits, S.yourCrits, S.damage, S.condition = 0, nil, 0, 0, nil, nil
       end
       S.number, S.room, S.at, S.key, S.ended = S.number + 1, room, at, R.key, R.ended or R.playerSlain
+      S.name = R.name
       S.enemyCrits = S.enemyCrits + (R.enemyCrits or 0)
       S.yourCrits = S.yourCrits + (R.yourCrits or 0)
       R.number, R.enemyCrits, R.yourCrits = S.number, S.enemyCrits, S.yourCrits
@@ -12714,14 +12781,19 @@ do
       end
       if not R.multiple then
         noteDamage(S, R.you, R.number)
+        if R.ally and #R.ally.dealt > 0 then
+          S.damage = S.damage or { byName = {}, hits = {}, first = R.number }
+          S.damage.uncertain, S.damage.shared = true, true
+        end
         local pct = (R.ended and 0) or R.pct or (matchingReading == R.key and target.pct) or nil
         if pct then
           R.pct = pct
           R.enemyChange, R.damage = observeHealth(S, pct)
           R.interval = R.damage and R.damage.first < R.number
-        elseif S.pct then
-          R.pct, R.lastSeen = S.pct, true
+          R.sharedDamage = R.damage and R.damage.shared
         end
+        S.condition = R.condition or (pct == nil and S.condition or nil)
+        R.condition = S.condition
       else
         R.name, S.pct, S.damage = nil, nil, nil
       end
@@ -12735,16 +12807,32 @@ do
       if pending then pending.playerSlain = true end
       return
     end
+    local target = M.live.target
+    local active = S.key and not S.ended and S.room == M.currentRoom() and now() - S.at <= 10
+    local opponent = pending and pending.key or (active and S.key)
+      or (target and target ~= S.target and target.name and target.name:lower())
+    local allySide, allyHit = formationHit(text, S.ally, opponent)
+    if allySide then
+      if not pending then
+        pending = { enemy = {}, you = {}, warnings = {}, key = opponent,
+          name = active and S.name or target and target.name }
+        S.pending = pending
+      end
+      local ally = pending.ally or { name = S.ally, dealt = {}, took = {} }
+      pending.ally = ally
+      ally[allySide][#ally[allySide] + 1] = allyHit
+      return true
+    end
+    local conditionActor, condition = text:match("^(.+) is (.-)%.$")
+    if not conditionActor then conditionActor, condition = text:match("^(.+) has (.-)%.$") end
+    if conditionActor and conditions[condition] and conditionActor:lower() == opponent then
+      if pending then pending.condition = text; return true end
+      if active and text == S.condition then return true end
+    end
+    if active and text == "You begin to slit, but get confused about how it works halfway through." then
+      if pending then pending.warnings[#pending.warnings + 1] = "Slit throat failed"; return true end
+    end
     if pending and pending.key then
-      local actor, condition = text:match("^(.+) is (.-)%.$")
-      if not actor then actor, condition = text:match("^(.+) has (.-)%.$") end
-      local target = M.live.target
-      local measured = pending.pct or (target and target ~= S.target and target.name
-        and target.name:lower() == pending.key and target.pct)
-      if measured and actor and actor:lower() == pending.key
-          and (condition == "in terrible condition" or condition == "vomiting blood" or condition == "in perfect health"
-            or condition == "some very significant wounds and scratches" or condition == "some significant wounds"
-            or condition == "several minor wounds and bruises" or condition == "several minor scratches") then return true end
       local engaged = text:match("^You enter into combat with (.+)%.$")
       if engaged and engaged:lower() == pending.key then return true end
       if pending.ended then
@@ -12768,7 +12856,12 @@ do
       return
     end
     local side, actor, name, result, amount, keep = attack(text)
+    if not side and (pending or active) then
+      local blocked = text:match("^You catch (.-) on .- shield.-%.$")
+      if blocked and opponent then side, actor, name, result = "enemy", (pending and pending.name) or S.name or opponent, blocked, "BLOCK" end
+    end
     local casting = not side and (text:match("^(.+) begins casting a spell%.%.%.$")
+      or text:match("^(.+) has completed %a+ casting%.$")
       or text:match("^Hidden in the shadows, (.+) prepares to strike you%.$"))
     local R = S.pending
     if casting then
@@ -15916,7 +16009,8 @@ function M.onLineWork()
   local prompt = isPromptLine()
   pcall(M.recordLine, line, prompt)
   if M.cfg.combatAligned then
-    local ok, compact = pcall(M.alignedCombatLine, line, prompt)
+    local combatPrompt = prompt or line:match("^%s*%(%[%d+%%%][^)]*%)%s*<[^>]*%d[^>]*>%s*$")
+    local ok, compact = pcall(M.alignedCombatLine, line, combatPrompt)
     if ok and compact then pcall(deleteLine) end
   end
   if line:find("some progress towards improving", 1, true) or line:find("You have become more learned at", 1, true) then
