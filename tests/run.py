@@ -6618,9 +6618,9 @@ def raw_upgrades_list_all_positive_deltas_and_annwn_sources():
       weapon("weak hook", "hook", 85, 45)
       sbo.eqNames = {"worn plate", "worn cap", "old hook"}
       local show = sbo.showSegmentPage
-      sbo.showSegmentPage = function(pg, lines, links)
+      sbo.showSegmentPage = function(pg, lines, links, keepScroll)
         if pg == sbo.upgradePg then UPROWS, UPLINKS = lines, links end
-        show(pg, lines, links)
+        show(pg, lines, links, keepScroll)
       end
       function findAction(text)
         for _, row in ipairs(UPROWS) do
@@ -6718,11 +6718,19 @@ def raw_upgrades_list_all_positive_deltas_and_annwn_sources():
       assert(DEST == "Kaine's opponent")
     """)
     eq(o.ev("OPENED"), "https://annwn.info/item/4321", "confirmed item link")
-    o.lua('findAction("[Details]")()')
-    eq(o.ev("sbo.tabOn"), "upgrades", "details stays in Upgrades")
-    assert "new hook" in o.ev("viewText()")
-    o.lua('findAction("[Back to upgrades]")()')
-    assert o.ev("sbo.annwnPage.filter") == "hook"
+    o.lua("""
+      sbo.cfg.tabAuto = true
+      local scroll, rows, page = sbo.upgradePg.scroll, UPROWS, sbo.annwnPage.page
+      findAction("[Details]")()
+      assert(sbo.tabOn == "upgrades" and UPROWS == rows and sbo.upgradePg.scroll == scroll)
+      assert(sbo.annwnPage.page == page and sbo.annwnPage.filter == "hook")
+      local details = sbo.viewHist[sbo.viewPos].lines
+      assert(table.concat(sbo.segsToDecho(details)):find("new hook", 1, true))
+      assert(sbo.viewStale and sbo.tabNew.view)
+      sbo.tabShow("view")
+      sbo.tabShow("upgrades")
+      assert(sbo.upgradePg.scroll == scroll and sbo.annwnPage.page == page)
+    """)
     o.lua('sbo.command("eq upgrades damage weapon hook")')
     assert "drops from" in o.ev("viewText()") and o.ev("#downloads") == 3
     o.lua('sbo.command("eq upgrades damage weapon dagger")')
@@ -7119,11 +7127,15 @@ def vendor_upgrades_uses_every_candidate():
         end
         report = table.concat(text, "\\n")
       end
-      sbo.viewOut = capture
+      local viewOut = sbo.viewOut
+      sbo.viewOut = function(lines, links, background)
+        if background then return viewOut(lines, links, background) end
+        capture(lines)
+      end
       local show = sbo.showSegmentPage
-      sbo.showSegmentPage = function(pg, lines, links)
+      sbo.showSegmentPage = function(pg, lines, links, keepScroll)
         if pg == sbo.upgradePg then capture(lines) end
-        return show(pg, lines, links)
+        return show(pg, lines, links, keepScroll)
       end
       function vendorAction(label)
         for _, row in ipairs(VENDOR_ROWS) do
@@ -7175,13 +7187,12 @@ def vendor_upgrades_uses_every_candidate():
       assert(sbo.tabOn == "upgrades" and sbo.upgradePg.container == sbo.tabPages.upgrades)
       sbo.tabShow("log")
       sbo.tabShow("upgrades")
+      local scroll, rows = sbo.upgradePg.scroll, VENDOR_ROWS
       vendorAction("[Details]")()
-      assert(sbo.tabOn == "upgrades" and report:find("Divusmors' Clawguards", 1, true))
-      vendorAction("[Back to upgrades]")()
       vendorAction("[Compare]")()
-      assert(sbo.tabOn == "upgrades" and report:find("worn breastplate", 1, true))
-      assert(report:find("Divusmors' Clawguards", 1, true))
-      vendorAction("[Back to upgrades]")()
+      assert(sbo.tabOn == "upgrades" and sbo.upgradePg.scroll == scroll and VENDOR_ROWS == rows)
+      local compare = table.concat(sbo.segsToDecho(sbo.viewHist[sbo.viewPos].lines))
+      assert(compare:find("worn breastplate", 1, true) and compare:find("Divusmors' Clawguards", 1, true))
       vendorAction("[Directions]")()
       assert(sent[#sent] == "vendor where Seller")
       sbo.cfg.tabs = false

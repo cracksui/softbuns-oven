@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.298"
+M.version = "1.99.299"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -5102,7 +5102,7 @@ end
 
 -- lines: decho ("decho") or cecho ("cecho") strings; links: { {text, function}, ... }
 -- rowLinks: { { line = index into lines, fn, hint } } - those lines are clickable where they stand
-function M.pageShow(pg, lines, fmt, links, rowLinks, backgrounds)
+function M.pageShow(pg, lines, fmt, links, rowLinks, backgrounds, keepScroll)
   local font, size, cw, ch = pageFont()
   local cols = M.pageCols(pg)
   -- wrap here (keeping colours) so the page has an exact number of lines and
@@ -5135,7 +5135,7 @@ function M.pageShow(pg, lines, fmt, links, rowLinks, backgrounds)
   local doc = string.format(
     "<div style=\"white-space: pre; font-family: '%s', monospace; font-size: %dpt; color: " .. M.hex("text") .. ";\">%s</div>",
     font, size, table.concat(html, "\n"))
-  if buildPage(pg) == false then return end
+  if (not keepScroll or not pg.scroll) and buildPage(pg) == false then return end
   pg.label:rawEcho(doc)
   -- height: Qt's measurement of the (already wrapped) page, else an estimate
   local lineH = ch * 1.25
@@ -5625,10 +5625,10 @@ function M.logAdd(lines, links)
 end
 -- an Oven report for the Inspector (upgrades, build, compare, map find, marks): in the Inspector,
 -- and on the main screen too while sbo mirror inspector is on (or when there's no window)
-function M.viewOut(lines, links)
+function M.viewOut(lines, links, background)
   if M.cfg.window then
-    M.viewAdd({ lines = lines, links = links or {} })
-    if M.cfg.mirror.view == false then return end
+    M.viewAdd({ lines = lines, links = links or {} }, background)
+    if (background and M.cfg.tabs) or M.cfg.mirror.view == false then return end
   end
   render("main", lines)
 end
@@ -5682,18 +5682,27 @@ function M.viewCols()
 end
 
 M.viewHist = M.viewHist or {}
-function M.viewAdd(entry)
+function M.viewAdd(entry, background)
   local h = M.viewHist
   h[#h + 1] = entry
   while #h > 30 do table.remove(h, 1) end
   M.viewPos = #h
+  if background and M.cfg.tabs then
+    if M.tabOn == "view" or M.tabIsOut("view") then return M.viewShow(true) end
+    M.viewStale = true
+    M.tabNew.view = true
+    if M.tabLabels and M.tabLabels.view then M.tabLabels.view:echo("<center>Inspector •</center>") end
+    return
+  end
   M.viewShow()
 end
 
-function M.viewShow()
+function M.viewShow(background)
   M.viewShown = true
   M.createWindow()
-  if M.cfg.tabs then M.tabWindowShow("view") else M.container:show() end
+  if not background then
+    if M.cfg.tabs then M.tabWindowShow("view") else M.container:show() end
+  end
   local h, pos = M.viewHist, M.viewPos or #M.viewHist
   local e = h[pos]
   if not e then return M.pageShow(M.viewPg, { M.drgb("dim") .. "Nothing baked yet - try eq, i, score or look at an item." }, "decho") end
@@ -5710,13 +5719,14 @@ function M.viewShow()
   if pos < #h then
     links[#links + 1] = { "newer ▶  (" .. (#h - pos) .. " more)", function() M.viewPos = pos + 1; M.viewShow() end }
   end
-  local prev = M.cfg.tabs and tabBegin("view")
+  local switch = M.cfg.tabs and not background
+  local prev = switch and tabBegin("view")
   M.showSegmentPage(M.viewPg, e.lines, links)
-  if M.cfg.tabs then tabEnd("view", prev) end
+  if switch then tabEnd("view", prev) end
   if M.raiseQuestHud then M.raiseQuestHud() end
 end
 
-function M.showSegmentPage(pg, lines, links)
+function M.showSegmentPage(pg, lines, links, keepScroll)
   local rowLinks, backgrounds = {}, {}
   for i, segs in ipairs(lines or {}) do
     backgrounds[i] = segs.bg
@@ -5728,7 +5738,7 @@ function M.showSegmentPage(pg, lines, links)
       col = col + width
     end
   end
-  M.pageShow(pg, segsToDecho(lines or {}), "decho", links, rowLinks, backgrounds)
+  M.pageShow(pg, segsToDecho(lines or {}), "decho", links, rowLinks, backgrounds, keepScroll)
 end
 
 ---------------------------------------------------------------------------
@@ -28717,9 +28727,9 @@ local function upgradeDetailLines(name, width)
   return out
 end
 
-function M.showUpgradeDetails(name)
-  M.viewOut(upgradeDetailLines(name, M.cfg.window and M.viewCols() or columns("main")))
-  if M.cfg.window and M.cfg.tabs then M.tabShow("view") end
+function M.showUpgradeDetails(name, background)
+  M.viewOut(upgradeDetailLines(name, M.cfg.window and M.viewCols() or columns("main")), nil, background)
+  if not background and M.cfg.window and M.cfg.tabs then M.tabShow("view") end
 end
 
 local function upgradeAreaKey(name)
@@ -28839,12 +28849,6 @@ local function applyFilter(S, filter)
 end
 
 local function makePage(S, width)
-  if S and S.detail then
-    local detail = S.detail
-    local out = { { { C.slot, "[Back to upgrades]", action = function() S.detail = nil; draw(S) end } } }
-    addAll(out, detail.old and M.compareLines(detail.old, detail.item, width) or upgradeDetailLines(detail.item.name, width))
-    return out
-  end
   local function mode(label, metric)
     if S and not S.bazaar and S.metric == metric then return { C.title, "[" .. label .. "]" } end
     return { C.slot, label, action = function()
@@ -28997,7 +29001,7 @@ local function makePage(S, width)
     end
     out[#out + 1] = {
       { C.item, pad(S.bazaar and ("For sale " .. item) or item, width - 20) },
-      { C.slot, "[Details]", action = function() S.detail = { item = r.item }; draw(S) end, hint = "Saved stats for " .. name },
+      { C.slot, "[Details]", action = function() M.showUpgradeDetails(name, true) end, hint = "Send saved stats to Inspector" },
       { C.dim, "  " },
       { C.slot, "[Annwn]", action = function()
         local cached = annwnCached(S, name)
@@ -29007,9 +29011,9 @@ local function makePage(S, width)
     local actions = {}
     if r.old then
       actions[#actions + 1] = { { C.slot, "[Compare]", action = function()
-        S.detail = { old = r.old.item, item = r.item }
-        draw(S)
-      end } }
+        local width = M.cfg.window and M.viewCols() or columns("main")
+        M.viewOut(M.compareLines(r.old.item, r.item, width), nil, true)
+      end, hint = "Send comparison to Inspector" } }
     end
     actions[#actions + 1] = { { favorites[name] and C.title or C.slot,
       favorites[name] and "[Remove favorite]" or "[Favorite]", action = function()
@@ -29147,7 +29151,12 @@ function M.showUpgrades()
   if not M.upgradePg then M.upgradePg = M.newPage("ovenUpgrades", parent) end
   local pg = M.upgradePg
   local width = math.min(M.pageCols(pg), 110)
-  M.showSegmentPage(pg, makePage(M.annwnPage, width))
+  local S = M.annwnPage
+  local keepScroll = S and pg.upgradeState == S and pg.upgradePage == S.page
+    and pg.upgradeFilter == S.filter and pg.upgradeArea == S.area and pg.upgradeRestricted == S.showRestricted
+  M.showSegmentPage(pg, makePage(S, width), nil, keepScroll)
+  pg.upgradeState, pg.upgradePage = S, S and S.page
+  pg.upgradeFilter, pg.upgradeArea, pg.upgradeRestricted = S and S.filter, S and S.area, S and S.showRestricted
   annwnNext()
 end
 
