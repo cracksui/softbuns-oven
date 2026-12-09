@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.287"
+M.version = "1.99.288"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -12736,31 +12736,43 @@ do
     if side then return side, { name = kind, count = 1, result = "IMMUN" } end
   end
 
-  function M.alignedCombatLine(text, prompt)
-    if not M.cfg.enabled or not M.cfg.combatAligned then return end
-    local S = M.alignedCombat
+  function M.alignedCombatPrompt(text)
+    local pat = M.promptPattern()
+    return (pat ~= "" and text:match(pat)) or text:match("^%s*%(%[%d+%%%][^)]*%)%s*<[^>]*%d[^>]*>%s*$")
+  end
+
+  function M.alignedCombatLine(text, prompt, replay)
+    if not replay and (not M.cfg.enabled or not M.cfg.combatAligned) then return end
+    local S = replay and replay.state or M.alignedCombat
     if not S then S = {}; M.alignedCombat = S end
+    local target, room, at, character
+    if replay then
+      target, room, at, character = replay.target, replay.room, replay.at, replay.character
+    else
+      target, room, at, character = M.live.target, M.currentRoom(), now(), M.characterName
+    end
+    local function emit(segs, frame)
+      if replay then return replay.emit(segs, frame) end
+      tempTimer(0, function() if M.alignedCombat == S and M.cfg.enabled then M.combatEcho(segs) end end)
+    end
     if prompt then
       local hp, parsed = nil, M.parsePrompt(text)
       for _, v in ipairs(parsed.vals) do if v[1] == "hp" then hp = v[2]; break end end
       if not hp then return end
       S.ally = parsed.group and parsed.group.name or nil
-      if S.ally and (S.ally == "" or S.ally:lower() == tostring(M.characterName or ""):lower()) then S.ally = nil end
+      if S.ally and (S.ally == "" or S.ally:lower() == tostring(character or ""):lower()) then S.ally = nil end
       local previousHP = S.hp
-      local R, target = S.pending, M.live.target
+      local R = S.pending
       local freshTarget = target ~= S.target
       S.pending, S.hp, S.target = nil, hp, target
-      local room, at = M.currentRoom(), now()
       local matchingReading = freshTarget and target and target.name and target.pct ~= nil and target.name:lower()
       if not R then
         if matchingReading and matchingReading == S.key and S.room == room and not S.ended and at - S.at <= 10 then
           local change, ledger = observeHealth(S, target.pct)
           if ledger and change then
-            local segs = M.alignedCombatSegments({
-              number = S.number, enemy = {}, you = {}, warnings = {}, pct = target.pct,
-              name = target.name, enemyChange = change, damage = ledger, interval = true, healthUpdate = true,
-            })
-            tempTimer(0, function() if M.alignedCombat == S and M.cfg.enabled then M.combatEcho(segs) end end)
+            local frame = { number = S.number, key = S.key, enemy = {}, you = {}, warnings = {}, pct = target.pct,
+              name = target.name, enemyChange = change, damage = ledger, interval = true, healthUpdate = true }
+            emit(M.alignedCombatSegments(frame, replay and replay.width), frame)
           end
         end
         return
@@ -12773,8 +12785,13 @@ do
       S.enemyCrits = S.enemyCrits + (R.enemyCrits or 0)
       S.yourCrits = S.yourCrits + (R.yourCrits or 0)
       R.number, R.enemyCrits, R.yourCrits = S.number, S.enemyCrits, S.yourCrits
-      local maxStats = G("char.maxstats")
-      local max = type(maxStats) == "table" and tonumber(maxStats.maxhp) or (M.cfg.maxes and tonumber(M.cfg.maxes.hp))
+      local max
+      if replay then
+        max = replay.maxhp
+      else
+        local maxStats = G("char.maxstats")
+        max = type(maxStats) == "table" and tonumber(maxStats.maxhp) or (M.cfg.maxes and tonumber(M.cfg.maxes.hp))
+      end
       if max and max > 0 and previousHP then
         local endHP = R.playerSlain and 0 or hp
         R.yourChange = math.floor((endHP - previousHP) * 100 / max + 0.5)
@@ -12803,8 +12820,7 @@ do
       else
         R.name, S.pct, S.damage = nil, nil, nil
       end
-      local segs = M.alignedCombatSegments(R)
-      tempTimer(0, function() if M.alignedCombat == S and M.cfg.enabled then M.combatEcho(segs) end end)
+      emit(M.alignedCombatSegments(R, replay and replay.width), R)
       return
     end
     text = trim(text)
@@ -12813,8 +12829,7 @@ do
       if pending then pending.playerSlain = true end
       return
     end
-    local target = M.live.target
-    local active = S.key and not S.ended and S.room == M.currentRoom() and now() - S.at <= 10
+    local active = S.key and not S.ended and S.room == room and at - S.at <= 10
     local opponent = pending and pending.key or (active and S.key)
       or (target and target ~= S.target and target.name and target.name:lower())
     local allySide, allyHit = formationHit(text, S.ally, opponent)
@@ -12853,11 +12868,11 @@ do
     if slain then
       local key = slain:lower()
       if pending and pending.key == key then pending.ended = true
-      elseif not S.ended and S.key == key and now() - S.at <= 10 and S.room == M.currentRoom() then
+      elseif not S.ended and S.key == key and at - S.at <= 10 and S.room == room then
         S.ended = true
         local segs = {}
         appendHealth(segs, "", 0, S.pct and -S.pct, slain)
-        tempTimer(0, function() if M.alignedCombat == S and M.cfg.enabled then M.combatEcho(segs) end end)
+        emit(segs, { number = S.number, key = key, name = slain, ended = true })
       end
       return
     end
@@ -12931,6 +12946,137 @@ do
       return
     end
     return not keep
+  end
+
+  function M.debugCombatReplay(query)
+    query = trim(query or ""):lower()
+    local file = io.open(M.recordFile, "r")
+    if not file then return M.say("no local combat recording · use sbo debug record save") end
+
+    local width = M.cfg.window and M.viewCols() or columns("main")
+    local profileMax = M.cfg.maxes and tonumber(M.cfg.maxes.hp)
+    local replay = { state = {}, width = width, character = M.characterName, maxhp = profileMax }
+    local block, fight, latest, opening
+    local function push(row) block.rows[#block.rows + 1] = row end
+    function replay.emit(segs, frame)
+      block.frame = frame
+      local row = {}
+      for _, seg in ipairs(segs) do
+        local color = seg[1] == "magenta" and C.rare or seg[1]
+        local text, start = seg[2], 1
+        while true do
+          local stop = text:find("\n", start, true)
+          local part = text:sub(start, stop and stop - 1 or #text)
+          if part ~= "" then row[#row + 1] = { color, part } end
+          if not stop then break end
+          push(row)
+          row, start = {}, stop + 1
+        end
+      end
+      if #row > 0 then push(row) end
+    end
+    local function finish()
+      if fight and fight.key:find(query, 1, true) then latest = fight end
+      fight = nil
+    end
+    local function finishBlock()
+      if not block then return end
+      if block.frame then
+        local frame = block.frame
+        local same = fight and frame.key == fight.key and not fight.ended
+          and (frame.playerSlain or (fight.room == block.room and block.at - fight.at <= 10
+            and (frame.healthUpdate or frame.ended or frame.number > fight.number)))
+        if not same then
+          finish()
+          local lead = opening and opening.started == frame.key and opening.room == block.room
+            and block.at - opening.at <= 10 and opening
+          fight = { key = frame.key, name = frame.name or frame.key, room = block.room,
+            rows = lead and lead.rows or {}, tail = {}, started = not not lead or block.started == frame.key,
+            time = lead and lead.time or block.time }
+        end
+        opening = nil
+        addAll(fight.rows, fight.tail)
+        addAll(fight.rows, block.rows)
+        fight.tail, fight.at, fight.number, fight.ended = {}, block.at, frame.number, frame.ended or frame.playerSlain
+        if block.playerSlain then fight.ended = true end
+        if fight.ended then finish() end
+      elseif fight then
+        if block.playerSlain then
+          addAll(fight.rows, fight.tail)
+          addAll(fight.rows, block.rows)
+          fight.ended = true
+          finish()
+        elseif block.room == fight.room and block.at - fight.at <= 10 then
+          addAll(fight.tail, block.rows)
+        else
+          finish()
+        end
+      end
+      if block.started and not block.frame then opening = block end
+      block = nil
+    end
+    for line in file:lines() do
+      local y, mon, d, h, min, sec, room = line:match(
+        "^===== (%d%d%d%d)%-(%d%d)%-(%d%d) (%d%d):(%d%d):(%d%d) | cmd=.* | room=(.*)$")
+      if y then
+        finishBlock()
+        local at = os.time({ year = y, month = mon, day = d, hour = h, min = min, sec = sec })
+        local time = h .. ":" .. min .. ":" .. sec
+        block = { rows = {}, fg = {}, line = 0, time = time, at = at, room = room }
+        replay.room, replay.at = room, at
+      elseif line:sub(1, 5) == "#####" then
+        finishBlock()
+        finish()
+        replay.state, replay.target, replay.maxhp, opening = {}, nil, profileMax, nil
+      elseif block then
+        if line:match("^@gmcp char%.lasttargeted = ") then
+          local name = line:match('%["short_descr"%]%s*=%s*"([^"]+)"')
+          local pct = tonumber(line:match('%["hp_percent"%]%s*=%s*"?(%d+)'))
+          if name and pct then replay.target = { name = name, pct = pct } end
+        elseif line:match("^@gmcp char%.maxstats = ") then
+          replay.maxhp = tonumber(line:match('%["maxhp"%]%s*=%s*"?(%d+)')) or replay.maxhp
+        elseif line:sub(1, 4) == "@fg " then
+          for range, rgb in line:gmatch("([%d%-]+)=(%d+,%d+,%d+)") do
+            local first, last = range:match("^(%d+)%-(%d+)$")
+            first, last = tonumber(first or range), tonumber(last or range)
+            local r, g, b = rgb:match("(%d+),(%d+),(%d+)")
+            local color = { tonumber(r), tonumber(g), tonumber(b) }
+            for n = first, math.min(last, first + 399) do block.fg[n] = color end
+          end
+        elseif line:sub(1, 1) ~= "@" then
+          block.line = block.line + 1
+          local prompt = M.alignedCombatPrompt(line)
+          local engaged = line:match("^You enter into combat with (.+)%.$")
+            or line:match("^You join the melee opposing (.+)%.$")
+            or line:match("^(.+) begins attacking you!$")
+          if engaged then block.started = engaged:lower() end
+          if line == "You have been slain!" then block.playerSlain = true end
+          -- The live log already has the raw line when the summary is emitted at a prompt.
+          local before = #block.rows
+          local hidden = M.alignedCombatLine(line, prompt, replay)
+          if not hidden and trim(line) ~= "" then
+            table.insert(block.rows, before + 1, {{ prompt and C.dim or block.fg[block.line] or C.text, line }})
+          end
+        end
+      end
+    end
+    file:close()
+    finishBlock()
+    finish()
+    if not latest then
+      return M.say(query ~= "" and ("no recorded combat matching '" .. query .. "' in oven_record.txt")
+        or "no verbose combat found in oven_record.txt")
+    end
+    local rows = { header("combat", "", width, "Combat replay · " .. latest.name) }
+    local notes = { "oven_record.txt", "starts " .. latest.time }
+    if not latest.started then notes[#notes + 1] = "opening not confirmed" end
+    if not latest.ended then notes[#notes + 1] = "no confirmed ending in the save" end
+    if profileMax then notes[#notes + 1] = "uses profile max HP where the save has no max HP" end
+    rows[#rows + 1] = {{ C.dim, table.concat(notes, " · ") }}
+    rows[#rows + 1] = {}
+    addAll(rows, latest.rows)
+    if M.cfg.window then return M.viewAdd({ lines = rows, links = {} }) end
+    return M.viewOut(rows, {})
   end
 end
 
@@ -16015,7 +16161,7 @@ function M.onLineWork()
   local prompt = isPromptLine()
   pcall(M.recordLine, line, prompt)
   if M.cfg.combatAligned then
-    local combatPrompt = prompt or line:match("^%s*%(%[%d+%%%][^)]*%)%s*<[^>]*%d[^>]*>%s*$")
+    local combatPrompt = prompt or M.alignedCombatPrompt(line)
     local ok, compact = pcall(M.alignedCombatLine, line, combatPrompt)
     if ok and compact then pcall(deleteLine) end
   end
@@ -29785,6 +29931,8 @@ M.CMDS = {
     { name = "state", desc = "what Oven is busy with, and why it did (or didn't) do things by itself (oven_state.txt)",
       run = function() return M.debugState() end },
     { name = "samples", args = "{on|off}", desc = "log raw output to oven_samples.txt", run = function(r) return legacy("samples " .. r) end },
+    { name = "combat", args = "[{enemy}]", desc = "replay the last matching fight from the local debug record",
+      run = function(r) return M.debugCombatReplay(r) end },
     { name = "record", args = "{start [minutes] | stop | save [note]}", desc = "record game output to oven_record.txt",
       run = function(r)
         local v, rest = r:match("^(%S*)%s*(.-)$")

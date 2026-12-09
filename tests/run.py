@@ -11094,6 +11094,62 @@ def combat_aligned_saved_fight_replays():
 
 
 @test
+def debug_combat_replays_a_local_save_in_isolation():
+    o = Oven()
+    o.lua("""
+      sbo.cfg.window = true
+      sbo.cfg.combatAligned = false
+      sbo.viewCols = function() return 100 end
+      sbo.viewAdd = function(entry) REPLAY = entry.lines end
+      sbo.live.target = {name = "current live opponent", pct = 91}
+      sbo.alignedCombat = {marker = true}
+      sbo.combatEcho = function() error("replay sent output to the main window") end
+      sbo.sendOwn = function() error("replay tried to send a game command") end
+    """)
+    path = Path(o.home, "oven_record.txt")
+    path.write_text("""##### saved 2026-12-08 22:54:01 | Oven 1.99.287
+===== 2026-12-08 22:53:50 | cmd=kick | room=40291
+@gmcp char.lasttargeted = {["hp_percent"]=7,["short_descr"]="the Ash Dragon"}
+@gmcp char.maxstats = {["maxhp"]=2397}
+You join the melee opposing the Ash Dragon.
+You deliver a roundhouse kick to the Ash Dragon, connecting solidly.
+The Ash Dragon is smashed on the head with your bash causing moderate damage.
+([40%]Visage)<1593hp 1581sp 383st>
+===== 2026-12-08 22:53:52 | cmd= | room=40291
+The Ash Dragon is burned on the torso with Visage's acid causing lethal damage.
+The Ash Dragon has been slain!
+You take boss loot from the corpse of the Ash Dragon.
+([41%]Visage)<1617hp 1584sp 420st>
+===== 2026-12-08 22:54:00 | cmd=kick | room=40292
+The Senator is smashed on the head with your bash causing heavy damage.
+<1617hp 1584sp 420st>
+##### end
+""")
+    o.lua(r"""
+      sbo.command("debug combat ash dragon")
+      assert(sbo.live.target.name == "current live opponent" and sbo.live.target.pct == 91)
+      assert(sbo.alignedCombat.marker and not sbo.cfg.combatAligned)
+      function replayText()
+        local text = {}
+        for _, row in ipairs(REPLAY) do
+          local line = {}
+          for _, chunk in ipairs(row) do line[#line+1] = chunk[2] end
+          text[#text+1] = table.concat(line)
+        end
+        return table.concat(text, "\n")
+      end
+    """)
+    replay = o.ev("replayText()")
+    assert "Combat replay · the Ash Dragon" in replay and "Visage dealt:" in replay, replay
+    assert "~43% : kick" in replay and "0% -7%" in replay, replay
+    assert "You take boss loot" in replay and "connecting solidly" not in replay, replay
+    assert "Senator" not in replay and "no confirmed ending" not in replay and "opening not confirmed" not in replay, replay
+    o.lua('sbo.command("debug combat")')
+    latest = o.ev("replayText()")
+    assert "Combat replay · The Senator" in latest and "no confirmed ending in the save" in latest, latest
+
+
+@test
 def combat_mxp_lines():
     o = Oven()
     o.lua('''OUT = {}

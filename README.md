@@ -251,7 +251,8 @@ For aligned rounds built from the game's full combat text, run `combat mode verb
 and keeps other game messages visible. It takes round totals from available HP readings. When individual HP loss is unavailable,
 `~45%` means average hit severity on an approximate weakest-to-strongest scale of the game's damage words.
 `x3/1` means three hits including one critical hit. Unknown damage words remain visible. Use `sbo config combat.aligned off` to restore
-the regular display. `combat mode mxp` restores the game's MXP output.
+the regular display. `combat mode mxp` restores the game's MXP output. Use `sbo debug combat [enemy]` to replay the latest matching verbose fight from
+your local `oven_record.txt` in the Inspector. Save a fight with `sbo debug record save` first.
 
 ## Commands
 
