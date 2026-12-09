@@ -10952,6 +10952,46 @@ def combat_aligned_condenses_priestess_skill_messages_and_preserves_death():
 
 
 @test
+def combat_aligned_attributes_delayed_hp_without_splitting_mixed_damage():
+    o = Oven()
+    o.lua("""
+      sbo.cfg.combatAligned = true
+      OUT = {}
+      sbo.combatEcho = function(segs)
+        local text = {}
+        for _, seg in ipairs(segs) do text[#text + 1] = seg[2] end
+        OUT[#OUT + 1] = table.concat(text)
+      end
+    """)
+    def sample(pct):
+        o.lua('sbo.live.target = {name = "Baron Rothchild", pct = %d}' % pct)
+
+    sample(100)
+    o.feed("You fail to hit Baron Rothchild with your first attack.", "<1000hp 500sp 200st>")
+    o.feed("Abandoning all strategy, you run headlong into Baron Rothchild, tackling him and punching him until your knuckles bleed.",
+           "Your bash didn't seem to have any effect on Baron Rothchild.",
+           "Baron Rothchild is blasted on the torso with your sonic wave causing huge damage.",
+           "<1000hp 500sp 200st>")
+    sample(73)
+    o.feed("You fail to hit Baron Rothchild with your first attack.", "<1000hp 500sp 200st>")
+    o.feed("Baron Rothchild is jabbed on the head with your pierce causing moderate damage.",
+           "You fail to hit Baron Rothchild with your second attack.",
+           "Baron Rothchild is jabbed on the arm with your pierce causing moderate damage. [CRIT]",
+           "You deliver a roundhouse kick to Baron Rothchild, connecting solidly.",
+           "Baron Rothchild is smashed on the head with your bash causing moderate damage.",
+           "<1000hp 500sp 200st>")
+    sample(48)
+    o.feed("<1000hp 500sp 200st>")
+    o.lua("runTimers()")
+    opening, pending, delayed, mixed, reading = list(o.ev("OUT").values())
+    assert "100%" in opening and "100%  Baron Rothchild  (last seen)" in pending
+    assert "Since last HP reading" in delayed and "-27% : lay out" in delayed and "73% -27%" in delayed
+    assert "HIT : pierce x2" in mixed and "HIT : kick" in mixed
+    assert "Since last HP reading" in reading and "You:    -25%" in reading and "48% -25%" in reading
+    assert "HIT : pierce x2" in reading and "HIT : kick" in reading and "-25% :" not in reading
+
+
+@test
 def combat_mxp_lines():
     o = Oven()
     o.lua('''OUT = {}

@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.278"
+M.version = "1.99.279"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -12429,6 +12429,72 @@ do
     return text == "HIT" and C.text or C.dim
   end
 
+  local function groupedHits(hits)
+    local out, byKey = {}, {}
+    for _, hit in ipairs(hits) do
+      local landed = hit.result == "HIT" or hit.result == "CRIT"
+      local key = hit.name .. "|" .. (landed and "landed" or hit.result)
+      local group = byKey[key]
+      if not group then
+        group = { name = hit.name, result = hit.result, count = 0, delta = 0, complete = true }
+        byKey[key], out[#out + 1] = group, group
+      elseif group.result ~= hit.result then
+        group.result = "HIT"
+      end
+      group.count = group.count + hit.count
+      group.complete = group.complete and hit.delta ~= nil
+      group.delta = group.delta + (hit.delta or 0)
+    end
+    for _, group in ipairs(out) do if not group.complete then group.delta = nil end end
+    return out
+  end
+
+  local function noteDamage(S, hits, round)
+    for _, hit in ipairs(hits) do
+      if hit.result == "HIT" or hit.result == "CRIT" or hit.result == "USED" then
+        local name = hit.name:match("^lay out %(") and "lay out" or hit.name
+        local ledger = S.damage or { byName = {}, hits = {}, first = round }
+        S.damage = ledger
+        local entry = ledger.byName[name]
+        if not entry then
+          entry = { name = name, result = hit.result, count = 0, delta = 0, complete = true }
+          ledger.byName[name], ledger.hits[#ledger.hits + 1] = entry, entry
+        elseif entry.result ~= hit.result then entry.result = "HIT" end
+        entry.count = entry.count + hit.count
+        entry.delta = entry.delta + (hit.delta or 0)
+        entry.complete = entry.complete and hit.delta ~= nil
+        ledger.uncertain = ledger.uncertain or hit.result == "USED"
+      end
+    end
+  end
+
+  local function observeHealth(S, pct)
+    local previous, ledger = S.pct, S.damage
+    S.pct, S.damage = pct, nil
+    if not previous then return end
+    local change = pct - previous
+    if ledger then
+      for _, hit in ipairs(ledger.hits) do if not hit.complete then hit.delta = nil end end
+      if change < 0 and #ledger.hits == 1 and not ledger.uncertain then
+        local hit = ledger.hits[1]
+        hit.delta = hit.delta or change
+      end
+    end
+    return change, ledger
+  end
+
+  local function attachDamage(hits, ledger)
+    if #ledger.hits ~= 1 or ledger.uncertain then return end
+    local source = ledger.hits[1]
+    if not source.delta then return end
+    for _, hit in ipairs(hits) do
+      if hit.name == source.name and (hit.result == "HIT" or hit.result == "CRIT") then
+        hit.delta = source.delta
+        return
+      end
+    end
+  end
+
   local function renderSide(out, label, delta, hits, nameWidth, perLine)
     local total = signed(delta)
     out[#out + 1] = { C.dim, "\n" .. pad(label, 7) }
@@ -12461,7 +12527,8 @@ do
   end
 
   function M.alignedCombatSegments(round, width)
-    local out = { { C.title, "Round " .. round.number .. ":" } }
+    local out = {}
+    if not round.healthUpdate then out[1] = { C.title, "Round " .. round.number .. ":" } end
     if (round.enemyCrits or 0) + (round.yourCrits or 0) > 0 then
       out[#out + 1] = { C.dim, "  Crits this fight" }
       out[#out + 1] = { C.minus, " · Enemy " .. round.enemyCrits }
@@ -12470,12 +12537,21 @@ do
     local available = (width or columns("main")) - PREFIX_WIDTH - 1
     local nameWidth = math.max(8, math.min(NAME_WIDTH, available - (CELL_WIDTH - NAME_WIDTH)))
     local perLine = math.max(1, math.floor(available / (CELL_WIDTH - NAME_WIDTH + nameWidth)))
-    renderSide(out, "Enemy:", round.yourChange, round.enemy, nameWidth, perLine)
-    for _, warning in ipairs(round.warnings) do
-      out[#out + 1] = { "magenta", "\n" .. string.rep(" ", PREFIX_WIDTH + 2) .. warning }
+    if not round.healthUpdate then
+      renderSide(out, "Enemy:", round.yourChange, groupedHits(round.enemy), nameWidth, perLine)
+      for _, warning in ipairs(round.warnings) do
+        out[#out + 1] = { "magenta", "\n" .. string.rep(" ", PREFIX_WIDTH + 2) .. warning }
+      end
+      local you = groupedHits(round.you)
+      if round.damage and not round.interval then attachDamage(you, round.damage) end
+      renderSide(out, "You:", not round.interval and round.enemyChange or nil, you, nameWidth, perLine)
     end
-    renderSide(out, "You:", round.enemyChange, round.you, nameWidth, perLine)
+    if round.interval then
+      out[#out + 1] = { C.dim, (round.healthUpdate and "" or "\n") .. "  Since last HP reading" }
+      renderSide(out, "You:", round.enemyChange, round.damage.hits, nameWidth, perLine)
+    end
     appendHealth(out, "\n", round.pct, round.enemyChange, round.name)
+    if round.lastSeen then out[#out + 1] = { C.dim, "  (last seen)" } end
     return out
   end
 
@@ -12538,10 +12614,23 @@ do
       local R, target = S.pending, M.live.target
       local freshTarget = target ~= S.target
       S.pending, S.hp, S.target = nil, hp, target
-      if not R then return end
       local room, at = M.currentRoom(), now()
+      local matchingReading = freshTarget and target and target.name and target.pct ~= nil and target.name:lower()
+      if not R then
+        if matchingReading and matchingReading == S.key and S.room == room and not S.ended and at - S.at <= 10 then
+          local change, ledger = observeHealth(S, target.pct)
+          if ledger and change then
+            local segs = M.alignedCombatSegments({
+              number = S.number, enemy = {}, you = {}, warnings = {}, pct = target.pct,
+              name = target.name, enemyChange = change, damage = ledger, interval = true, healthUpdate = true,
+            })
+            tempTimer(0, function() if M.alignedCombat == S and M.cfg.enabled then M.combatEcho(segs) end end)
+          end
+        end
+        return
+      end
       if S.ended or S.room ~= room or not S.at or at - S.at > 10 or S.key ~= R.key then
-        S.number, S.pct, S.enemyCrits, S.yourCrits = 0, nil, 0, 0
+        S.number, S.pct, S.enemyCrits, S.yourCrits, S.damage = 0, nil, 0, 0, nil
       end
       S.number, S.room, S.at, S.key, S.ended = S.number + 1, room, at, R.key, R.ended or R.playerSlain
       S.enemyCrits = S.enemyCrits + (R.enemyCrits or 0)
@@ -12560,12 +12649,18 @@ do
         end
       end
       if not R.multiple then
-        R.pct = (R.ended and 0) or R.pct or (freshTarget and target and target.name and target.name:lower() == R.key and target.pct) or nil
-        if S.pct and R.pct then R.enemyChange = R.pct - S.pct end
+        noteDamage(S, R.you, R.number)
+        local pct = (R.ended and 0) or R.pct or (matchingReading == R.key and target.pct) or nil
+        if pct then
+          R.pct = pct
+          R.enemyChange, R.damage = observeHealth(S, pct)
+          R.interval = R.damage and R.damage.first < R.number
+        elseif S.pct then
+          R.pct, R.lastSeen = S.pct, true
+        end
       else
-        R.name = nil
+        R.name, S.pct, S.damage = nil, nil, nil
       end
-      S.pct = R.pct
       local segs = M.alignedCombatSegments(R)
       tempTimer(0, function() if M.alignedCombat == S and M.cfg.enabled then M.combatEcho(segs) end end)
       return
