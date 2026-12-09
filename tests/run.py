@@ -10857,6 +10857,44 @@ def combat_aligned_recognizes_recorded_yeti_defenses_and_criticals():
 
 
 @test
+def combat_aligned_confirms_zero_hp_on_a_kill():
+    o = Oven()
+    o.lua("""
+      sbo.cfg.combatAligned = true
+      OUT = {}
+      sbo.combatEcho = function(parts) OUT[#OUT + 1] = parts end
+    """)
+    o.feed("A fluffy chicken is jabbed on the head with your pierce causing moderate damage.",
+           "|||||||| 19%", "<1000hp 500sp 200st>",
+           "A fluffy chicken is jabbed on the head with your pierce causing lethal damage.",
+           "A fluffy chicken has been slain!",
+           "<1000hp 500sp 200st>",
+           "Your backstab annihilates a stone golem and it falls to the ground, dead.",
+           "<1000hp 500sp 200st>",
+           "A feral flower is jabbed on the head with your pierce causing lethal damage.",
+           "|||||||| 15%", "<1000hp 500sp 200st>",
+           "A feral flower has been slain!")
+    o.lua("""
+      runTimers()
+      local function hpLine(round)
+        for _, seg in ipairs(OUT[round]) do
+          if seg[2]:find("▱", 1, true) then return seg[1], seg[2] end
+        end
+      end
+      local red, zero = hpLine(2)
+      assert(zero == sbo.enemyBar(0, 8) .. " 0%")
+      assert(red == hpLine(1))
+      assert(hpLine(3) == red and select(2, hpLine(3)) == zero)
+      assert(hpLine(5) == red and select(2, hpLine(5)) == zero)
+      assert(OUT[5][1][2] == "⚔ ")
+      local measured, invented
+      for _, seg in ipairs(OUT[2]) do if seg[2] == " -19%" then measured = true end end
+      for _, seg in ipairs(OUT[3]) do if seg[2]:find("-100%", 1, true) then invented = true end end
+      assert(measured and not invented)
+    """)
+
+
+@test
 def combat_mxp_lines():
     o = Oven()
     o.lua('''OUT = {}

@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.275"
+M.version = "1.99.276"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -12449,6 +12449,17 @@ do
     end
   end
 
+  local function appendHealth(out, prefix, pct, change, name)
+    out[#out + 1] = { C.dim, prefix .. "⚔ " }
+    if pct then
+      out[#out + 1] = { hpCol(pct), M.enemyBar(pct, 8) .. string.format(" %d%%", pct) }
+      M.combatHpChange({ drop = change and -change }, out)
+    else
+      out[#out + 1] = { C.dim, "--%" }
+    end
+    if name then out[#out + 1] = { C.item, "  " .. name } end
+  end
+
   function M.alignedCombatSegments(round, width)
     local out = { { C.title, "Round " .. round.number .. ":" } }
     if (round.enemyCrits or 0) + (round.yourCrits or 0) > 0 then
@@ -12464,14 +12475,7 @@ do
       out[#out + 1] = { "magenta", "\n" .. string.rep(" ", PREFIX_WIDTH + 2) .. warning }
     end
     renderSide(out, "You:", round.enemyChange, round.you, nameWidth, perLine)
-    out[#out + 1] = { C.dim, "\n⚔ " }
-    if round.pct then
-      out[#out + 1] = { hpCol(round.pct), M.enemyBar(round.pct, 8) .. string.format(" %d%%", round.pct) }
-      M.combatHpChange({ drop = round.enemyChange and -round.enemyChange }, out)
-    else
-      out[#out + 1] = { C.dim, "--%" }
-    end
-    if round.name then out[#out + 1] = { C.item, "  " .. round.name } end
+    appendHealth(out, "\n", round.pct, round.enemyChange, round.name)
     return out
   end
 
@@ -12539,7 +12543,7 @@ do
       local max = type(maxStats) == "table" and tonumber(maxStats.maxhp) or (M.cfg.maxes and tonumber(M.cfg.maxes.hp))
       if max and max > 0 and previousHP then R.yourChange = math.floor((hp - previousHP) * 100 / max + 0.5) end
       if not R.multiple then
-        R.pct = R.pct or (freshTarget and target and target.name and target.name:lower() == R.key and target.pct) or nil
+        R.pct = (R.ended and 0) or R.pct or (freshTarget and target and target.name and target.name:lower() == R.key and target.pct) or nil
         if S.pct and R.pct then R.enemyChange = R.pct - S.pct end
       else
         R.name = nil
@@ -12556,7 +12560,12 @@ do
     if slain then
       local key, pending = slain:lower(), S.pending
       if pending and pending.key == key then pending.ended = true
-      elseif S.key == key then S.ended = true end
+      elseif not S.ended and S.key == key and now() - S.at <= 10 and S.room == M.currentRoom() then
+        S.ended = true
+        local segs = {}
+        appendHealth(segs, "", 0, S.pct and -S.pct, slain)
+        tempTimer(0, function() if M.alignedCombat == S and M.cfg.enabled then M.combatEcho(segs) end end)
+      end
       return
     end
     local side, actor, name, result, amount, keep = attack(text)
@@ -12571,6 +12580,7 @@ do
     elseif side then
       if not R then R = { enemy = {}, you = {}, warnings = {} }; S.pending = R end
       recordActor(R, actor)
+      if keep and R.key == actor:lower() then R.ended = true end
       if result == "CRIT" then
         local counter = side == "enemy" and "enemyCrits" or "yourCrits"
         R[counter] = (R[counter] or 0) + 1
