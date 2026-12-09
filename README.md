@@ -213,15 +213,16 @@ matching resistances on gear count for more.
 
 Armor comparisons show the estimated damage change for hits to each affected body part. Swaps that improve offense at the cost of armor protection appear under **Offense trade-offs**. Use `sbo upgrades offense` to rank by offense alone.
 
-Use `sbo eq upgrades ar [slot <slot>]` for gear that increases net AR at the body location the slot protects.
-Oven counts base AR and saved `ar` and `ar-*` modifiers, and shows changes to other locations below the primary
-comparison. Use
+Use `sbo eq upgrades ar [slot <slot>]` to compare overall armor mitigation across your body regions.
+Oven counts base AR and saved `ar` and `ar-*` modifiers and shows the net AR change at the slot.
+Swaps that improve slot AR while reducing overall protection are marked **Armor tradeoff** and excluded
+from Bazaar upgrade searches. Use
 `sbo eq upgrades dam [weapon <type>]` to compare estimated damage per round, including the character's weapon
 proficiency, accuracy, and critical hits. Results also show listed damage, Martial Arts, and a warning when a
 swap loses Backstab. `sbo upg all` shows both kinds of upgrades. `sbo vendor upgrades` uses the same
 comparisons and adds prices and Bazaar directions. The **Upgrades** tab has All, AR, Damage, and Bazaar views,
-slot or weapon-type filters, and numbered pages. **Details** opens the item in Inspector and keeps your
-search in place. Annwn lookups run one at a time and show locations, drops, and sellers when the item page
+slot or weapon-type filters, and numbered pages. **Details** and **Compare** open within the Upgrades tab.
+**Back to upgrades** returns to the same search and page. Annwn lookups run one at a time and show locations, drops, and sellers when the item page
 matches. **Current area** pins the area you are in and checks all eligible candidates for a local source,
 including candidates outside the current page. Matches appear as lookups finish. **Clear area filter**
 restores the full list. With Oven tabs disabled, these searches print in the main console. Gear requiring

@@ -6719,10 +6719,9 @@ def raw_upgrades_list_all_positive_deltas_and_annwn_sources():
     """)
     eq(o.ev("OPENED"), "https://annwn.info/item/4321", "confirmed item link")
     o.lua('findAction("[Details]")()')
-    eq(o.ev("sbo.tabOn"), "view", "details opens Inspector")
-    assert "new hook" in str(o.ev("table.concat(sbo.segsToDecho(sbo.viewHist[sbo.viewPos].lines))"))
-    o.lua('sbo.command("window tab upgrades")')
-    eq(o.ev("sbo.tabOn"), "upgrades", "return to Upgrades")
+    eq(o.ev("sbo.tabOn"), "upgrades", "details stays in Upgrades")
+    assert "new hook" in o.ev("viewText()")
+    o.lua('findAction("[Back to upgrades]")()')
     assert o.ev("sbo.annwnPage.filter") == "hook"
     o.lua('sbo.command("eq upgrades damage weapon hook")')
     assert "drops from" in o.ev("viewText()") and o.ev("#downloads") == 3
@@ -6841,7 +6840,7 @@ def upgrades_current_area_finds_cached_and_late_sources():
 
 
 @test
-def armor_upgrades_rank_by_net_ar_at_the_protected_location():
+def armor_upgrades_rank_by_overall_ar_and_show_slot_ar():
     o = Oven()
     o.lua("""
       sbo.cfg.window = true
@@ -6859,8 +6858,9 @@ def armor_upgrades_rank_by_net_ar_at_the_protected_location():
       sbo.eqNames = {"worn plate"}
       sbo.command("eq upg ar slot torso")
       local rows = sbo.annwnPage.rows
-      assert(#rows == 2 and rows[1].item.name == "stronger torso plate" and rows[1].delta == 5)
-      assert(rows[2].item.name == "lower base plate" and rows[2].delta == 2)
+      assert(#rows == 3 and rows[1].item.name == "head-only gain" and rows[1].delta == -1)
+      assert(rows[2].item.name == "stronger torso plate" and rows[2].delta == 5)
+      assert(rows[3].item.name == "lower base plate" and rows[3].delta == 2)
     """)
     lines = list(o.ev("sbo.segsToDecho(ARROWS)").values())
     page = "\n".join(lines)
@@ -6869,6 +6869,35 @@ def armor_upgrades_rank_by_net_ar_at_the_protected_location():
     assert "+1 ar" in page and "+6 ar-torso" in page and "+8 ar-head" in page
     assert "+4 ar-torso (relic)" in page and "+9 ar-torso (roll)" in page
     assert page.index("Torso AR 25 → 27 (+2)") < page.index("Base AR 22 → 20")
+
+
+@test
+def global_armor_outweighs_a_local_wrist_gain_in_bazaar_upgrades():
+    o = Oven()
+    o.lua("""
+      local function wrist(name, affects)
+        sbo.remember({name = name, type = "jewelry", worn = "on the wrist", level = 80, affects = affects})
+      end
+      wrist("a bracelet made of white marble", {{"ar", "2"}})
+      wrist("a Darkland bracer", {{"ar-arms", "3"}})
+      wrist("a bracelet with stronger global armor", {{"ar", "3"}})
+      sbo.eqNames = {"a bracelet made of white marble"}
+      sbo.cfg.char = {total = 240, combat = {damage = 264, accuracy = 74}}
+      sbo.cfg.maxes = {hp = 2433}
+      sbo.cfg.arLoc = {head = 92, torso = 79, arms = 87, legs = 79, tail = 76}
+      local rows = sbo.rawUpgradeRows("ar")
+      assert(#rows == 2 and rows[1].item.name == "a bracelet with stronger global armor")
+      local darkland = rows[2]
+      assert(darkland.item.name == "a Darkland bracer" and darkland.delta == 1)
+      assert(darkland.armorTradeoff and darkland.armorProtection < 0)
+      local compare = sbo.combatModel(darkland.old.item, darkland.item)
+      assert(math.abs(darkland.armorProtection - compare.armorProtection) < 1e-8)
+      sbo.lastStatusPrompt = "<200hp 200sp 200st>"
+      gmcp.char = {status = {state = "playing"}}
+      sbo.command("vendor upgrades 1000 10000 slot wrist")
+      assert(sbo.vendorSearch.names["a bracelet with stronger global armor"])
+      assert(not sbo.vendorSearch.names["a darkland bracer"])
+    """)
 
 
 @test
@@ -7144,15 +7173,16 @@ def vendor_upgrades_uses_every_candidate():
 
     o.lua("""
       assert(sbo.tabOn == "upgrades" and sbo.upgradePg.container == sbo.tabPages.upgrades)
-      sbo.showUpgradeDetails = function(item) DETAIL = item end
-      sbo.compareUpgrade = function(old, new) COMPARED = old .. " → " .. new end
       sbo.tabShow("log")
       sbo.tabShow("upgrades")
       vendorAction("[Details]")()
+      assert(sbo.tabOn == "upgrades" and report:find("Divusmors' Clawguards", 1, true))
+      vendorAction("[Back to upgrades]")()
       vendorAction("[Compare]")()
+      assert(sbo.tabOn == "upgrades" and report:find("worn breastplate", 1, true))
+      assert(report:find("Divusmors' Clawguards", 1, true))
+      vendorAction("[Back to upgrades]")()
       vendorAction("[Directions]")()
-      assert(DETAIL == "Divusmors' Clawguards", DETAIL)
-      assert(COMPARED == "worn breastplate → Divusmors' Clawguards", COMPARED)
       assert(sent[#sent] == "vendor where Seller")
       sbo.cfg.tabs = false
     """)

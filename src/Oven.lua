@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.297"
+M.version = "1.99.298"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -1010,7 +1010,7 @@ M.slotTable = {
   { key = "waist",     names = { "worn about waist", "worn around waist" } },
   { key = "hip",       names = { "worn on hip", "held on hip" } },
   { key = "tail",      names = { "worn on tail", "fastened to tail" }, only = "tail" },
-  { key = "wrist",     names = { "worn around wrist" }, n = 2 },
+  { key = "wrist",     names = { "worn around wrist", "worn on wrist" }, n = 2 },
   { key = "hand (R)",  names = { "right hand", "wielded" } },
   { key = "hand (L)",  names = { "left hand", "held" } },
 }
@@ -7098,6 +7098,20 @@ function M.armorReduction(ar)
   return math.min(1, (math.min(ar, 100) + math.max(0, ar - 100)^0.66214) * 0.0075)
 end
 
+-- Average mitigation using the same relative body-region damage as Compare.
+function M.armorImpact(locs, deltaAt, hits)
+  local weight, before, after = 0, 0, 0
+  for loc, ar in pairs(locs) do
+    local mod = M.BODY_DAMAGE[loc] or 1
+    local ar2 = ar + deltaAt(loc)
+    local pre, post = 1 - M.armorReduction(ar), 1 - M.armorReduction(ar2)
+    weight, before, after = weight + mod, before + mod * pre, after + mod * post
+    local delta = math.max(0, ar2) - math.max(0, ar)
+    if hits and delta ~= 0 then hits[#hits + 1] = { loc = loc, before = pre, after = post, ar = delta } end
+  end
+  if weight > 0 then return before / weight, after / weight end
+end
+
 local function effectiveSave(raw)
   local value = math.floor(math.abs(raw)^0.92)
   return raw < 0 and -value or value
@@ -7254,22 +7268,12 @@ function M.combatModel(old, new, offenseOnly)
   local locs = M.cfg.arLoc or {}
   local hp = tonumber((M.cfg.maxes or {}).hp) or 0
   local hp2 = hp + d("hp")
-  -- each location weighed by the damage a blow there does (help 1085: head 120%… tail 50%);
-  -- every location equally likely to be hit (no help page says otherwise)
-  local n, m1, m2 = 0, 0, 0
   res.armorHits, res.armorGain = {}, 0
-  for loc, ar in pairs(locs) do
-    local mod = M.BODY_DAMAGE[loc] or 1
-    local ar2 = ar + d("ar") + d("ar-" .. loc)
-    local delta = math.max(0, ar2) - math.max(0, ar)
-    res.armorGain = res.armorGain + math.max(0, delta)
-    if delta < 0 then res.armorLoss = true end
-    local before, after = 1 - M.armorReduction(ar), 1 - M.armorReduction(ar2)
-    n = n + mod
-    m1, m2 = m1 + mod * before, m2 + mod * after
-    if delta ~= 0 then
-      res.armorHits[#res.armorHits + 1] = { loc = loc, before = before, after = after, ar = delta }
-    end
+  local m1, m2 = M.armorImpact(locs, function(loc) return d("ar") + d("ar-" .. loc) end, res.armorHits)
+  if m1 then res.armorProtection = (m1 - m2) * 100 end
+  for _, hit in ipairs(res.armorHits) do
+    res.armorGain = res.armorGain + math.max(0, hit.ar)
+    if hit.ar < 0 then res.armorLoss = true end
   end
   -- In an older profile without location totals, the net AR of the worn slot is still known.
   if not next(locs) then
@@ -7280,11 +7284,10 @@ function M.combatModel(old, new, offenseOnly)
   -- resilience (help 1920: "absolute melee damage reduction"): a flat amount off each hit, against how
   -- hard you're actually hit (learned from your fights)
   local hit = tonumber((M.cfg.char or {}).hitTaken)
-  if hit and hit > 0 and d("resilience") ~= 0 then
+  if m2 and hit and hit > 0 and d("resilience") ~= 0 then
     m2 = m2 * math.max(0.05, 1 - d("resilience") / hit)
   end
-  if n > 0 and hp > 0 and m1 > 0 and m2 > 0 then
-    m1, m2 = m1 / n, m2 / n
+  if m1 and hp > 0 and m1 > 0 and m2 > 0 then
     local eh1, eh2 = hp / m1, hp2 / m2
     res.defense = { pct = (eh2 / eh1 - 1) * 100, now = eh1, after = eh2, through = { m1, m2 }, hp = { hp, hp2 } }
   end
@@ -8039,10 +8042,10 @@ function M.rankUpgrade(cur, it, w, opt, unknown)
       primary = damageDelta
       if not damage then needsInspection, review = true, true end
     else
-      primary = m.armorGain or 0
+      primary = m.armorProtection or m.armorGain or 0
     end
     v = v + (m.casting and m.casting.pct or 0) + (m.recovery and m.recovery.pct or 0)
-    if m.armorLoss then
+    if m.armorLoss and (it.weapon or it.type == "weapon" or primary <= 0.05) then
       if primary > 0.05 or v > 0.05 or
           (m.offense and not m.offense.unreliable and m.offense.pct > 0.05) then
         tradeoff = true
@@ -27883,7 +27886,7 @@ function M.bossFarm(args)
   for _, metric in ipairs({ "ar", "damage" }) do
     for _, row in ipairs(M.rawUpgradeRows(metric, stock)) do
       local key = farmItem(row.item.name)
-      if row.delta > 0 and row.wearable and #row.unknown == 0 and not held[key] and not record.owned[key]
+      if (row.armorProtection or row.delta) > 0 and row.wearable and #row.unknown == 0 and not held[key] and not record.owned[key]
           and (metric ~= "damage" or not weapon or row.group:lower() == weapon) then
         upgrades[key] = { name = row.item.name, change = M.rawUpgradeChange(metric, row), group = row.group }
       end
@@ -28297,10 +28300,10 @@ function M.vendorUpgrades(args)
     for _, row in ipairs(M.rawUpgradeRows(metric, stock)) do
       local it = row.item
       local key = it.name:lower()
-      if row.wearable and not names[key] and accepts(it) then
+      if row.wearable and not row.armorTradeoff and not names[key] and accepts(it) then
         names[key] = true
         candidates[#candidates + 1] = { name = it.name, old = row.old.item.name, slot = M.upgradeWearSlot(it),
-          delta = row.delta, row = row, change = M.rawUpgradeChange(metric, row),
+          delta = row.armorProtection or row.delta, row = row, change = M.rawUpgradeChange(metric, row),
           unknown = row.unknown, attributes = attributes[it.name] }
       end
     end
@@ -28558,6 +28561,10 @@ local function armorAt(reading, location)
   return (reading.modifiers.ar or 0) + (location and reading.modifiers["ar-" .. location] or 0)
 end
 
+local function armorItemAt(reading, slotLocation, loc)
+  return armorAt(reading, loc) + ((not slotLocation or slotLocation == loc) and reading.base or 0)
+end
+
 local function armorLocations()
   local found = { head = true, torso = true, arms = true, legs = true }
   for location in pairs(M.cfg.arLoc or {}) do found[location] = true end
@@ -28587,7 +28594,8 @@ end
 
 local function upgradeOrder(a, b)
   if a.group ~= b.group then return a.group < b.group end
-  if a.delta ~= b.delta then return a.delta > b.delta end
+  local av, bv = a.armorProtection or a.delta, b.armorProtection or b.delta
+  if av ~= bv then return av > bv end
   if a.metric == b.metric and a.metric == "damage" then
     local rangeA, rangeB = weaponRange(a.item), weaponRange(b.item)
     if rangeA ~= rangeB then return rangeA > rangeB end
@@ -28605,15 +28613,27 @@ function M.rawUpgradeRows(metric, stock)
   local character = M.cfg.char or {}
   local lvl = tonumber(character.total or character.level)
   local baselines, rows, seen, missing = {}, {}, {}, {}
+  local armorBase = M.cfg.arLoc or {}
+  local estimatedArmor = not next(armorBase)
+  if metric == "ar" and estimatedArmor then
+    armorBase = {}
+    for _, loc in ipairs(armorLocations()) do armorBase[loc] = 0 end
+  end
   for _, it in ipairs(stock.wearing) do
     local slot = M.upgradeWearSlot(it)
-    local value, accuracy, armor, location
+    local value, accuracy, armor, location, protection
     if metric == "ar" and slot ~= "weapon" then
       armor, location = armorReading(it), M.arLocationFor(it.worn)
-      if armor then value = armor.base + armorAt(armor, location) end
+      if armor then
+        value = armor.base + armorAt(armor, location)
+        local before, after = M.armorImpact(armorBase, function(loc) return -armorItemAt(armor, location, loc) end)
+        protection = after - before
+      end
     elseif metric == "damage" then value, accuracy = listedWeapon(it, character.combat or {}) end
-    if value and (not baselines[slot] or value < baselines[slot].value) then
-      baselines[slot] = { item = it, value = value, accuracy = accuracy, armor = armor, location = location }
+    local old = baselines[slot]
+    if value and (not old or (protection or value) < (old.protection or old.value)) then
+      baselines[slot] = { item = it, value = value, accuracy = accuracy, armor = armor, location = location,
+        protection = protection }
     end
   end
   for _, items in pairs(stock.byWorn) do
@@ -28640,8 +28660,17 @@ function M.rawUpgradeRows(metric, stock)
           end
           local delta = value and value - old.value
           if offense then delta = offense.after - offense.now end
+          local armorProtection, armorTradeoff
+          if armor then
+            local before, after = M.armorImpact(armorBase, function(loc)
+              return armorItemAt(armor, old.location, loc) - armorItemAt(old.armor, old.location, loc)
+            end)
+            armorProtection = (before - after) * 100
+            if math.abs(armorProtection) < 1e-8 then armorProtection = 0 end
+            armorTradeoff = delta > 0 and armorProtection <= 0
+          end
           if not value or (metric == "damage" and (backstab == nil or oldBackstab == nil)) then missing[group] = (missing[group] or 0) + 1
-          elseif delta > 0 or (metric == "damage" and delta == 0) then
+          elseif armorTradeoff or (armorProtection or delta) > 0 or (metric == "damage" and delta == 0) then
             local usable, reason, unknown = M.itemUsable(it, lvl)
             local _, restricted = M.itemUsable(it, lvl, true)
             if restricted and restricted ~= reason then reason = restricted .. (reason and (" · " .. reason) or "") end
@@ -28653,6 +28682,7 @@ function M.rawUpgradeRows(metric, stock)
             rows[#rows + 1] = { item = it, old = old, group = group, value = value, delta = delta, metric = metric,
               offense = offense, model = model, backstab = backstab, losesBackstab = oldBackstab == true and backstab == false,
               accuracy = accuracy, crit = crit, reason = reason, armor = armor, restricted = restricted ~= nil,
+              armorProtection = armorProtection, armorTradeoff = armorTradeoff, estimatedArmor = estimatedArmor,
               wearable = usable and not restricted and not future, unknown = unknown or {} }
           end
         end
@@ -28668,24 +28698,27 @@ function M.rawUpgradeChange(metric, row)
     return ("Est. damage/round %.1f → %.1f (%+.1f) · Listed damage %g → %g"):format(
       row.offense.now, row.offense.after, row.delta, row.old.value, row.value)
   end
-  local change = row.delta == 0 and "equal" or ("+%g"):format(row.delta)
+  local change = row.delta == 0 and "equal" or ("%+g"):format(row.delta)
   local label = metric == "damage" and "Damage"
     or ((row.old.location or "slot"):gsub("^%l", string.upper)) .. " AR"
   return ("%s %g → %g (%s)"):format(label, row.old.value, row.value, change)
 end
 
 local function cleanText(s) return (tostring(s):gsub("<", "‹"):gsub(">", "›")) end
-function M.showUpgradeDetails(name)
+local function upgradeDetailLines(name, width)
   local it = M.items[name]
-  if not it then return M.say("no saved stats for " .. name) end
-  local width = M.cfg.window and M.viewCols() or columns("main")
+  if not it then return { { { C.dim, "No saved stats for " .. cleanText(name) } } } end
   local out = { header("gear", "", width, cleanText(name)) }
   addAll(out, M.renderItem(it, width))
   local backstab = M.backstabCompatible(it)
   if backstab ~= nil then
     out[#out + 1] = { { C.key, "Backstab" }, { C.text, backstab and "  Can backstab" or "  Cannot backstab" } }
   end
-  M.viewOut(out)
+  return out
+end
+
+function M.showUpgradeDetails(name)
+  M.viewOut(upgradeDetailLines(name, M.cfg.window and M.viewCols() or columns("main")))
   if M.cfg.window and M.cfg.tabs then M.tabShow("view") end
 end
 
@@ -28806,6 +28839,12 @@ local function applyFilter(S, filter)
 end
 
 local function makePage(S, width)
+  if S and S.detail then
+    local detail = S.detail
+    local out = { { { C.slot, "[Back to upgrades]", action = function() S.detail = nil; draw(S) end } } }
+    addAll(out, detail.old and M.compareLines(detail.old, detail.item, width) or upgradeDetailLines(detail.item.name, width))
+    return out
+  end
   local function mode(label, metric)
     if S and not S.bazaar and S.metric == metric then return { C.title, "[" .. label .. "]" } end
     return { C.slot, label, action = function()
@@ -28958,7 +28997,7 @@ local function makePage(S, width)
     end
     out[#out + 1] = {
       { C.item, pad(S.bazaar and ("For sale " .. item) or item, width - 20) },
-      { C.slot, "[Details]", action = function() M.showUpgradeDetails(name) end, hint = "Saved stats for " .. name },
+      { C.slot, "[Details]", action = function() S.detail = { item = r.item }; draw(S) end, hint = "Saved stats for " .. name },
       { C.dim, "  " },
       { C.slot, "[Annwn]", action = function()
         local cached = annwnCached(S, name)
@@ -28967,7 +29006,10 @@ local function makePage(S, width)
     }
     local actions = {}
     if r.old then
-      actions[#actions + 1] = { { C.slot, "[Compare]", action = function() M.compareUpgrade(r.old.item.name, name) end } }
+      actions[#actions + 1] = { { C.slot, "[Compare]", action = function()
+        S.detail = { old = r.old.item, item = r.item }
+        draw(S)
+      end } }
     end
     actions[#actions + 1] = { { favorites[name] and C.title or C.slot,
       favorites[name] and "[Remove favorite]" or "[Favorite]", action = function()
@@ -28978,7 +29020,7 @@ local function makePage(S, width)
     if r.old then
       if S.metric == "favorites" then out[#out + 1] = { { C.dim, "  Compared with " .. cleanText(r.old.item.name) } } end
       local text = M.rawUpgradeChange(r.metric, r)
-      local stats = { { r.delta == 0 and C.slot or C.plus, "  " .. text } }
+      local stats = { { r.delta < 0 and C.minus or r.delta == 0 and C.slot or C.plus, "  " .. text } }
       local used = ulen(text) + 2
       local function extra(label)
         if used + 3 + ulen(label) > width then return end
@@ -29048,6 +29090,12 @@ local function makePage(S, width)
       end
     end
     if r.armor then
+      local overall = r.estimatedArmor and ("Weighted AR %+.1f"):format(r.armorProtection / 0.75)
+        or ("Overall mitigation %+.2f pp"):format(r.armorProtection)
+      local armorColor = r.armorProtection > 0 and C.plus or r.armorProtection < 0 and C.minus or C.dim
+      local summary = { { armorColor, "  " .. overall } }
+      if r.armorTradeoff then summary[#summary + 1] = { C.flag, " · Armor tradeoff" } end
+      out[#out + 1] = summary
       local units = {}
       local old, armor = r.old.armor, r.armor
       if r.old.value ~= old.base or r.value ~= armor.base or #armor.labels > 0 then
@@ -29055,7 +29103,7 @@ local function makePage(S, width)
       end
       for _, location in ipairs(locations) do
         if location ~= r.old.location then
-          local delta = armorAt(armor, location) - armorAt(old, location)
+          local delta = armorItemAt(armor, r.old.location, location) - armorItemAt(old, r.old.location, location)
           if delta ~= 0 then
             units[#units + 1] = { { delta > 0 and C.plus or C.flag, ("%s %+g"):format((location:gsub("^%l", string.upper)), delta) } }
           end
@@ -29901,7 +29949,7 @@ function M.questShop(args)
   if #stock.wearing > 0 then
     for _, metric in ipairs({ "ar", "damage" }) do
       for _, row in ipairs(M.rawUpgradeRows(metric, stock)) do
-        if row.delta > 0 and row.wearable and #row.unknown == 0 then
+        if (row.armorProtection or row.delta) > 0 and row.wearable and #row.unknown == 0 then
           upgrades[row.item.name] = { metric = metric, row = row }
         end
       end
