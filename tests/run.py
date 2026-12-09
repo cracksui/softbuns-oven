@@ -10895,6 +10895,19 @@ def combat_aligned_confirms_zero_hp_on_a_kill():
 
 
 @test
+def combat_aligned_does_not_count_the_backstab_death_message_as_another_hit():
+    o = Oven()
+    o.lua("""
+      sbo.cfg.combatAligned = true
+      assert(sbo.alignedCombatLine("A satisfied patron is jabbed on the torso with your pierce causing lethal damage."))
+      assert(not sbo.alignedCombatLine("A satisfied patron has been slain!"))
+      assert(not sbo.alignedCombatLine("Your backstab annihilates a satisfied patron and it falls to the ground, dead."))
+      local hits = sbo.alignedCombat.pending.you
+      assert(#hits == 1 and hits[1].name == "backstab" and hits[1].count == 1)
+    """)
+
+
+@test
 def combat_mxp_lines():
     o = Oven()
     o.lua('''OUT = {}

@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.276"
+M.version = "1.99.277"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -12580,7 +12580,22 @@ do
     elseif side then
       if not R then R = { enemy = {}, you = {}, warnings = {} }; S.pending = R end
       recordActor(R, actor)
-      if keep and R.key == actor:lower() then R.ended = true end
+      if keep and R.key == actor:lower() then
+        local lastHit = R.you[#R.you]
+        if R.ended and lastHit and lastHit.actor:lower() == R.key
+            and (lastHit.result == "HIT" or lastHit.result == "CRIT") then
+          -- The game printed the damage and death before naming the finishing skill.
+          -- Relabel the final hit, splitting it out if regular hits were combined.
+          if lastHit.count > 1 then
+            lastHit.count = lastHit.count - 1
+            R.you[#R.you + 1] = { actor = actor, name = name, result = lastHit.result, count = 1, delta = lastHit.delta }
+          else
+            lastHit.name = name
+          end
+          return
+        end
+        R.ended = true
+      end
       if result == "CRIT" then
         local counter = side == "enemy" and "enemyCrits" or "yourCrits"
         R[counter] = (R[counter] or 0) + 1
