@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.282"
+M.version = "1.99.283"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -28763,15 +28763,16 @@ function M.showStatus(workerVersion)
 end
 
 ---------------------------------------------------------------------------
--- sbo buff: put on a group of buffs one at a time, from each character's lists in oven_buffs.lua (in the
--- profile, so updates never touch it). Nothing here names a buff, a group or a character: the file does.
+-- sbo buff: put on a group of buffs one at a time, from each character's lists in the "Oven buffs" script
+-- (in Mudlet's Scripts, outside Oven's package, so updates never touch it). Nothing here names a buff, a group
+-- or a character: the script does.
 -- Each run reads `affects` first and skips what's already on; buffs that need a shield read `equipment` too.
 -- It stops at combat, a disconnect, or any command it didn't send.
 ---------------------------------------------------------------------------
 do
 M.BUFF_FILE_TEMPLATE = [==[
 -- Your buff groups for sbo buff, one section per character (the name as `score` shows it, in lowercase).
--- Oven reads this file each time you type sbo buff, so changes work right away. Updates never touch it.
+-- Oven reads this script each time you type sbo buff, so saved changes work right away. Updates never touch it.
 --
 --   sbo buff            runs the character's default group
 --   sbo buff <group>    runs a group (after any group it includes)
@@ -28801,24 +28802,39 @@ return {
 }
 ]==]
 
-function M.buffFile() return getMudletHomeDir() .. "/oven_buffs.lua" end
+M.BUFF_SCRIPT = "Oven buffs"
+M.BUFF_OLD_FILE = "oven_buffs.lua"   -- where 1.99.282 kept them: moved into the script, then renamed .migrated
 
 local function lower(text) return trim(tostring(text or "")):lower() end
 
--- The character's settings from the file, read into lookups; or nil and what's wrong.
-function M.buffSettings()
-  local path = M.buffFile()
-  if not io.exists(path) then
-    local handle = io.open(path, "w")
-    if handle then handle:write(M.BUFF_FILE_TEMPLATE); handle:close() end
-    return nil, "made " .. path .. " - put your character's buffs in it, then sbo buff again"
+-- The "Oven buffs" script's text. Made the first time: from 1.99.282's oven_buffs.lua if there is one, else the template.
+function M.buffScriptText()
+  local code = getScript(M.BUFF_SCRIPT)
+  if type(code) == "string" then return code end
+  local oldPath = getMudletHomeDir() .. "/" .. M.BUFF_OLD_FILE
+  local text, moved = M.BUFF_FILE_TEMPLATE, false
+  local handle = io.exists(oldPath) and io.open(oldPath, "r")
+  if handle then text = handle:read("*a"); handle:close(); moved = true end
+  if not permScript(M.BUFF_SCRIPT, "", text) or type(getScript(M.BUFF_SCRIPT)) ~= "string" then
+    return nil, "couldn't make the " .. M.BUFF_SCRIPT .. " script"
   end
-  local chunk, loadError = loadfile(path)
-  if not chunk then return nil, "oven_buffs.lua has a mistake: " .. tostring(loadError) end
+  if saveProfile then pcall(saveProfile) end
+  if moved then os.rename(oldPath, oldPath .. ".migrated") end
+  return nil, moved and ("your buff lists moved from " .. M.BUFF_OLD_FILE .. " into the " .. M.BUFF_SCRIPT ..
+    " script (Mudlet's Scripts) - sbo buff again") or ("made the " .. M.BUFF_SCRIPT ..
+    " script in Mudlet's Scripts - put your character's buffs in it, then sbo buff again")
+end
+
+-- The character's settings from the script, read into lookups; or nil and what's wrong.
+function M.buffSettings()
+  local code, problem = M.buffScriptText()
+  if not code then return nil, problem end
+  local chunk, loadError = loadstring(code, M.BUFF_SCRIPT)
+  if not chunk then return nil, "the " .. M.BUFF_SCRIPT .. " script has a mistake: " .. tostring(loadError) end
   setfenv(chunk, {})
   local ok, everyone = pcall(chunk)
   if not ok or type(everyone) ~= "table" then
-    return nil, "oven_buffs.lua has a mistake: " .. tostring(ok and "it doesn't return a table" or everyone)
+    return nil, "the " .. M.BUFF_SCRIPT .. " script has a mistake: " .. tostring(ok and "it doesn't return a table" or everyone)
   end
   if not M.characterName then return nil, "type score so Oven knows which character you are, then sbo buff again" end
   local mine
@@ -28826,14 +28842,14 @@ function M.buffSettings()
     if lower(name) == M.characterName then mine = settings end
   end
   if type(mine) ~= "table" or type(mine.groups) ~= "table" then
-    return nil, "no section for " .. M.characterName .. " in " .. path
+    return nil, "no section for " .. M.characterName .. " in the " .. M.BUFF_SCRIPT .. " script"
   end
 
   local settings = { default = lower(mine.default), groups = {}, byName = {}, buffs = {} }
   local command = mine.command or "cast '%s'"
   for _, group in ipairs(mine.groups) do
     if type(group) ~= "table" or not group.name or type(group.buffs) ~= "table" then
-      return nil, "oven_buffs.lua: each group needs a name and a buffs list"
+      return nil, "the Oven buffs script: each group needs a name and a buffs list"
     end
     local entry = { name = lower(group.name), includes = group.includes and lower(group.includes),
       pickOnly = group.pickOnly, names = {} }
@@ -28852,11 +28868,11 @@ function M.buffSettings()
   for buffName, known in pairs(settings.buffs) do
     known.command = known.command or command:format(buffName)
     if known.needs and not M.BUFF_NEEDS[known.needs] then
-      return nil, ("oven_buffs.lua: %s needs '%s' - use shield or outdoors"):format(buffName, known.needs)
+      return nil, ("the Oven buffs script: %s needs '%s' - use shield or outdoors"):format(buffName, known.needs)
     end
   end
   if settings.default ~= "" and not settings.byName[settings.default] then
-    return nil, "oven_buffs.lua: the default group '" .. settings.default .. "' isn't one of " .. M.characterName .. "'s groups"
+    return nil, "the Oven buffs script: the default group '" .. settings.default .. "' isn't one of " .. M.characterName .. "'s groups"
   end
   return settings
 end
@@ -29053,7 +29069,7 @@ end
 function M.buffList()
   local settings, problem = M.buffSettings()
   if not settings then return say(problem) end
-  say("buffs for " .. M.characterName .. " (from " .. M.buffFile() .. "):")
+  say("buffs for " .. M.characterName .. " (from the " .. M.BUFF_SCRIPT .. " script):")
   for _, group in ipairs(settings.groups) do
     local names = table.concat(group.names, ", ")
     if group.pickOnly then
@@ -29459,7 +29475,7 @@ M.CMDS = {
     { name = "tiers", desc = "show all seven boss tiers from help boss", run = M.bossTiers },
     { name = "where", desc = "ask the game about bosses in this area", run = function() return M.bossSend("boss where") end },
   } },
-  { name = "buff", min = 2, args = "[{group}|{name}|list|stop]", desc = "put on your buffs, from your lists in oven_buffs.lua",
+  { name = "buff", min = 2, args = "[{group}|{name}|list|stop]", desc = "put on your buffs, from your lists in the Oven buffs script",
     run = function(r) return M.buff(r) end },
   { name = "wait", args = "<mob> <command>", desc = "wait for a mob in this room, then run a command once", run = M.startMobWait },
   { name = "loot", args = "corpse", desc = "take a corpse's contents one item at a time (loot history is under log loot)",

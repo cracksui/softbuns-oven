@@ -12028,12 +12028,15 @@ def boss_tracker():
     assert not o.ev("sbo.bossReply")
 
 @test
-def buff_groups_from_profile_file():
+def buff_groups_from_mudlet_script():
     o = Oven()
     o.lua("""SAYS = {}; sbo.log = function(m) SAYS[#SAYS+1] = m end
       SENT = {}; send = function(c) SENT[#SENT+1] = c; if handlers and handlers.sysDataSendRequest then handlers.sysDataSendRequest("sysDataSendRequest", c) end end
       gmcp.char = { status = { state = "playing" } }; gmcp.room = { info = { flags = "indoors" } }
       -- the timers due within a second (the game's answers come before the 8-10 s fallbacks)
+      SCRIPTS = {}
+      function getScript(name) if SCRIPTS[name] then return SCRIPTS[name], 1 end return -1 end
+      function permScript(name, parent, code) SCRIPTS[name] = code; return 1 end
       function runSoon()
         while true do
           local best, bid
@@ -12044,20 +12047,20 @@ def buff_groups_from_profile_file():
       end""")
     def said(): return " | ".join(o.ev("SAYS").values())
     def sent(): return list(o.ev("SENT").values())
-    path = os.path.join(o.home, "oven_buffs.lua")
-    # no file: the template is made, and it loads (no sections yet)
+    def set_script(text): o.L.globals().SCRIPTS["Oven buffs"] = text
+    # no script: the template is made in Mudlet's Scripts, and it loads (no sections yet)
     o.lua('sbo.command("buff")')
-    assert os.path.exists(path) and "made" in said(), said()
+    assert "made the Oven buffs script" in said() and "return {" in o.ev('SCRIPTS["Oven buffs"]'), said()
     o.lua('SAYS = {}; sbo.command("buff")')
     assert "type score" in said(), said()
     o.feed("Player Information for: Softbuns was born on a napkin")
     o.lua('SAYS = {}; sbo.command("buff")')
-    assert "no section for softbuns" in said(), said()
+    assert "no section for softbuns in the Oven buffs script" in said(), said()
     eq(sent(), [], "nothing sent without settings")
     # short forms: b stays boss, bu is buff
     eq(o.ev('sbo.cmdPick(sbo.CMDS, "b").name'), "boss", "b")
     eq(o.ev('sbo.cmdPick(sbo.CMDS, "bu").name'), "buff", "bu")
-    open(path, "w").write("""return {
+    set_script("""return {
       Softbuns = {
         default = "everyday",
         groups = {
@@ -12104,6 +12107,27 @@ def buff_groups_from_profile_file():
     o.feed("Player Information for: Other the tester")
     o.lua('SAYS = {}; sbo.command("buff x")')
     assert "z needs 'nonsense'" in said(), said()
+    # a mistake in the script is reported, not run
+    set_script("return { softbuns = ")
+    o.lua('SAYS = {}; sbo.command("buff")')
+    assert "the Oven buffs script has a mistake" in said(), said()
+
+
+@test
+def buff_file_from_1_99_282_moves_into_the_script():
+    o = Oven()
+    o.lua("""SAYS = {}; sbo.log = function(m) SAYS[#SAYS+1] = m end
+      SCRIPTS = {}
+      function getScript(name) if SCRIPTS[name] then return SCRIPTS[name], 1 end return -1 end
+      function permScript(name, parent, code) SCRIPTS[name] = code; return 1 end""")
+    text = 'return { softbuns = { default = "e", groups = { { name = "e", buffs = { "armor" } } } } }'
+    open(os.path.join(o.home, "oven_buffs.lua"), "w").write(text)
+    o.lua('sbo.command("buff list")')
+    eq(o.ev('SCRIPTS["Oven buffs"]'), text, "the file's lists, as they were")
+    assert os.path.exists(os.path.join(o.home, "oven_buffs.lua.migrated")) and not os.path.exists(os.path.join(o.home, "oven_buffs.lua"))
+    o.feed("Player Information for: Softbuns x")
+    o.lua('SAYS = {}; sbo.command("buff list")')
+    assert "sbo buff: armor" in " | ".join(o.ev("SAYS").values())
 
 
 def previous_release():
