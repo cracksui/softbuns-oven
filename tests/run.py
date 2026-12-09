@@ -7018,6 +7018,40 @@ def shared_weapon_upgrades_respect_proficiency_and_flag_backstab_loss():
 
 
 @test
+def upgrade_favorites_remain_visible_after_equipping_the_item():
+    o = Oven()
+    o.lua("""
+      sbo.cfg.window, sbo.cfg.tabs = true, true
+      sbo.cfg.char = {total = 200}
+      downloadFile = function() end
+      sbo.showSegmentPage = function(_, lines) FAVORITE_PAGE = lines end
+      local function click(text)
+        for _, row in ipairs(FAVORITE_PAGE) do
+          for _, seg in ipairs(row) do
+            if seg[2] == text and seg.action then return seg.action() end
+          end
+        end
+        error("missing " .. text)
+      end
+      sbo.remember({name="old plate", type="armor", worn="on the body", ar=20})
+      sbo.remember({name="favorite plate", type="armor", worn="on the body", ar=25})
+      sbo.eqNames = {"old plate"}
+      sbo.command("eq upg ar")
+      click("[Favorite]")
+      assert(sbo.dbGet("upgrades:favorites")["favorite plate"])
+      click("Favorites")
+      assert(#sbo.annwnPage.rows == 1 and sbo.annwnPage.rows[1].delta == 5)
+
+      sbo.eqNames = {"favorite plate"}
+      sbo.command("upg favorites")
+      local row = sbo.annwnPage.rows[1]
+      assert(row and row.item.name == "favorite plate" and row.old == nil)
+      click("[Remove favorite]")
+      assert(#sbo.annwnPage.rows == 0 and not next(sbo.dbGet("upgrades:favorites")))
+    """)
+
+
+@test
 def vendor_upgrades_uses_every_candidate():
     o = Oven()
     o.lua("""

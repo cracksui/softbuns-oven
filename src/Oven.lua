@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.296"
+M.version = "1.99.297"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -8124,6 +8124,7 @@ function M.upgradeLines(width, all, role, src, maxLvl, kind, sourceLookups)
   end
   local shown = 0
   local links = {}
+  local favorites = M.dbGet("upgrades:favorites") or {}
   M.lastUpgrades = {}
   local function section(atLevel, hi, future)
   local pairsToRank = M.upgradePairs(stock, w, { level = atLevel, limit = hi, future = future,
@@ -8190,7 +8191,11 @@ function M.upgradeLines(width, all, role, src, maxLvl, kind, sourceLookups)
       local questCost = M.questCostText(bestIt)
       if questCost then out[#out + 1] = { { C.num, "  " .. questCost } } end
       if sourceLookups then
-        local name = bestIt.name
+        local name, saved = bestIt.name, favorites[bestIt.name]
+        out[#out + 1] = { { C.slot, saved and "[Remove favorite]" or "[Favorite]", action = function()
+          M.upgradeFavorite(name, not saved)
+          M.dataChanged()
+        end } }
         local cached = M.cachedAnnwnSource(name) or sourceLookups[name]
         if not cached then
           sourceLookups[name] = {}
@@ -27109,6 +27114,7 @@ function M.legacyCommand(args)
       return M.compareUpgrade(u.cur, u.best, u.level)
     end
     if b:lower() == "all" then return M.rawUpgradeSearch("all", "") end
+    if b:lower() == "favorites" then return M.rawUpgradeSearch("favorites", "") end
     -- sbo upgrades [all] [offense|defense|casting|recovery] [weapon type]: everything seen, by one role,
     -- only one weapon type ("two-handed axe" before "axe")
     local all, role, src = false, nil, nil
@@ -28773,7 +28779,17 @@ local function refreshAreaRows(S)
   end
 end
 
+function M.upgradeFavorite(name, saved)
+  local favorites = M.dbGet("upgrades:favorites") or {}
+  favorites[name] = saved and true or nil
+  M.dbSet("upgrades:favorites", favorites)
+end
+
 local function applyFilter(S, filter)
+  if S.metric == "favorites" then
+    S.area, S.eligible, S.rows, S.missing, S.hidden, S.page = nil, S.allRows, S.allRows, 0, 0, 1
+    return
+  end
   S.filter, S.filterOpen, S.page = filter, nil, 1
   S.showRestricted, S.area = M.upgradesShowRestricted == true, M.upgradesArea
   S.eligible, S.missing, S.hidden = {}, 0, 0
@@ -28794,10 +28810,10 @@ local function makePage(S, width)
     if S and not S.bazaar and S.metric == metric then return { C.title, "[" .. label .. "]" } end
     return { C.slot, label, action = function()
       local saved = M.upgradeViews and M.upgradeViews[metric]
-      if saved then draw(saved) else M.rawUpgradeSearch(metric, "") end
+      if saved and metric ~= "favorites" then draw(saved) else M.rawUpgradeSearch(metric, "") end
     end }
   end
-  local controls = { { mode("All", "all") }, { mode("AR", "ar") }, { mode("Damage", "damage") } }
+  local controls = { { mode("All", "all") }, { mode("AR", "ar") }, { mode("Damage", "damage") }, { mode("Favorites", "favorites") } }
   if M.bazaarUpgradeView then
     controls[#controls + 1] = { S == M.bazaarUpgradeView and { C.title, "[Bazaar]" }
       or { C.slot, "Bazaar", action = function() draw(M.bazaarUpgradeView) end } }
@@ -28810,36 +28826,39 @@ local function makePage(S, width)
   if S.dirty and S.area then refreshAreaRows(S) end
   S.dirty = nil
   local metric = S.metric == "ar" and "AR" or "Damage"
-  local label = (S.metric == "all" and "Group" or S.metric == "ar" and "Slot" or "Type") .. " · " .. (S.filter or "All")
-  controls[#controls + 1] = { { C.slot, "[" .. label .. "]", action = function()
-    S.filterOpen = not S.filterOpen
-    draw(S)
-  end } }
-  local restrictedControl = { { C.slot, S.showRestricted and "[Hide restricted gear]" or "[Show restricted gear]", action = function()
-    local wasShowing, previouslyHidden = S.showRestricted, S.hidden
-    M.upgradesShowRestricted = not wasShowing
-    applyFilter(S, S.filter)
-    draw(S)
-    if M.cfg.window and M.cfg.tabs then
-      local count = wasShowing and S.hidden or previouslyHidden
-      M.say(("Upgrades: %d restricted item%s %s."):format(count, count == 1 and "" or "s",
-        wasShowing and "hidden" or "revealed"))
-    end
-  end } }
-  controls[#controls + 1] = { { C.slot, S.area and "[Clear area filter]" or "[Current area]", action = function()
-    if M.upgradesArea then
-      M.upgradesArea = nil
-    else
-      local _, area = M.placeOf(M.currentRoom())
-      area = area or M.areaNow()
-      if not area or upgradeAreaKey(area) == "" then return M.say("couldn't identify your current area") end
-      M.upgradesArea = { name = area, key = upgradeAreaKey(area) }
-    end
-    applyFilter(S, S.filter)
-    draw(S)
-  end } }
+  local restrictedControl
+  if S.metric ~= "favorites" then
+    local label = (S.metric == "all" and "Group" or S.metric == "ar" and "Slot" or "Type") .. " · " .. (S.filter or "All")
+    controls[#controls + 1] = { { C.slot, "[" .. label .. "]", action = function()
+      S.filterOpen = not S.filterOpen
+      draw(S)
+    end } }
+    restrictedControl = { { C.slot, S.showRestricted and "[Hide restricted gear]" or "[Show restricted gear]", action = function()
+      local wasShowing, previouslyHidden = S.showRestricted, S.hidden
+      M.upgradesShowRestricted = not wasShowing
+      applyFilter(S, S.filter)
+      draw(S)
+      if M.cfg.window and M.cfg.tabs then
+        local count = wasShowing and S.hidden or previouslyHidden
+        M.say(("Upgrades: %d restricted item%s %s."):format(count, count == 1 and "" or "s",
+          wasShowing and "hidden" or "revealed"))
+      end
+    end } }
+    controls[#controls + 1] = { { C.slot, S.area and "[Clear area filter]" or "[Current area]", action = function()
+      if M.upgradesArea then
+        M.upgradesArea = nil
+      else
+        local _, area = M.placeOf(M.currentRoom())
+        area = area or M.areaNow()
+        if not area or upgradeAreaKey(area) == "" then return M.say("couldn't identify your current area") end
+        M.upgradesArea = { name = area, key = upgradeAreaKey(area) }
+      end
+      applyFilter(S, S.filter)
+      draw(S)
+    end } }
+  end
   local out = flowUnits(controls, width)
-  out[#out + 1] = restrictedControl
+  if restrictedControl then out[#out + 1] = restrictedControl end
   if S.bazaar then
     table.insert(out, 1, header("gear", "", width, S.bazaar.title))
     if S.bazaar.problem then out[#out + 1] = { { C.flag, S.bazaar.problem } } end
@@ -28870,6 +28889,8 @@ local function makePage(S, width)
   end
   if first <= last then
     out[#out + 1] = { { C.dim, ("%d–%d of %d · Page %d/%d"):format(first, last, #S.rows, S.page, math.ceil(#S.rows / PAGE_SIZE)) } }
+  elseif S.metric == "favorites" then
+    out[#out + 1] = { { C.dim, "No favorites yet. Use [Favorite] on an upgrade to save it here." } }
   elseif S.bazaar and #S.allRows == 0 then
     out[#out + 1] = { { C.text, "No matching offers in the captured listings." } }
   elseif not next(S.baselines) or (S.metric == "ar" and S.filter and not S.baselines[S.filter]) then
@@ -28917,13 +28938,15 @@ local function makePage(S, width)
   end
   local group
   local locations = armorLocations()
+  local favorites = M.dbGet("upgrades:favorites") or {}
   for i = first, last do
     local r = S.rows[i]
     if r.group ~= group then
       group = r.group
       out[#out + 1] = {}
-      out[#out + 1] = { { C.title, cleanText((group:gsub("^%l", string.upper))) },
-        { C.dim, " · replacing " .. cleanText(r.old.item.name) } }
+      local heading = { { C.title, cleanText((group:gsub("^%l", string.upper))) } }
+      if S.metric ~= "favorites" and r.old then heading[#heading + 1] = { C.dim, " · replacing " .. cleanText(r.old.item.name) } end
+      out[#out + 1] = heading
     end
     local name = r.item.name
     local source = annwnCached(S, name)
@@ -28942,34 +28965,46 @@ local function makePage(S, width)
         openUrl(cached and cached.id and (ANNWN .. "/item/" .. cached.id) or annwnSearch(name))
       end },
     }
-    out[#out + 1] = { { C.slot, "[Compare]", action = function() M.compareUpgrade(r.old.item.name, name) end } }
-    local text = M.rawUpgradeChange(r.metric, r)
-    local stats = { { r.delta == 0 and C.slot or C.plus, "  " .. text } }
-    local used = ulen(text) + 2
-    local function extra(label)
-      if used + 3 + ulen(label) > width then return end
-      stats[#stats + 1] = { C.dim, " · " }
-      stats[#stats + 1] = { C.text, label }
-      used = used + 3 + ulen(label)
+    local actions = {}
+    if r.old then
+      actions[#actions + 1] = { { C.slot, "[Compare]", action = function() M.compareUpgrade(r.old.item.name, name) end } }
     end
-    if r.offense then
-      local p = r.offense.parts
-      extra(("Hit %.0f%% → %.0f%%"):format(p.accuracy[1], p.accuracy[2]))
-      extra(("Crit %.0f%% → %.0f%%"):format(p.crit[1], p.crit[2]))
-    elseif r.accuracy then
-      extra(r.old.accuracy and ("Acc %g → %g"):format(r.old.accuracy, r.accuracy) or ("Acc " .. r.accuracy))
+    actions[#actions + 1] = { { favorites[name] and C.title or C.slot,
+      favorites[name] and "[Remove favorite]" or "[Favorite]", action = function()
+        M.upgradeFavorite(name, not favorites[name])
+        if S.metric == "favorites" then M.rawUpgradeSearch("favorites", "") else draw(S) end
+      end } }
+    addAll(out, flowUnits(actions, width))
+    if r.old then
+      if S.metric == "favorites" then out[#out + 1] = { { C.dim, "  Compared with " .. cleanText(r.old.item.name) } } end
+      local text = M.rawUpgradeChange(r.metric, r)
+      local stats = { { r.delta == 0 and C.slot or C.plus, "  " .. text } }
+      local used = ulen(text) + 2
+      local function extra(label)
+        if used + 3 + ulen(label) > width then return end
+        stats[#stats + 1] = { C.dim, " · " }
+        stats[#stats + 1] = { C.text, label }
+        used = used + 3 + ulen(label)
+      end
+      if r.offense then
+        local p = r.offense.parts
+        extra(("Hit %.0f%% → %.0f%%"):format(p.accuracy[1], p.accuracy[2]))
+        extra(("Crit %.0f%% → %.0f%%"):format(p.crit[1], p.crit[2]))
+      elseif r.accuracy then
+        extra(r.old.accuracy and ("Acc %g → %g"):format(r.old.accuracy, r.accuracy) or ("Acc " .. r.accuracy))
+      end
+      if not r.offense and r.crit then extra("Crit " .. r.crit .. "%") end
+      if r.item.level then extra("Lv " .. r.item.level) end
+      r.numbers = r.numbers or M.itemStats(r.item)
+      for _, stat in ipairs({
+        { "damage", "Dam bonus" }, { "attack-speed", "Atk spd" }, { "strength", "Str" }, { "hp", "HP" },
+        { "hp-regen", "HP regen" }, { "resilience", "Resilience" }, { "saving-spell", "Save spell" },
+      }) do
+        local n = r.numbers[stat[1]]
+        if n and n ~= 0 then extra(("%s %+g"):format(stat[2], n)) end
+      end
+      out[#out + 1] = stats
     end
-    if not r.offense and r.crit then extra("Crit " .. r.crit .. "%") end
-    if r.item.level then extra("Lv " .. r.item.level) end
-    r.numbers = r.numbers or M.itemStats(r.item)
-    for _, stat in ipairs({
-      { "damage", "Dam bonus" }, { "attack-speed", "Atk spd" }, { "strength", "Str" }, { "hp", "HP" },
-      { "hp-regen", "HP regen" }, { "resilience", "Resilience" }, { "saving-spell", "Save spell" },
-    }) do
-      local n = r.numbers[stat[1]]
-      if n and n ~= 0 then extra(("%s %+g"):format(stat[2], n)) end
-    end
-    out[#out + 1] = stats
     local questCost = M.questCostText(r.item)
     if questCost then out[#out + 1] = { { C.num, "  " .. questCost } } end
     if r.losesBackstab then out[#out + 1] = { { C.flag, "  Loses Backstab" } } end
@@ -29069,7 +29104,9 @@ function M.showUpgrades()
 end
 
 draw = function(S)
-  if S.area ~= M.upgradesArea or S.showRestricted ~= (M.upgradesShowRestricted == true) then applyFilter(S, S.filter) end
+  if S.metric ~= "favorites" and (S.area ~= M.upgradesArea or S.showRestricted ~= (M.upgradesShowRestricted == true)) then
+    applyFilter(S, S.filter)
+  end
   M.annwnPage = S
   if M.cfg.window and M.cfg.tabs then
     if M.upgradePg and M.tabOn == "upgrades" and not M.container.hidden then return M.showUpgrades() end
@@ -29122,12 +29159,28 @@ function M.rawUpgradeSearch(metric, args)
   if not valid then return M.say("usage: sbo eq upgrades " .. metric .. " [" .. key .. " <" .. (metric == "ar" and "wear slot" or "weapon type") .. ">]") end
   local announce = metric == "all" and M.cfg.window and M.cfg.tabs
   if announce then M.say("Comparing your equipment against the item database…") end
-  local rows, unread, baselines = M.rawUpgradeRows(metric == "all" and "ar" or metric)
-  if metric == "all" then
+  local combined = metric == "all" or metric == "favorites"
+  local rows, unread, baselines = M.rawUpgradeRows(combined and "ar" or metric)
+  if combined then
     local weapons, pending, equipped = M.rawUpgradeRows("damage")
     addAll(rows, weapons)
     for group, count in pairs(pending) do unread[group] = (unread[group] or 0) + count end
     for slot, baseline in pairs(equipped) do baselines[slot] = baseline end
+  end
+  if metric == "favorites" then
+    local upgrades, saved = {}, {}
+    for _, row in ipairs(rows) do upgrades[row.item.name] = row end
+    for name in pairs(M.dbGet("upgrades:favorites") or {}) do
+      local row = upgrades[name]
+      if not row then
+        local item = M.items[name]
+        row = { item = item or { name = name }, group = item and M.upgradeWearSlot(item) or "unknown slot", delta = 0,
+          reason = item and "No current upgrade comparison" or "Item stats unavailable" }
+      end
+      saved[#saved + 1] = row
+    end
+    table.sort(saved, upgradeOrder)
+    rows = saved
   end
   local S = { metric = metric, allRows = rows, unread = unread, baselines = baselines, sources = {}, requested = {} }
   applyFilter(S, filter)
@@ -30039,7 +30092,7 @@ M.CMDS = {
         return legacy("compare " .. r)
       end },
     { name = "compare against", args = "[{item}]", desc = "compare every look to one item; no item: stop", listOnly = true },
-    { name = "upgrades", args = "ar [slot {slot}]|damage [weapon {type}] (dam)|[all] [{role}] [{max level}]|{n}", desc = "all raw AR increases or weapons with equal or higher damage, or best upgrade per slot (all: anything seen, eqdb results included; a role: by that role only; a max level after all or a role: what you can wear now, then up to that level in its own section; n alone: compare it)",
+    { name = "upgrades", args = "ar [slot {slot}]|damage [weapon {type}] (dam)|favorites|[all] [{role}] [{max level}]|{n}", desc = "all raw AR increases or weapons with equal or higher damage, or best upgrade per slot (all: anything seen, eqdb results included; a role: by that role only; a max level after all or a role: what you can wear now, then up to that level in its own section; n alone: compare it)",
       run = function(r)
         local metric, filters = r:lower():match("^(%S+)%s*(.*)$")
         if metric == "dam" then metric = "damage" end
