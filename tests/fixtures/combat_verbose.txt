@@ -1,0 +1,311 @@
+# Combat excerpts. Player names anonymized. @target supplies the game's enemy HP update.
+
+=== councilman ===
+([53%]Ally)<2397hp 1948sp 736st>
+@target 2 the Head Councilman
+The Head Councilman is cut on the torso with Ally's slash causing heavy damage.
+The Head Councilman is cut on the tail with Ally's slash causing moderate damage.
+The Head Councilman is cut on the leg with Ally's slash causing heavy damage.
+The Head Councilman is cut on the leg with Ally's slash causing heavy damage.
+Ally carefully sidesteps out of the way of the Head Councilman's first attack.
+Ally is cut on the head with the Head Councilman's slash causing modest damage.
+Ally is cut on the head with the Head Councilman's slash causing modest damage.
+Ally is cut on the head with the Head Councilman's slash causing modest damage.
+The Head Councilman is jabbed on the arm with your pierce causing great damage.
+You fail to hit the Head Councilman with your second attack.
+You fail to hit the Head Councilman with your third attack.
+The Head Councilman is jabbed on the head with your pierce causing extensive damage.
+The Head Councilman is barely clinging to life.
+([49%]Ally)<2397hp 1949sp 762st>
+You begin to slit, but get confused about how it works halfway through.
+The Head Councilman is barely clinging to life.
+([49%]Ally)<2397hp 1949sp 762st>
+The Head Councilman is barely clinging to life.
+<2397hp 1949sp 762st>
+You attempt to sneak up behind the Head Councilman, but get noticed.
+The Head Councilman is barely clinging to life.
+<2397hp 1949sp 676st>
+You are smashed on the head by the Head Councilman's bash causing moderate damage.
+You are cut on the leg by the Head Councilman's slash causing modest damage.
+You are cut on the arm by the Head Councilman's slash causing modest damage.
+You are cut on the head by the Head Councilman's slash causing middling damage.
+You are cut on the arm by the Head Councilman's slash causing modest damage.
+You fail to hit the Head Councilman with your first attack.
+You fail to hit the Head Councilman with your second attack.
+The Head Councilman is jabbed on the head with your pierce causing tremendous damage.
+The Head Councilman is jabbed on the head with your pierce causing lethal damage. [CRIT]
+The Head Councilman has been slain!
+Your blood freezes as you hear the Head Councilman's death cry.
+You have completed a part of quest #3043, 'Trust your instincts!'!
+The Head Councilman collapses lifeless to the ground.
+<1833hp 1950sp 702st>
+
+=== senator ===
+([82%]Player)<1978hp 1968sp 1132st>
+@target 0 the Senator
+The Senator is jabbed on the torso with your pierce causing massive damage. [CRIT]
+You fail to hit the Senator with your second attack.
+You fail to hit the Senator with your third attack.
+The Senator is jabbed on the head with your pierce causing unbelievable damage.
+You are cut on the arm by the Senator's slash causing mild damage.
+You are cut on the dorsal-fin by the Senator's slash causing modest damage.
+You are cut on the leg by the Senator's slash causing modest damage.
+The Senator is barely clinging to life.
+([74%]Player)<1781hp 1968sp 1136st>
+You deliver a roundhouse kick to the Senator, connecting solidly.
+The Senator is smashed on the head with your bash causing lethal damage.
+The Senator has been slain!
+Your blood freezes as you hear the Senator's death cry.
+The Senator collapses lifeless to the ground.
+You take the sword of judgement from the corpse of the Senator.
+([74%]Player)<1792hp 1968sp 1056st>
+
+=== ash_dragon_formation ===
+([45%]Ally)<1509hp 1563sp 418st>
+@target 7 the Ash Dragon
+The Ash Dragon dodges out of the way of Ally's first attack.
+The Ash Dragon dodges out of the way of Ally's second attack.
+The Ash Dragon is burned on the torso with Ally's acid causing modest damage.
+The Ash Dragon is burned on the torso with Ally's acid causing modest damage.
+Ally catches the Ash Dragon's flames on a circular mirror shield.
+Ally is burned on the head with the Ash Dragon's flames causing modest damage.
+Ally is burned on the tail with the Ash Dragon's flames causing minimal damage.
+Ally's fireshield erupts as the Ash Dragon strikes him! the Ash Dragon is burned on the torso with Ally's flames causing no evident damage.
+Ally is burned on the head with the Ash Dragon's flames causing modest damage.
+Ally's fireshield erupts as the Ash Dragon strikes him! the Ash Dragon is burned on the torso with Ally's flames causing no obvious damage.
+The Ash Dragon is jabbed on the head with your pierce causing moderate damage. [CRIT]
+The Ash Dragon is jabbed on the wing with your pierce causing modest damage. [CRIT]
+The Ash Dragon is jabbed on the torso with your pierce causing modest damage.
+You attempt to sneak up behind the Ash Dragon, but get noticed.
+The Ash Dragon pales visibly as death nears.
+([42%]Ally)<1535hp 1567sp 348st>
+Ally's bash didn't seem to have any effect on the Ash Dragon.
+The Ash Dragon is blasted on the torso with Ally's sonic wave causing great damage.
+The Ash Dragon pales visibly as death nears.
+([43%]Ally)<1548hp 1569sp 367st>
+You begin to slit, but get confused about how it works halfway through.
+The Ash Dragon pales visibly as death nears.
+([43%]Ally)<1561hp 1571sp 385st>
+@target 4 the Ash Dragon
+The Ash Dragon dodges out of the way of Ally's first attack.
+The Ash Dragon dodges out of the way of Ally's second attack.
+Ally fails to hit the Ash Dragon with his third attack.
+The Ash Dragon is burned on the torso with Ally's acid causing heavy damage. [CRIT]
+The Ash Dragon's fireshield erupts as Ally strikes him! Ally is burned on the torso with the Ash Dragon's flames causing trivial damage.
+Ally catches the Ash Dragon's flames on a circular mirror shield.
+The Ash Dragon fails to hit Ally with his second attack.
+Ally is burned on the torso with the Ash Dragon's flames causing modest damage.
+Ally is burned on the head with the Ash Dragon's flames causing modest damage.
+Ally's fireshield erupts as the Ash Dragon strikes him! the Ash Dragon is burned on the torso with Ally's flames causing unnoticeable damage.
+You fail to hit the Ash Dragon with your first attack.
+The Ash Dragon is jabbed on the head with your pierce causing middling damage.
+The Ash Dragon's fireshield erupts at your strike! You are burned on the dorsal-fin by the Ash Dragon's flames causing slight damage.
+You fail to hit the Ash Dragon with your third attack.
+The Ash Dragon is jabbed on the head with your pierce causing moderate damage.
+The Ash Dragon is barely clinging to life.
+([41%]Ally)<1562hp 1573sp 401st>
+'Slit throat' cannot be used again for another 52s.
+The Ash Dragon is barely clinging to life.
+([41%]Ally)<1562hp 1573sp 401st>
+'Slit throat' cannot be used again for another 52s.
+The Ash Dragon is barely clinging to life.
+([41%]Ally)<1562hp 1573sp 401st>
+The Ash Dragon is choked on the torso with Ally's asphyxiation causing enormous damage.
+The Ash Dragon is burned on the torso with Ally's flames causing heavy damage. [WARDED]
+The Ash Dragon is barely clinging to life.
+([41%]Ally)<1575hp 1575sp 419st>
+The Ash Dragon is barely clinging to life.
+([42%]Ally)<1587hp 1577sp 438st>
+@target 1 the Ash Dragon
+The Ash Dragon dodges out of the way of Ally's first attack.
+Ally fails to hit the Ash Dragon with his second attack.
+The Ash Dragon dodges out of the way of Ally's third attack.
+The Ash Dragon is burned on the torso with Ally's acid causing moderate damage.
+Ally is burned on the head with the Ash Dragon's flames causing modest damage.
+Ally's fireshield erupts as the Ash Dragon strikes him! the Ash Dragon is burned on the torso with Ally's flames causing insignificant damage.
+Ally catches the Ash Dragon's flames on a circular mirror shield.
+Ally is burned on the head with the Ash Dragon's flames causing modest damage.
+The Ash Dragon is jabbed on the head with your pierce causing heavy damage.
+The Ash Dragon is jabbed on the head with your pierce causing heavy damage.
+The Ash Dragon's fireshield erupts at your strike! You are burned on the dorsal-fin by the Ash Dragon's flames causing trifling damage.
+The Ash Dragon is jabbed on the head with your pierce causing great damage.
+The Ash Dragon is jabbed on the arm with your pierce causing moderate damage.
+The Ash Dragon's fireshield erupts at your strike! You are burned on the dorsal-fin by the Ash Dragon's flames causing trivial damage.
+The Ash Dragon is barely clinging to life.
+([39%]Ally)<1581hp 1579sp 446st>
+The Ash Dragon is choked on the torso with Ally's asphyxiation causing huge damage. [WARDED]
+The Ash Dragon is burned on the torso with Ally's flames causing extensive damage. [WARDED]
+The Ash Dragon is barely clinging to life.
+([39%]Ally)<1581hp 1579sp 446st>
+The Ash Dragon is harmed on the torso with Ally's energy causing giant damage.
+The Ash Dragon is jabbed on the torso with Ally's pierce causing extensive damage.
+The Ash Dragon is barely clinging to life.
+([40%]Ally)<1593hp 1581sp 464st>
+You deliver a roundhouse kick to the Ash Dragon, connecting solidly.
+Your bash didn't seem to have any effect on the Ash Dragon.
+The Ash Dragon is barely clinging to life.
+([40%]Ally)<1593hp 1581sp 383st>
+The Ash Dragon dodges out of the way of Ally's first attack.
+The Ash Dragon dodges out of the way of Ally's second attack.
+The Ash Dragon is burned on the head with Ally's acid causing unbelievable damage.
+The Ash Dragon's fireshield erupts as Ally strikes him! Ally is burned on the torso with the Ash Dragon's flames causing superficial damage.
+The Ash Dragon is burned on the torso with Ally's acid causing lethal damage.
+The Ash Dragon has been slain!
+Your blood freezes as you hear the Ash Dragon's death cry.
+The Ash Dragon collapses lifeless to the ground.
+You take boss loot from the corpse of the Ash Dragon.
+<1617hp 1584sp 420st>
+<1617hp 1584sp 420st>
+
+=== ash_dragon_first_fight ===
+([55%]Ally)<2224hp 1569sp 925st>
+@target 2 the Ash Dragon
+Ally is burned on the arm with the Ash Dragon's flames causing minimal damage.
+Ally is burned on the tail with the Ash Dragon's flames causing minimal damage.
+Ally is burned on the head with the Ash Dragon's flames causing mild damage.
+The Ash Dragon is cut on the torso with Ally's slash causing heavy damage.
+The Ash Dragon is cut on the arm with Ally's slash causing heavy damage.
+The Ash Dragon is cut on the torso with Ally's slash causing great damage.
+The Ash Dragon is cut on the torso with Ally's slash causing enormous damage.
+The Ash Dragon's fireshield erupts as Ally strikes him! Ally is burned on the torso with the Ash Dragon's flames causing trivial damage.
+You fail to hit the Ash Dragon with your first attack.
+The Ash Dragon is jabbed on the leg with your pierce causing middling damage.
+The Ash Dragon's fireshield erupts at your strike! You are burned on the dorsal-fin by the Ash Dragon's flames causing trivial damage.
+The Ash Dragon is jabbed on the head with your pierce causing heavy damage.
+The Ash Dragon is jabbed on the leg with your pierce causing moderate damage.
+The Ash Dragon is barely clinging to life.
+([52%]Ally)<2226hp 1575sp 939st>
+The Ash Dragon is impacted on the leg with Ally's whirlwind causing giant damage. [WARDED]
+The Ash Dragon is electrocuted on the leg with Ally's lightning causing tremendous damage.
+The Ash Dragon is barely clinging to life.
+([52%]Ally)<2231hp 1577sp 949st>
+You attempt to sneak up behind the Ash Dragon, but get noticed.
+The Ash Dragon is barely clinging to life.
+([53%]Ally)<2231hp 1577sp 849st>
+Ally is burned on the tail with the Ash Dragon's flames causing minimal damage.
+Ally's fireshield erupts as the Ash Dragon strikes him! the Ash Dragon is burned on the torso with Ally's flames causing insignificant damage.
+Ally is burned on the leg with the Ash Dragon's flames causing minimal damage.
+Ally's fireshield erupts as the Ash Dragon strikes him! the Ash Dragon is burned on the torso with Ally's flames causing trivial damage.
+Ally is burned on the head with the Ash Dragon's flames causing modest damage.
+Ally is burned on the tail with the Ash Dragon's flames causing minimal damage.
+Ally's fireshield erupts as the Ash Dragon strikes him! the Ash Dragon is burned on the torso with Ally's flames causing insignificant damage.
+Ally is burned on the head with the Ash Dragon's flames causing modest damage.
+The Ash Dragon is cut on the torso with Ally's slash causing giant damage.
+The Ash Dragon is cut on the torso with Ally's slash causing huge damage.
+The Ash Dragon is cut on the leg with Ally's slash causing huge damage.
+Ally fails to hit the Ash Dragon with his fourth attack.
+The Ash Dragon is jabbed on the head with your pierce causing unbelievable damage.
+The Ash Dragon's fireshield erupts at your strike! You are burned on the dorsal-fin by the Ash Dragon's flames causing slight damage.
+The Ash Dragon is jabbed on the torso with your pierce causing lethal damage. [CRIT]
+The Ash Dragon has been slain!
+Your blood freezes as you hear the Ash Dragon's death cry.
+The Ash Dragon collapses lifeless to the ground.
+You take boss loot from the corpse of the Ash Dragon.
+<2225hp 1583sp 870st>
+<2225hp 1583sp 870st>
+
+=== vandyne ===
+([87%]Player)<1835hp 1807sp 1221st>
+You deliver a roundhouse kick to the High Priestess of Vandyne, connecting solidly.
+The High Priestess of Vandyne is smashed on the head with your bash causing moderate damage.
+The High Priestess of Vandyne is in terrible condition.
+([89%]Player)<1871hp 1826sp 1184st>
+@target 25 the High Priestess of Vandyne
+You fail to hit the High Priestess of Vandyne with your first attack.
+You fail to hit the High Priestess of Vandyne with your second attack.
+You fail to hit the High Priestess of Vandyne with your third attack.
+The High Priestess of Vandyne dodges out of the way of your fourth attack.
+The High Priestess of Vandyne fails to hit you with her first attack.
+You are smashed on the arm by the High Priestess of Vandyne's bash causing middling damage.
+The High Priestess of Vandyne begins casting a spell...
+You are smashed on the leg by the High Priestess of Vandyne's bash causing middling damage.
+The High Priestess of Vandyne is in terrible condition.
+([79%]Player)<1670hp 1826sp 1183st>
+You deliver a roundhouse kick to the High Priestess of Vandyne, connecting solidly.
+The High Priestess of Vandyne is smashed on the head with your bash causing moderate damage.
+The High Priestess of Vandyne is vomiting blood.
+([80%]Player)<1695hp 1836sp 1133st>
+The High Priestess of Vandyne has completed her casting.
+You are corrupted on the head by the High Priestess of Vandyne's corruption causing tremendous damage.
+You are harmed on the head by the High Priestess of Vandyne's energy causing incredible damage.
+The High Priestess of Vandyne is vomiting blood.
+([17%]Player)<363hp 1841sp 1151st>
+The High Priestess of Vandyne dodges out of the way of your first attack.
+The High Priestess of Vandyne dodges out of the way of your second attack.
+You fail to hit the High Priestess of Vandyne with your third attack.
+You are smashed on the head by the High Priestess of Vandyne's bash causing extensive damage.
+You are smashed on the arm by the High Priestess of Vandyne's bash causing tremendous damage.
+You are smashed on the tail by the High Priestess of Vandyne's bash causing shocking damage.
+Your disembodied soul rises from your ravaged corpse.
+<2000hp 2000sp 1600st>
+
+=== thug ===
+<2093hp 2005sp 1370st>
+@target 34 a hired thug
+You dodge out of the way of a hired thug's first attack.
+A hired thug dodges out of the way of your first attack.
+A hired thug is scalded on the arm with your scalding water causing tremendous damage. [CRIT]
+A hired thug is scalded on the leg with your scalding water causing tremendous damage.
+A hired thug is in terrible condition.
+<2093hp 2005sp 1366st>
+You have completed a part of quest #31140, 'Don't Drink And Ride'!
+A hired thug is in terrible condition.
+<2093hp 2005sp 1366st>
+You dodge out of the way of a hired thug's first attack.
+You are smashed on the leg by a hired thug's bash causing trifling damage.
+A hired thug dodges out of the way of your first attack.
+A hired thug is scalded on the leg with your scalding water causing unbearable damage. [CRIT]
+A hired thug is scalded on the arm with your scalding water causing lethal damage.
+A hired thug has been slain!
+Your blood freezes as you hear a hired thug's death cry.
+A hired thug collapses lifeless to the ground.
+<2080hp 2005sp 1359st>
+
+=== backstab ===
+<2093hp 2005sp 1362st>
+You stab a satisfied patron in the back with the perfect hook made by a master weaponsmith.
+A satisfied patron is jabbed on the torso with your pierce causing lethal damage.
+A satisfied patron has been slain!
+Your backstab annihilates a satisfied patron and it falls to the ground, dead.
+Your blood freezes as you hear a satisfied patron's death cry.
+A satisfied patron collapses lifeless to the ground.
+<2093hp 2005sp 1315st>
+
+=== baron ===
+([96%]Player)<2347hp 2005sp 1232st>
+@target 100 Baron Rothchild
+You are cut on the arm by Baron Rothchild's slash causing minimal damage.
+You are cut on the dorsal-fin by Baron Rothchild's slash causing mild damage.
+Baron Rothchild is in perfect health.
+([96%]Player)<2347hp 2005sp 1232st>
+Abandoning all strategy, you run headlong into Baron Rothchild, tackling him and punching him until your knuckles bleed.
+Your bash didn't seem to have any effect on Baron Rothchild.
+Baron Rothchild is blasted on the torso with your sonic wave causing huge damage.
+Baron Rothchild has some significant wounds.
+([95%]Player)<2328hp 2005sp 1108st>
+@target 73 Baron Rothchild
+Baron Rothchild dodges out of the way of your first attack.
+Your second attack didn't seem to have any effect on Baron Rothchild.
+You are cut on the tail by Baron Rothchild's slash causing minimal damage.
+Baron Rothchild has some significant wounds.
+([93%]Player)<2269hp 2005sp 1112st>
+
+=== yeti ===
+<1918hp 1970sp 917st>
+@target 54 a savage yeti
+You skillfully sidestep out of the way of a savage yeti's first attack.
+A savage yeti fails to hit you with their second attack.
+You are frozen on the arm by a savage yeti's frost causing minimal damage.
+A savage yeti is jabbed on the head with your pierce causing moderate damage.
+A savage yeti is jabbed on the leg with your pierce causing heavy damage. [CRIT]
+A savage yeti is jabbed on the head with your pierce causing heavy damage.
+<1889hp 1970sp 919st>
+@target 45 a savage yeti
+You skillfully parry a savage yeti's first attack.
+A savage yeti attempts to bash you over the head with their clenched fist, but misses.
+You are frozen on the head by a savage yeti's frost causing modest damage. [CRIT]
+A savage yeti fails to hit you with their attack.
+A savage yeti is jabbed on the leg with your pierce causing moderate damage.
+You fail to hit a savage yeti with your second attack.
+A savage yeti is jabbed on the leg with your pierce causing moderate damage.
+<1820hp 1970sp 947st>

@@ -11040,6 +11040,56 @@ def combat_aligned_condenses_confirmed_formation_activity():
 
 
 @test
+def combat_aligned_saved_fight_replays():
+    scenes = re.split(r"(?m)^=== (\w+) ===\n", Path(fixture("combat_verbose.txt")).read_text())
+    expected = {
+        "councilman": ("Ally: dealt", "took", "pierce x2/1", "0%"),
+        "senator": ("pierce x2/1", "kick", "0%"),
+        "ash_dragon_formation": ("Ally: dealt", "fireshield", "BLOCK flames", "DODGE attack", "MISS attack", "0%"),
+        "ash_dragon_first_fight": ("Ally: dealt", "fireshield", "0%"),
+        "vandyne": ("casting", "corruption", "energy"),
+        "thug": ("scalding water x2/1", "34%", "0%"),
+        "backstab": ("~100% : backstab", "0%"),
+        "baron": ("-27% : lay out", "73% -27%", "IMMUN"),
+        "yeti": ("DODGE : attack", "PARRY : attack", "45% -9%", "Crits this fight · Enemy 1 · You 1"),
+    }
+    assert set(scenes[1::2]) == set(expected)
+    for name, raw in zip(scenes[1::2], scenes[2::2]):
+        o = Oven()
+        o.lua("""
+          sbo.cfg.combatAligned = true
+          sbo.cfg.maxes = {hp = 2433}
+          sbo.characterName = "Player"
+          OUT, GAGGED = {}, {}
+          sbo.combatEcho = function(parts)
+            local text = {}
+            for _, part in ipairs(parts) do text[#text + 1] = part[2] end
+            OUT[#OUT + 1] = table.concat(text)
+          end
+          deleteLine = function() GAGGED[#GAGGED + 1] = line end
+        """)
+        for line in raw.splitlines():
+            if line.startswith("@target "):
+                _, pct, target = line.split(" ", 2)
+                o.ev("function(pct, name) sbo.live.target = {pct = pct, name = name} end")(int(pct), target)
+            elif line:
+                o.feed(line)
+        o.lua("runTimers()")
+        text = "\n".join(o.ev("OUT").values())
+        for result in expected[name]:
+            assert result in text, f"{name}: missing {result!r}\n{text}"
+        assert "Since last HP reading" not in text and "(last seen)" not in text, name
+        gagged = list(o.ev("GAGGED").values())
+        for line in raw.splitlines():
+            if any(marker in line for marker in ("[WARDED]", "has been slain!", "boss loot",
+                                                  "completed a part of quest", "panic", "disembodied soul")):
+                assert line not in gagged, (name, line)
+        if name == "ash_dragon_formation":
+            retaliation = [line for line in raw.splitlines() if "fireshield erupts as" in line]
+            assert retaliation and all(line in gagged for line in retaliation), retaliation
+
+
+@test
 def combat_mxp_lines():
     o = Oven()
     o.lua('''OUT = {}

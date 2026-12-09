@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.284"
+M.version = "1.99.285"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -12420,6 +12420,7 @@ do
   }
   local damageSeverity = {}
   for i, word in ipairs(damageBands) do damageSeverity[word] = (i - 1) * 100 / (#damageBands - 1) end
+  for _, word in ipairs({ "no evident", "no obvious", "unnoticeable", "minuscule" }) do damageSeverity[word] = 0 end
 
   function M.combatCellName(name, count, width, crits)
     local suffix = ""
@@ -12712,22 +12713,35 @@ do
 
   local function formationHit(text, ally, opponent)
     if not ally or not opponent or ally:lower() == opponent then return end
-    local plain, crit = text:gsub(" %[CRIT%]$", "")
+    local shield, retaliation = text:match("^(.+)'s fireshield erupts as .- strikes %a+! (.+)$")
+    local plain, crit = (retaliation or text):gsub(" %[CRIT%]$", "")
     local victim, actor, kind, amount = plain:match("^(.-) is .- with (.-)'s (.-) causing (.-) damage[.!]+$")
     if not victim then victim, actor, kind, amount = plain:match("^(.-) is .- by (.-)'s (.-) causing (.-) damage[.!]+$") end
     local key = ally:lower()
-    local direction
-    if victim and actor then
-      if victim:lower() == opponent and actor:lower() == key then direction = "dealt"
-      elseif victim:lower() == key and actor:lower() == opponent then direction = "took" end
+    local function direction(source, target)
+      if not source or not target then return end
+      if source:lower() == key and target:lower() == opponent then return "dealt" end
+      if source:lower() == opponent and target:lower() == key then return "took" end
     end
-    if direction then
-      return direction, { name = kind, amount = amount, count = 1, result = crit > 0 and "CRIT" or "HIT" }
+    local side = direction(actor, victim)
+    if side then
+      if shield and shield:lower() == actor:lower() then kind = "fireshield" end
+      return side, { name = kind, amount = amount, count = 1, result = crit > 0 and "CRIT" or "HIT" }
     end
     victim, actor = plain:match("^(.-) %a+ sidesteps out of the way of (.-)'s %a+ attack%.$")
-    if victim and victim:lower() == key and actor:lower() == opponent then
-      return "took", { name = "attack", count = 1, result = "DODGE" }
-    end
+    if not victim then victim, actor = plain:match("^(.-) dodges out of the way of (.-)'s %a+ attack%.$") end
+    side = direction(actor, victim)
+    if side then return side, { name = "attack", count = 1, result = "DODGE" } end
+    actor, victim = plain:match("^(.-) fails to hit (.-) with %a+ %a+ attack%.$")
+    if not actor then actor, victim = plain:match("^(.-) fails to hit (.-) with %a+ attack%.$") end
+    side = direction(actor, victim)
+    if side then return side, { name = "attack", count = 1, result = "MISS" } end
+    victim, actor, kind = plain:match("^(.-) catches (.-)'s (.-) on .+%.$")
+    side = direction(actor, victim)
+    if side then return side, { name = kind, count = 1, result = "BLOCK" } end
+    actor, kind, victim = plain:match("^(.-)'s (.-) didn't seem to have any effect on (.-)%.$")
+    side = direction(actor, victim)
+    if side then return side, { name = kind, count = 1, result = "IMMUN" } end
   end
 
   function M.alignedCombatLine(text, prompt)
