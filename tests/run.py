@@ -10784,6 +10784,14 @@ def combat_aligned_is_opt_in_and_aligns_the_full_text():
     assert o.ev("#OUT == 0 and #GAGGED == 0")
     o.lua('sbo.command("config combat.aligned on")')
     assert o.ev("sbo.cfg.combatAligned")
+    o.feed("You pay a wandering druidess 1,305 gold from your gold on hand.",
+           "A wandering druidess begins casting a spell...",
+           "<1000hp 500sp 200st>",
+           "A wandering druidess has completed her casting.",
+           "Your muscles surge with increased strength.",
+           "<1000hp 500sp 200st>")
+    o.lua("runTimers()")
+    assert o.ev("#OUT == 0 and #GAGGED == 0")
     o.feed("<1000hp 500sp 200st>", attack, "|||||||||||||||| 76%", "<950hp 500sp 200st>")
     o.feed(attack, attack, "You fail to hit Ithilwen with your first attack.",
            "Ithilwen is cut on the arm with your telekinetic explosion causing 14% damage.",

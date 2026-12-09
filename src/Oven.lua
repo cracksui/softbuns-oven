@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.274"
+M.version = "1.99.275"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -12526,7 +12526,7 @@ do
       local R, target = S.pending, M.live.target
       local freshTarget = target ~= S.target
       S.pending, S.hp, S.target = nil, hp, target
-      if not R or (#R.you == 0 and #R.enemy == 0 and #R.warnings == 0) then return end
+      if not R then return end
       local room, at = M.currentRoom(), now()
       if S.ended or S.room ~= room or not S.at or at - S.at > 10 or S.key ~= R.key then
         S.number, S.pct, S.enemyCrits, S.yourCrits = 0, nil, 0, 0
@@ -12562,13 +12562,14 @@ do
     local side, actor, name, result, amount, keep = attack(text)
     local casting = not side and (text:match("^(.+) begins casting a spell%.%.%.$")
       or text:match("^Hidden in the shadows, (.+) prepares to strike you%.$"))
-    if not side and not casting then return end
     local R = S.pending
-    if not R then R = { enemy = {}, you = {}, warnings = {} }; S.pending = R end
     if casting then
-      recordActor(R, casting)
+      -- Shop clerics use the same casting line as enemies. Only fold it into a round
+      -- if attacks in this batch have already identified the caster as an opponent.
+      if not R or R.key ~= casting:lower() then return end
       R.warnings[#R.warnings + 1] = text
-    else
+    elseif side then
+      if not R then R = { enemy = {}, you = {}, warnings = {} }; S.pending = R end
       recordActor(R, actor)
       if result == "CRIT" then
         local counter = side == "enemy" and "enemyCrits" or "yourCrits"
@@ -12583,6 +12584,8 @@ do
       else
         hits[#hits + 1] = { actor = actor, name = name, result = result, count = 1, delta = delta }
       end
+    else
+      return
     end
     return not keep
   end
