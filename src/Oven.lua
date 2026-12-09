@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.285"
+M.version = "1.99.286"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -12408,7 +12408,6 @@ end
 
 do
   local NAME_WIDTH, RESULT_WIDTH = 20, 13
-  local PREFIX_WIDTH = 13
   local CELL_WIDTH = 1 + RESULT_WIDTH + 3 + NAME_WIDTH + 2
 
   -- Approximate weakest-to-strongest order for the game's verbose damage words.
@@ -12551,16 +12550,16 @@ do
     return cells
   end
 
-  local function renderSide(out, label, delta, hits, nameWidth, perLine)
-    local total = signed(delta)
-    out[#out + 1] = { C.dim, "\n" .. pad(label, 7) }
+  local function renderSide(out, label, delta, hits, labelWidth, nameWidth, perLine)
+    local total = delta == false and "" or signed(delta)
+    out[#out + 1] = { C.dim, "\n" .. pad(label, labelWidth) }
     out[#out + 1] = { resultColor(total), string.format("%5s", total) }
     out[#out + 1] = { C.dim, " " }
     local cells = damageCells(hits)
     if #cells == 0 then out[#out + 1] = { C.dim, "|" }; return end
     for i, hit in ipairs(cells) do
       if i > 1 and (i - 1) % perLine == 0 then
-        out[#out + 1] = { C.dim, "\n" .. string.rep(" ", PREFIX_WIDTH) }
+        out[#out + 1] = { C.dim, "\n" .. string.rep(" ", labelWidth + 6) }
       end
       local result = M.combatCellName(hit.result, nil, RESULT_WIDTH)
       out[#out + 1] = { C.dim, "| " }
@@ -12592,26 +12591,6 @@ do
     if name then out[#out + 1] = { C.item, "  " .. name } end
   end
 
-  local function renderAlly(out, ally)
-    if not ally then return end
-    out[#out + 1] = { C.item, "\n" .. ally.name .. ": " }
-    local sides = {{ "dealt ", ally.dealt }, { "took ", ally.took }}
-    for i, side in ipairs(sides) do
-      local hits = damageCells(groupedHits(side[2]))
-      if #hits > 0 then
-        out[#out + 1] = { C.dim, (i == 2 and #ally.dealt > 0 and " · " or "") .. side[1] }
-        for j, hit in ipairs(hits) do
-          if j > 1 then out[#out + 1] = { C.dim, ", " } end
-          out[#out + 1] = { hit.damageWord and C.minus or resultColor(hit.result), hit.result }
-          local label = M.combatCellName(hit.name, hit.count, NAME_WIDTH, hit.crits)
-          local crit = (hit.crits or 0) > 0 and tostring(hit.crits)
-          out[#out + 1] = { C.text, " " .. (crit and label:sub(1, #label - #crit) or label) }
-          if crit then out[#out + 1] = { C.title, crit } end
-        end
-      end
-    end
-  end
-
   function M.alignedCombatSegments(round, width)
     local out = {}
     if not round.healthUpdate then out[1] = { C.title, "Round " .. round.number .. ":" } end
@@ -12620,7 +12599,10 @@ do
       out[#out + 1] = { C.minus, " · Enemy " .. round.enemyCrits }
       out[#out + 1] = { C.plus, " · You " .. round.yourCrits }
     end
-    local available = (width or columns("main")) - PREFIX_WIDTH - 1
+    local ally = round.ally
+    local allyName = ally and M.combatCellName(ally.name, nil, 14)
+    local labelWidth = allyName and (ulen(allyName) + 7) or 7
+    local available = (width or columns("main")) - labelWidth - 7
     local nameWidth = math.max(8, math.min(NAME_WIDTH, available - (CELL_WIDTH - NAME_WIDTH)))
     local perLine = math.max(1, math.floor(available / (CELL_WIDTH - NAME_WIDTH + nameWidth)))
     local attributed = round.interval and round.damage and #round.damage.hits == 1
@@ -12638,15 +12620,22 @@ do
     end
     if not round.healthUpdate then
       if #round.enemy > 0 or (round.yourChange or 0) ~= 0 then
-        renderSide(out, "Enemy:", round.yourChange, groupedHits(round.enemy), nameWidth, perLine)
+        renderSide(out, "Enemy:", round.yourChange, groupedHits(round.enemy), labelWidth, nameWidth, perLine)
       end
       for _, warning in ipairs(round.warnings) do
-        out[#out + 1] = { "magenta", "\n" .. string.rep(" ", PREFIX_WIDTH + 2) .. warning }
+        out[#out + 1] = { "magenta", "\n" .. string.rep(" ", labelWidth + 8) .. warning }
       end
     end
     local youChange = (attributed or (not round.interval and not round.sharedDamage)) and round.enemyChange or nil
-    if #you > 0 or (youChange or 0) ~= 0 then renderSide(out, "You:", youChange, you, nameWidth, perLine) end
-    renderAlly(out, round.ally)
+    if #you > 0 or (youChange or 0) ~= 0 then renderSide(out, "You:", youChange, you, labelWidth, nameWidth, perLine) end
+    if ally then
+      if #ally.dealt > 0 then
+        renderSide(out, allyName .. " dealt:", false, groupedHits(ally.dealt), labelWidth, nameWidth, perLine)
+      end
+      if #ally.took > 0 then
+        renderSide(out, allyName .. " took:", false, groupedHits(ally.took), labelWidth, nameWidth, perLine)
+      end
+    end
     if round.pct == nil and round.condition then
       out[#out + 1] = { C.dim, "\n⚔ " }
       out[#out + 1] = { C.item, round.condition }

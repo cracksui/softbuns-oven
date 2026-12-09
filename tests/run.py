@@ -11031,7 +11031,10 @@ def combat_aligned_condenses_confirmed_formation_activity():
            boss + " is barely clinging to life.", prompt)
     o.lua('runTimers()')
     _, two, three = list(o.ev("OUT").values())
-    assert "Visage: dealt ~48% slash x2 · took ~35% slash, DODGE attack" in two, two
+    assert "Visage dealt:" in two and "~48% : slash x2" in two, two
+    assert "Visage took:" in two and "~35% : slash" in two and "DODGE : attack" in two, two
+    rows = [line for line in two.splitlines() if line.startswith(("You:", "Visage dealt:", "Visage took:"))]
+    assert len(rows) == 3 and len({(line.index("|"), line.index(" : ", line.index("|"))) for line in rows}) == 1, two
     assert "~52% : pierce" in two and "-8% : pierce" not in two, two
     assert "2% -8%" in two and "last seen" not in two, two
     assert three.splitlines()[-1] == "⚔ The Head Councilman is barely clinging to life.", three
@@ -11043,10 +11046,10 @@ def combat_aligned_condenses_confirmed_formation_activity():
 def combat_aligned_saved_fight_replays():
     scenes = re.split(r"(?m)^=== (\w+) ===\n", Path(fixture("combat_verbose.txt")).read_text())
     expected = {
-        "councilman": ("Ally: dealt", "took", "pierce x2/1", "0%"),
+        "councilman": ("Ally dealt:", "Ally took:", "pierce x2/1", "0%"),
         "senator": ("pierce x2/1", "kick", "0%"),
-        "ash_dragon_formation": ("Ally: dealt", "fireshield", "BLOCK flames", "DODGE attack", "MISS attack", "0%"),
-        "ash_dragon_first_fight": ("Ally: dealt", "fireshield", "0%"),
+        "ash_dragon_formation": ("Ally dealt:", "fireshield", "BLOCK : flames", "DODGE : attack", "MISS : attack", "0%"),
+        "ash_dragon_first_fight": ("Ally dealt:", "fireshield", "0%"),
         "vandyne": ("casting", "corruption", "energy"),
         "thug": ("scalding water x2/1", "34%", "0%"),
         "backstab": ("~100% : backstab", "0%"),
