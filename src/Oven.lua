@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.279"
+M.version = "1.99.280"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -12407,7 +12407,7 @@ function M.combatLine(F, segs, final)
 end
 
 do
-  local NAME_WIDTH, RESULT_WIDTH = 20, 5
+  local NAME_WIDTH, RESULT_WIDTH = 20, 13
   local PREFIX_WIDTH = 13
   local CELL_WIDTH = 1 + RESULT_WIDTH + 3 + NAME_WIDTH + 2
 
@@ -12429,6 +12429,15 @@ do
     return text == "HIT" and C.text or C.dim
   end
 
+  local function addDamageAmount(group, hit)
+    local label = hit.delta and signed(hit.delta) or hit.amount or "--"
+    group.amounts = group.amounts or {}
+    for _, item in ipairs(group.amounts) do
+      if item.label == label then item.count = item.count + hit.count; return end
+    end
+    group.amounts[#group.amounts + 1] = { label = label, count = hit.count }
+  end
+
   local function groupedHits(hits)
     local out, byKey = {}, {}
     for _, hit in ipairs(hits) do
@@ -12444,6 +12453,7 @@ do
       group.count = group.count + hit.count
       group.complete = group.complete and hit.delta ~= nil
       group.delta = group.delta + (hit.delta or 0)
+      if landed then addDamageAmount(group, hit) end
     end
     for _, group in ipairs(out) do if not group.complete then group.delta = nil end end
     return out
@@ -12463,6 +12473,7 @@ do
         entry.count = entry.count + hit.count
         entry.delta = entry.delta + (hit.delta or 0)
         entry.complete = entry.complete and hit.delta ~= nil
+        if hit.result ~= "USED" then addDamageAmount(entry, hit) end
         ledger.uncertain = ledger.uncertain or hit.result == "USED"
       end
     end
@@ -12495,23 +12506,41 @@ do
     end
   end
 
+  local function damageCells(hits)
+    local cells = {}
+    for _, hit in ipairs(hits) do
+      if not hit.delta and hit.amounts then
+        for _, amount in ipairs(hit.amounts) do
+          cells[#cells + 1] = { name = hit.name, count = amount.count, result = amount.label,
+            damageWord = amount.label ~= "--" and amount.label:sub(1, 1) ~= "-" }
+        end
+      else
+        local result = hit.delta and signed(hit.delta) or hit.result
+        if result == "HIT" or result == "CRIT" then result = "--" end
+        cells[#cells + 1] = { name = hit.name, count = hit.count, result = result }
+      end
+    end
+    return cells
+  end
+
   local function renderSide(out, label, delta, hits, nameWidth, perLine)
     local total = signed(delta)
     out[#out + 1] = { C.dim, "\n" .. pad(label, 7) }
     out[#out + 1] = { resultColor(total), string.format("%5s", total) }
     out[#out + 1] = { C.dim, " " }
-    if #hits == 0 then out[#out + 1] = { C.dim, "|" }; return end
-    for i, hit in ipairs(hits) do
+    local cells = damageCells(hits)
+    if #cells == 0 then out[#out + 1] = { C.dim, "|" }; return end
+    for i, hit in ipairs(cells) do
       if i > 1 and (i - 1) % perLine == 0 then
         out[#out + 1] = { C.dim, "\n" .. string.rep(" ", PREFIX_WIDTH) }
       end
-      local result = hit.delta and signed(hit.delta) or hit.result
+      local result = M.combatCellName(hit.result, nil, RESULT_WIDTH)
       out[#out + 1] = { C.dim, "| " }
-      out[#out + 1] = { resultColor(result), string.format("%" .. RESULT_WIDTH .. "s", result) }
+      out[#out + 1] = { hit.damageWord and C.minus or resultColor(result), string.rep(" ", RESULT_WIDTH - ulen(result)) .. result }
       out[#out + 1] = { C.dim, " : " }
       out[#out + 1] = { C.text, pad(M.combatCellName(hit.name, hit.count, nameWidth), nameWidth) }
       out[#out + 1] = { C.dim, " " }
-      if i % perLine == 0 or i == #hits then out[#out + 1] = { C.dim, "|" } end
+      if i % perLine == 0 or i == #cells then out[#out + 1] = { C.dim, "|" } end
     end
   end
 
@@ -12743,7 +12772,7 @@ do
           -- Relabel the final hit, splitting it out if regular hits were combined.
           if lastHit.count > 1 then
             lastHit.count = lastHit.count - 1
-            R.you[#R.you + 1] = { actor = actor, name = name, result = lastHit.result, count = 1, delta = lastHit.delta }
+            R.you[#R.you + 1] = { actor = actor, name = name, result = lastHit.result, count = 1, delta = lastHit.delta, amount = lastHit.amount }
           else
             lastHit.name = name
           end
@@ -12756,12 +12785,13 @@ do
         R[counter] = (R[counter] or 0) + 1
       end
       local power = amount and tonumber(amount:match("^(%d+)%%$"))
-      local delta = result ~= "CRIT" and power and power <= 100 and -power or nil
+      local delta = power and power <= 100 and -power or nil
+      if power then amount = nil end
       local last = hits[#hits]
-      if last and last.actor == actor and last.name == name and last.result == result and not last.delta and not delta then
+      if last and last.actor == actor and last.name == name and last.result == result and last.amount == amount and not last.delta and not delta then
         last.count = last.count + 1
       else
-        hits[#hits + 1] = { actor = actor, name = name, result = result, count = 1, delta = delta }
+        hits[#hits + 1] = { actor = actor, name = name, result = result, count = 1, delta = delta, amount = amount }
       end
     else
       return

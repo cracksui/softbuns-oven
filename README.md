@@ -248,8 +248,8 @@ your group's lowest health, mount stamina - still comes from the prompt.
 
 For aligned rounds built from the game's full combat text, run `combat mode verbose` in Materia Magica and
 `sbo config combat.aligned on` in Oven. This display is off by default. It uses fixed-width attack cells
-and keeps other game messages visible. It takes round totals from available HP readings and displays
-`HIT` when a line gives no exact per-attack percentage. Use `sbo config combat.aligned off` to restore
+and keeps other game messages visible. It takes round totals from available HP readings and shows the game's damage description
+when it has no measured per-attack percentage. Use `sbo config combat.aligned off` to restore
 the regular display. `combat mode mxp` restores the game's MXP output.
 
 ## Commands

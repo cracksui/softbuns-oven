@@ -10805,7 +10805,7 @@ def combat_aligned_is_opt_in_and_aligns_the_full_text():
       local colors = {}
       for _, seg in ipairs(OUT[2]) do colors[seg[2]] = seg[1] end
       assert(colors["\n               Ithilwen begins casting a spell..."] == "magenta")
-      assert(colors["  -6%"] == colors[" -14%"] and colors[" MISS"] ~= colors[" -14%"])
+      assert(colors["  -6%"] == colors[" -14%"] and colors["         MISS"] ~= colors[" -14%"])
       for _, names in pairs(sbo.CLASS_SKILLS) do
         for name in names:gmatch("[^,]+") do
           local cell = sbo.combatCellName(name, 2)
@@ -10818,8 +10818,8 @@ def combat_aligned_is_opt_in_and_aligns_the_full_text():
     """)
     lines = o.ev("ROUND").splitlines()
     enemy, you = lines[1], lines[3]
-    assert "-6%" in enemy and "HIT : pierce x2" in enemy and "-14%" in you
-    assert "MISS : attack" in you and "telekinetic explosi…" in you
+    assert "-6%" in enemy and "middling : pierce x2" in enemy and "-14%" in you
+    assert "MISS : attack" in o.ev("ROUND") and "telekinetic explosi…" in o.ev("ROUND")
     assert enemy.index("|") == you.index("|") and enemy.index(": ", 8) == you.index(": ", 8)
     assert "62% -14%" in lines[-1] and "Ithilwen" in lines[-1]
     assert "Your shield shatters!" not in list(o.ev("GAGGED").values())
@@ -10939,10 +10939,10 @@ def combat_aligned_condenses_priestess_skill_messages_and_preserves_death():
            "You take 886 gold coins.", "<2000hp 2000sp 1600st>")
     o.lua("runTimers()")
     first, second, third = list(o.ev("OUT").values())
-    assert first.count("HIT : kick") == 1 and "USED" not in first and "HIT : fireshield" in first
+    assert first.count("moderate : kick") == 1 and "USED" not in first and "trivial : fireshield" in first
     assert "begins casting a spell" in first and "25%" in first
     assert "Enemy:  -18%" in second and "+" not in second
-    assert "IMMUN : lay out (bash)" in third and "HIT : lay out (soundwave)" in third and "0%" in third
+    assert "IMMUN : lay out (bash)" in third and "lethal : lay out (soundwave)" in third and "0%" in third
     gagged = list(o.ev("GAGGED").values())
     assert status in gagged and "Baron Rothchild collapses lifeless to the ground." in gagged
     assert all(line not in gagged for line in (
@@ -10979,6 +10979,7 @@ def combat_aligned_attributes_delayed_hp_without_splitting_mixed_damage():
            "Baron Rothchild is jabbed on the arm with your pierce causing moderate damage. [CRIT]",
            "You deliver a roundhouse kick to Baron Rothchild, connecting solidly.",
            "Baron Rothchild is smashed on the head with your bash causing moderate damage.",
+           "Baron Rothchild is jabbed on the torso with your pierce causing heavy damage.",
            "<1000hp 500sp 200st>")
     sample(48)
     o.feed("<1000hp 500sp 200st>")
@@ -10986,9 +10987,11 @@ def combat_aligned_attributes_delayed_hp_without_splitting_mixed_damage():
     opening, pending, delayed, mixed, reading = list(o.ev("OUT").values())
     assert "100%" in opening and "100%  Baron Rothchild  (last seen)" in pending
     assert "Since last HP reading" in delayed and "-27% : lay out" in delayed and "73% -27%" in delayed
-    assert "HIT : pierce x2" in mixed and "HIT : kick" in mixed
+    assert "moderate : pierce x2" in mixed and "heavy : pierce" in mixed and "moderate : kick" in mixed
+    assert "HIT :" not in mixed
     assert "Since last HP reading" in reading and "You:    -25%" in reading and "48% -25%" in reading
-    assert "HIT : pierce x2" in reading and "HIT : kick" in reading and "-25% :" not in reading
+    assert "moderate : pierce x2" in reading and "heavy : pierce" in reading and "moderate : kick" in reading
+    assert "-25% :" not in reading and "HIT :" not in reading
 
 
 @test
