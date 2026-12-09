@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.288"
+M.version = "1.99.289"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -16923,7 +16923,7 @@ end
 
 function M.walkArrival(owner, room, nextRoom, advance)
   local trip = M.trip
-  if (trip and M.cfg.tripHeal == false) or not (trip or owner.clicked)
+  if M.cfg.tripHeal == false or not (trip or owner.clicked)
       or not M.lastStatusPrompt or not M.inGame(M.lastStatusPrompt) then
     return advance()
   end
@@ -16944,7 +16944,7 @@ function M.finishWalkArrival(check, view, timedOut)
   local trip, owner = check.trip, check.owner
   if M.mapRoom ~= check.room or (trip and M.trip ~= trip)
       or (M.walk ~= owner and M.dirWalk ~= owner) then return end
-  if trip and M.cfg.tripHeal == false then return check.advance() end
+  if M.cfg.tripHeal == false then return check.advance() end
   local state = trip or owner
   local hp = M.walkVitals()
   if hp and state.legHP and hp < state.legHP then state.hitOnWalk = true end

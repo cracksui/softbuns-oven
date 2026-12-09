@@ -5160,24 +5160,26 @@ def walk_pauses_for_healing_in_the_clear_and_can_resume():
 
 @test
 def go_can_disable_healing_pause():
-    o = Oven()
-    o.lua("""
-      local walk = {}
-      sbo.walk, sbo.trip, sbo.mapRoom = walk, {}, 2
-      sbo.lastStatusPrompt = "<100hp 50sp 50st>"
-      sbo.inGame = function() return true end
-      local advanced = 0
-      local function advance() advanced = advanced + 1 end
-      sbo.walkArrival(walk, 2, 3, advance)
-      assert(sbo.walkCheck and advanced == 0)
-      sbo.command("config go.heal off")
-      sbo.finishWalkArrival(sbo.walkCheck)
-      sbo.walkArrival(walk, 2, 3, advance)
-      assert(not sbo.walkCheck and advanced == 2 and sbo.trip)
-      sbo.command("config go.heal on")
-      sbo.walkArrival(walk, 2, 3, advance)
-      assert(sbo.walkCheck and advanced == 2)
-    """)
+    for clicked in (False, True):
+        o = Oven()
+        o.L.globals().CLICKED = clicked
+        o.lua("""
+          local walk = CLICKED and {clicked = 3} or {}
+          sbo.walk, sbo.trip, sbo.mapRoom = walk, not CLICKED and {} or nil, 2
+          sbo.lastStatusPrompt = "<100hp 50sp 50st>"
+          sbo.inGame = function() return true end
+          local advanced = 0
+          local function advance() advanced = advanced + 1 end
+          sbo.walkArrival(walk, 2, 3, advance)
+          assert(sbo.walkCheck and advanced == 0)
+          sbo.command("config go.heal off")
+          sbo.finishWalkArrival(sbo.walkCheck)
+          sbo.walkArrival(walk, 2, 3, advance)
+          assert(not sbo.walkCheck and advanced == 2 and sbo.walk == walk)
+          sbo.command("config go.heal on")
+          sbo.walkArrival(walk, 2, 3, advance)
+          assert(sbo.walkCheck and advanced == 2)
+        """)
 
 
 @test
