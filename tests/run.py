@@ -10805,7 +10805,7 @@ def combat_aligned_is_opt_in_and_aligns_the_full_text():
       local colors = {}
       for _, seg in ipairs(OUT[2]) do colors[seg[2]] = seg[1] end
       assert(colors["\n               Ithilwen begins casting a spell..."] == "magenta")
-      assert(colors["  -6%"] == colors[" -14%"] and colors["         MISS"] ~= colors[" -14%"])
+      assert(colors["  -6%"] == colors[" -14%"] and colors[" MISS"] ~= colors[" -14%"])
       for _, names in pairs(sbo.CLASS_SKILLS) do
         for name in names:gmatch("[^,]+") do
           local cell = sbo.combatCellName(name, 2)
@@ -11035,6 +11035,7 @@ def combat_aligned_condenses_confirmed_formation_activity():
     assert "Visage took:" in two and "~35% : slash" in two and "DODGE : attack" in two, two
     rows = [line for line in two.splitlines() if line.startswith(("You:", "Visage dealt:", "Visage took:"))]
     assert len(rows) == 3 and len({(line.index("|"), line.index(" : ", line.index("|"))) for line in rows}) == 1, two
+    assert all(line.index(" : ", line.index("|")) - line.index("|") == 7 for line in rows), two
     assert "~52% : pierce" in two and "-8% : pierce" not in two, two
     assert "2% -8%" in two and "last seen" not in two, two
     assert three.splitlines()[-1] == "⚔ The Head Councilman is barely clinging to life.", three
