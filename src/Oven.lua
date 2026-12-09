@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.280"
+M.version = "1.99.281"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -12411,8 +12411,20 @@ do
   local PREFIX_WIDTH = 13
   local CELL_WIDTH = 1 + RESULT_WIDTH + 3 + NAME_WIDTH + 2
 
-  function M.combatCellName(name, count, width)
-    local suffix = count and count > 1 and (" x" .. count) or ""
+  -- Approximate weakest-to-strongest order for the game's verbose damage words.
+  -- Positions are a display scale, independent of the recipient's HP.
+  local damageBands = {
+    "superficial", "insignificant", "trivial", "trifling", "paltry", "minimal", "slight", "mild",
+    "modest", "middling", "moderate", "heavy", "great", "extensive", "huge", "enormous",
+    "giant", "massive", "tremendous", "incredible", "shocking", "unbelievable", "unbearable", "lethal",
+  }
+  local damageSeverity = {}
+  for i, word in ipairs(damageBands) do damageSeverity[word] = (i - 1) * 100 / (#damageBands - 1) end
+
+  function M.combatCellName(name, count, width, crits)
+    local suffix = ""
+    if crits and crits > 0 then suffix = string.format(" x%d/%d", count, crits)
+    elseif count and count > 1 then suffix = " x" .. count end
     local space = (width or NAME_WIDTH) - ulen(suffix)
     if ulen(name) > space then name = M.usub(name, 1, space - 1) .. "…" end
     return name .. suffix
@@ -12431,11 +12443,21 @@ do
 
   local function addDamageAmount(group, hit)
     local label = hit.delta and signed(hit.delta) or hit.amount or "--"
+    local severity = not hit.delta and damageSeverity[label]
+    local crits = hit.result == "CRIT" and hit.count or 0
+    group.crits = (group.crits or 0) + crits
+    if severity then
+      group.severity = (group.severity or 0) + severity * hit.count
+      group.rated = (group.rated or 0) + hit.count
+    end
     group.amounts = group.amounts or {}
     for _, item in ipairs(group.amounts) do
-      if item.label == label then item.count = item.count + hit.count; return end
+      if item.label == label then
+        item.count, item.crits = item.count + hit.count, item.crits + crits
+        return
+      end
     end
-    group.amounts[#group.amounts + 1] = { label = label, count = hit.count }
+    group.amounts[#group.amounts + 1] = { label = label, count = hit.count, crits = crits }
   end
 
   local function groupedHits(hits)
@@ -12509,15 +12531,20 @@ do
   local function damageCells(hits)
     local cells = {}
     for _, hit in ipairs(hits) do
-      if not hit.delta and hit.amounts then
+      if not hit.delta and hit.rated == hit.count then
+        cells[#cells + 1] = { name = hit.name, count = hit.count, crits = hit.crits,
+          result = string.format("~%d%%", math.floor(hit.severity / hit.rated + 0.5)), damageWord = true }
+      elseif not hit.delta and hit.amounts then
         for _, amount in ipairs(hit.amounts) do
-          cells[#cells + 1] = { name = hit.name, count = amount.count, result = amount.label,
+          local severity = damageSeverity[amount.label]
+          local result = severity and string.format("~%d%%", math.floor(severity + 0.5)) or amount.label
+          cells[#cells + 1] = { name = hit.name, count = amount.count, crits = amount.crits, result = result,
             damageWord = amount.label ~= "--" and amount.label:sub(1, 1) ~= "-" }
         end
       else
         local result = hit.delta and signed(hit.delta) or hit.result
         if result == "HIT" or result == "CRIT" then result = "--" end
-        cells[#cells + 1] = { name = hit.name, count = hit.count, result = result }
+        cells[#cells + 1] = { name = hit.name, count = hit.count, crits = hit.crits, result = result }
       end
     end
     return cells
@@ -12538,7 +12565,15 @@ do
       out[#out + 1] = { C.dim, "| " }
       out[#out + 1] = { hit.damageWord and C.minus or resultColor(result), string.rep(" ", RESULT_WIDTH - ulen(result)) .. result }
       out[#out + 1] = { C.dim, " : " }
-      out[#out + 1] = { C.text, pad(M.combatCellName(hit.name, hit.count, nameWidth), nameWidth) }
+      local name = M.combatCellName(hit.name, hit.count, nameWidth, hit.crits)
+      if (hit.crits or 0) > 0 then
+        local critText = tostring(hit.crits)
+        out[#out + 1] = { C.text, name:sub(1, #name - #critText) }
+        out[#out + 1] = { C.title, critText }
+        out[#out + 1] = { C.text, string.rep(" ", math.max(0, nameWidth - ulen(name))) }
+      else
+        out[#out + 1] = { C.text, pad(name, nameWidth) }
+      end
       out[#out + 1] = { C.dim, " " }
       if i % perLine == 0 or i == #cells then out[#out + 1] = { C.dim, "|" } end
     end

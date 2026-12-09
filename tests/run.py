@@ -10810,6 +10810,8 @@ def combat_aligned_is_opt_in_and_aligns_the_full_text():
         for name in names:gmatch("[^,]+") do
           local cell = sbo.combatCellName(name, 2)
           assert(#cell:gsub("[\128-\191]", "") <= 20 and cell:match(" x2$"), cell)
+          local critical = sbo.combatCellName(name, 99, 20, 42)
+          assert(#critical:gsub("[\128-\191]", "") <= 20 and critical:match(" x99/42$"), critical)
         end
       end
       for name in pairs(sbo.SKILL_REDUNDANCY) do
@@ -10818,7 +10820,7 @@ def combat_aligned_is_opt_in_and_aligns_the_full_text():
     """)
     lines = o.ev("ROUND").splitlines()
     enemy, you = lines[1], lines[3]
-    assert "-6%" in enemy and "middling : pierce x2" in enemy and "-14%" in you
+    assert "-6%" in enemy and "~39% : pierce x2" in enemy and "-14%" in you
     assert "MISS : attack" in o.ev("ROUND") and "telekinetic explosi…" in o.ev("ROUND")
     assert enemy.index("|") == you.index("|") and enemy.index(": ", 8) == you.index(": ", 8)
     assert "62% -14%" in lines[-1] and "Ithilwen" in lines[-1]
@@ -10939,10 +10941,10 @@ def combat_aligned_condenses_priestess_skill_messages_and_preserves_death():
            "You take 886 gold coins.", "<2000hp 2000sp 1600st>")
     o.lua("runTimers()")
     first, second, third = list(o.ev("OUT").values())
-    assert first.count("moderate : kick") == 1 and "USED" not in first and "trivial : fireshield" in first
+    assert first.count("~43% : kick") == 1 and "USED" not in first and "~9% : fireshield" in first
     assert "begins casting a spell" in first and "25%" in first
     assert "Enemy:  -18%" in second and "+" not in second
-    assert "IMMUN : lay out (bash)" in third and "lethal : lay out (soundwave)" in third and "0%" in third
+    assert "IMMUN : lay out (bash)" in third and "~100% : lay out (soundwave)" in third and "0%" in third
     gagged = list(o.ev("GAGGED").values())
     assert status in gagged and "Baron Rothchild collapses lifeless to the ground." in gagged
     assert all(line not in gagged for line in (
@@ -10956,10 +10958,15 @@ def combat_aligned_attributes_delayed_hp_without_splitting_mixed_damage():
     o = Oven()
     o.lua("""
       sbo.cfg.combatAligned = true
-      OUT = {}
+      OUT, CRIT_GOLD = {}, false
       sbo.combatEcho = function(segs)
         local text = {}
-        for _, seg in ipairs(segs) do text[#text + 1] = seg[2] end
+        for i, seg in ipairs(segs) do
+          text[#text + 1] = seg[2]
+          if seg[2] == "1" and i > 1 and segs[i - 1][2]:match("pierce x3/$") then
+            CRIT_GOLD = CRIT_GOLD or (seg[1] == segs[1][1] and seg[1] ~= segs[i - 1][1])
+          end
+        end
         OUT[#OUT + 1] = table.concat(text)
       end
     """)
@@ -10987,10 +10994,11 @@ def combat_aligned_attributes_delayed_hp_without_splitting_mixed_damage():
     opening, pending, delayed, mixed, reading = list(o.ev("OUT").values())
     assert "100%" in opening and "100%  Baron Rothchild  (last seen)" in pending
     assert "Since last HP reading" in delayed and "-27% : lay out" in delayed and "73% -27%" in delayed
-    assert "moderate : pierce x2" in mixed and "heavy : pierce" in mixed and "moderate : kick" in mixed
+    assert "~45% : pierce x3/1" in mixed and "~43% : kick" in mixed
+    assert o.ev("CRIT_GOLD")
     assert "HIT :" not in mixed
     assert "Since last HP reading" in reading and "You:    -25%" in reading and "48% -25%" in reading
-    assert "moderate : pierce x2" in reading and "heavy : pierce" in reading and "moderate : kick" in reading
+    assert "~45% : pierce x3/1" in reading and "~43% : kick" in reading
     assert "-25% :" not in reading and "HIT :" not in reading
 
 
