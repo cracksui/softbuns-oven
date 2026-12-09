@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.272"
+M.version = "1.99.273"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -43,6 +43,7 @@ M.defaults = {
   questAutoPin = true,       -- a quest you take with quest request goes straight onto the quest HUD
   pickupLook   = true,
   signLook     = true,       -- look quietly at a signpost the first time you're in its room (its run names)       -- look quietly at items you pick up that Oven doesn't know yet
+  combatAligned = false,    -- aligned summaries from the game's verbose combat text
   combatLines  = true,       -- combat mode mxp: a line per round (the game shows none) and a summary per fight
   combatBar    = true,       -- combat mode mxp: a line above the prompt bar with your targets' health, while you fight
   map          = false,      -- follow your room (GMCP) on the map and walk where you double-click
@@ -12276,7 +12277,7 @@ function M.onCombatRound()
 end
 
 function M.drawCombatRound(F)
-  if not M.cfg.combatLines or not M.cfg.enabled or not F.round then return end
+  if M.cfg.combatAligned or not M.cfg.combatLines or not M.cfg.enabled or not F.round then return end
   local r = F.round
   local segs = { { C.title, string.format("Round %d:", F.rounds) } }
   local function outcomes(label, hits, misses, defenses, hitColor, defense)
@@ -12403,6 +12404,160 @@ function M.combatLine(F, segs, final)
     for text in (table.concat(plain) .. "\n"):gmatch("([^\n]*)\n") do lines[#lines + 1] = text end
     if type(ln) == "number" and ln >= #lines then M.liveCombat = { F = F, n = ln - #lines, lines = lines } end
   end)
+end
+
+do
+  local NAME_WIDTH, RESULT_WIDTH = 20, 5
+  local PREFIX_WIDTH = 13
+  local CELL_WIDTH = 1 + RESULT_WIDTH + 3 + NAME_WIDTH + 2
+
+  function M.combatCellName(name, count, width)
+    local suffix = count and count > 1 and (" x" .. count) or ""
+    local space = (width or NAME_WIDTH) - ulen(suffix)
+    if ulen(name) > space then name = M.usub(name, 1, space - 1) .. "…" end
+    return name .. suffix
+  end
+
+  local function signed(n)
+    return n and string.format("%+d%%", n) or "--"
+  end
+
+  local function resultColor(text)
+    if text:sub(1, 1) == "-" and text ~= "--" then return C.minus end
+    if text:sub(1, 1) == "+" and text ~= "+0%" then return C.plus end
+    return text == "HIT" and C.text or C.dim
+  end
+
+  local function renderSide(out, label, delta, hits, nameWidth, perLine)
+    local total = signed(delta)
+    out[#out + 1] = { C.dim, "\n" .. pad(label, 7) }
+    out[#out + 1] = { resultColor(total), string.format("%5s", total) }
+    out[#out + 1] = { C.dim, " " }
+    if #hits == 0 then out[#out + 1] = { C.dim, "|" }; return end
+    for i, hit in ipairs(hits) do
+      if i > 1 and (i - 1) % perLine == 0 then
+        out[#out + 1] = { C.dim, "\n" .. string.rep(" ", PREFIX_WIDTH) }
+      end
+      local result = hit.delta and signed(hit.delta) or hit.result
+      out[#out + 1] = { C.dim, "| " }
+      out[#out + 1] = { resultColor(result), string.format("%" .. RESULT_WIDTH .. "s", result) }
+      out[#out + 1] = { C.dim, " : " }
+      out[#out + 1] = { C.text, pad(M.combatCellName(hit.name, hit.count, nameWidth), nameWidth) }
+      out[#out + 1] = { C.dim, " " }
+      if i % perLine == 0 or i == #hits then out[#out + 1] = { C.dim, "|" } end
+    end
+  end
+
+  function M.alignedCombatSegments(round, width)
+    local out = { { C.title, "Round " .. round.number .. ":" } }
+    local available = (width or columns("main")) - PREFIX_WIDTH - 1
+    local nameWidth = math.max(8, math.min(NAME_WIDTH, available - (CELL_WIDTH - NAME_WIDTH)))
+    local perLine = math.max(1, math.floor(available / (CELL_WIDTH - NAME_WIDTH + nameWidth)))
+    renderSide(out, "Enemy:", round.yourChange, round.enemy, nameWidth, perLine)
+    for _, warning in ipairs(round.warnings) do
+      out[#out + 1] = { "magenta", "\n" .. string.rep(" ", PREFIX_WIDTH + 2) .. warning }
+    end
+    renderSide(out, "You:", round.enemyChange, round.you, nameWidth, perLine)
+    out[#out + 1] = { C.dim, "\n⚔ " }
+    if round.pct then
+      out[#out + 1] = { hpCol(round.pct), M.enemyBar(round.pct, 8) .. string.format(" %d%%", round.pct) }
+      M.combatHpChange({ drop = round.enemyChange and -round.enemyChange }, out)
+    else
+      out[#out + 1] = { C.dim, "--%" }
+    end
+    if round.name then out[#out + 1] = { C.item, "  " .. round.name } end
+    return out
+  end
+
+  local function attack(text)
+    local actor, name, amount = text:match("^You are .- by (.-)'s (.-) causing (.-) damage[.!]+$")
+    if actor then return "enemy", actor, name, "HIT", amount end
+    actor, name, amount = text:match("^(.-) is .- with your (.-) causing (.-) damage[.!]+$")
+    if actor and actor ~= "You" then return "you", actor, name, "HIT", amount end
+    actor = text:match("^You deliver a roundhouse kick to (.-), connecting solidly[.!]+$")
+    if actor then return "you", actor, "kick", "HIT" end
+    actor = text:match("^(.-) delivers a roundhouse kick, connecting solidly with you[.!]+$")
+    if actor then return "enemy", actor, "kick", "HIT" end
+    name, actor = text:match("^Your (.-) annihilates (.-) and it falls to the ground, dead%.$")
+    -- Keep the death line visible for the fight and kill messages.
+    if name then return "you", actor, name, "HIT", nil, true end
+    actor = text:match("^You fail to hit (.-) with your %a+ attack%.$")
+    if actor then return "you", actor, "attack", "MISS" end
+    actor = text:match("^(.-) fails to hit you with %a+ %a+ attack%.$")
+    if actor then return "enemy", actor, "attack", "MISS" end
+    actor = text:match("^You skillfully parry (.-)'s %a+ attack%.$")
+    if actor then return "enemy", actor, "attack", "PARRY" end
+    actor = text:match("^You dodge out of the way of (.-)'s %a+ attack%.$")
+    if actor then return "enemy", actor, "attack", "DODGE" end
+    actor = text:match("^(.-) dodges out of the way of your %a+ attack%.$")
+    if actor then return "you", actor, "attack", "DODGE" end
+  end
+
+  local function recordActor(R, actor)
+    local key = actor:lower()
+    if R.key and R.key ~= key then R.multiple = true end
+    R.name, R.key = R.name or actor, R.key or key
+  end
+
+  function M.alignedCombatLine(text, prompt)
+    if not M.cfg.enabled or not M.cfg.combatAligned then return end
+    local S = M.alignedCombat
+    if not S then S = {}; M.alignedCombat = S end
+    if prompt then
+      local hp
+      for _, v in ipairs(M.parsePrompt(text).vals) do if v[1] == "hp" then hp = v[2]; break end end
+      if not hp then return end
+      local previousHP = S.hp
+      local R, target = S.pending, M.live.target
+      local freshTarget = target ~= S.target
+      S.pending, S.hp, S.target = nil, hp, target
+      if not R or (#R.you == 0 and #R.enemy == 0 and #R.warnings == 0) then return end
+      local room, at = M.currentRoom(), now()
+      if S.room ~= room or not S.at or at - S.at > 10 or S.key ~= R.key then
+        S.number, S.pct = 0, nil
+      end
+      S.number, S.room, S.at, S.key = S.number + 1, room, at, R.key
+      R.number = S.number
+      local maxStats = G("char.maxstats")
+      local max = type(maxStats) == "table" and tonumber(maxStats.maxhp) or (M.cfg.maxes and tonumber(M.cfg.maxes.hp))
+      if max and max > 0 and previousHP then R.yourChange = math.floor((hp - previousHP) * 100 / max + 0.5) end
+      if not R.multiple then
+        R.pct = R.pct or (freshTarget and target and target.name and target.name:lower() == R.key and target.pct) or nil
+        if S.pct and R.pct then R.enemyChange = R.pct - S.pct end
+      else
+        R.name = nil
+      end
+      S.pct = R.pct
+      local segs = M.alignedCombatSegments(R)
+      tempTimer(0, function() if M.alignedCombat == S and M.cfg.enabled then M.combatEcho(segs) end end)
+      return
+    end
+    text = trim(text)
+    local pct = tonumber(text:match("^|+%s*(%d+)%%%s*$"))
+    if pct and pct <= 100 and S.pending then S.pending.pct = pct; return end
+    local side, actor, name, result, amount, keep = attack(text)
+    local casting = not side and (text:match("^(.+) begins casting a spell%.%.%.$")
+      or text:match("^Hidden in the shadows, (.+) prepares to strike you%.$"))
+    if not side and not casting then return end
+    local R = S.pending
+    if not R then R = { enemy = {}, you = {}, warnings = {} }; S.pending = R end
+    if casting then
+      recordActor(R, casting)
+      R.warnings[#R.warnings + 1] = text
+    else
+      recordActor(R, actor)
+      local power = amount and tonumber(amount:match("^(%d+)%%$"))
+      local delta = power and power <= 100 and -power or nil
+      local hits = R[side]
+      local last = hits[#hits]
+      if last and last.actor == actor and last.name == name and last.result == result and not last.delta and not delta then
+        last.count = last.count + 1
+      else
+        hits[#hits + 1] = { actor = actor, name = name, result = result, count = 1, delta = delta }
+      end
+    end
+    return not keep
+  end
 end
 
 local function fightTime(sec)
@@ -15483,6 +15638,10 @@ function M.onLineWork()
   pcall(M.chatGrab, line)
   local prompt = isPromptLine()
   pcall(M.recordLine, line, prompt)
+  if M.cfg.combatAligned then
+    local ok, compact = pcall(M.alignedCombatLine, line, prompt)
+    if ok and compact then pcall(deleteLine) end
+  end
   if line:find("some progress towards improving", 1, true) or line:find("You have become more learned at", 1, true) then
     pcall(M.skillProgressLight, line)
   end
@@ -29822,6 +29981,12 @@ M.SETTINGS = {
   { "combat", "Combat bar", BOOL, function() return onoff(M.cfg.combatBar or M.cfg.combatLines) end, function(v) legacy("combat " .. v) end },
   { "combat.bar", "Combat bar", BOOL, function() return onoff(M.cfg.combatBar) end, function(v) legacy("combat bar " .. v) end },
   { "combat.lines", "Combat bar", BOOL, function() return onoff(M.cfg.combatLines) end, function(v) legacy("combat lines " .. v) end },
+  { "combat.aligned", "Combat bar", BOOL, function() return onoff(M.cfg.combatAligned) end,
+    function(v)
+      M.cfg.combatAligned, M.alignedCombat = v == "on", nil
+      M.saveSettings()
+      say("aligned combat " .. v .. (v == "on" and " · use combat mode verbose in the game" or ""))
+    end },
   { "update.auto", "Updates and debug", BOOL, function() return onoff(M.cfg.autoUpdate) end, function(v) M.update("auto " .. v) end },
   { "record.window", "Updates and debug", "number", function() return tostring(M.cfg.recWindow or "") end, function(v) legacy("record window " .. v) end },
   { "prompt", "Updates and debug", "text", function() return M.cfg.promptPattern ~= "" and M.cfg.promptPattern or "(automatic)" end,
@@ -31540,7 +31705,7 @@ function M.init()
   M.handlers[#M.handlers + 1] = registerAnonymousEventHandler("sysWindowResizeEvent", function() M.layoutBar(); pcall(M.drawBar); pcall(M.layoutQuestHud) end)
   -- after a connect, once other UI packages have rearranged things: your panels back where you had them
   M.handlers[#M.handlers + 1] = registerAnonymousEventHandler("sysConnectionEvent", function()
-    M.affectPanelState = nil
+    M.affectPanelState, M.alignedCombat = nil, nil
     M.affectPanelDraw()
     M.panelsHold = true
     tempTimer(3, function() pcall(M.panelsRestore); M.panelsHold = nil end)

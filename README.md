@@ -246,6 +246,12 @@ how the fight's going - and draws one line per round in the game text (your hits
 reach) with a summary when the fight ends (`sbo config combat.bar off` / `combat.lines off`, or `sbo config combat off` for both). What GMCP doesn't send - mail,
 your group's lowest health, mount stamina - still comes from the prompt.
 
+For aligned rounds built from the game's full combat text, run `combat mode verbose` in Materia Magica and
+`sbo config combat.aligned on` in Oven. This display is off by default. It uses fixed-width attack cells
+and keeps other game messages visible. It takes round totals from available HP readings and displays
+`HIT` when a line gives no exact per-attack percentage. Use `sbo config combat.aligned off` to restore
+the regular display. `combat mode mxp` restores the game's MXP output.
+
 ## Commands
 
 Use single quotes for a mob name with spaces, for example
@@ -372,7 +378,7 @@ Map panel      map on|off · map.panel on|off · map.card on|off · map.shoplist
 Prompt bar     bar on|off · bar.mode gauges|raw · bar.session on|off · bar.session.style full|short
                bar.session.place top|bottom · bar.width {n} · bar.lines {n} · bar.font {n}
                bar.bg {r g b} · bar.blanks on|off
-Combat bar     combat on|off · combat.bar on|off · combat.lines on|off
+Combat bar     combat on|off · combat.bar on|off · combat.lines on|off · combat.aligned on|off
 Equipment      eq.autocompare · eq.pickuplook · eq.stats · eq.empty · eq.donation (on|off)
                eq.slots short|full · eq.gamecolors on|off
 Updates        update.auto on|off · record.window {n} · prompt {pattern}

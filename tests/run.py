@@ -10770,6 +10770,54 @@ def panel_layout_kept():
 
 
 @test
+def combat_aligned_is_opt_in_and_aligns_the_full_text():
+    o = Oven()
+    o.lua(r"""
+      assert(not sbo.cfg.combatAligned)
+      sbo.cfg.maxes = {hp = 1000}
+      OUT, GAGGED = {}, {}
+      sbo.combatEcho = function(segs) OUT[#OUT + 1] = segs end
+      deleteLine = function() GAGGED[#GAGGED + 1] = line end
+    """)
+    attack = "You are jabbed on the torso by Ithilwen's pierce causing middling damage."
+    o.feed(attack, "<1000hp 500sp 200st>")
+    assert o.ev("#OUT == 0 and #GAGGED == 0")
+    o.lua('sbo.command("config combat.aligned on")')
+    assert o.ev("sbo.cfg.combatAligned")
+    o.feed("<1000hp 500sp 200st>", attack, "|||||||||||||||| 76%", "<950hp 500sp 200st>")
+    o.feed(attack, attack, "You fail to hit Ithilwen with your first attack.",
+           "Ithilwen is cut on the arm with your telekinetic explosion causing 14% damage.",
+           "Ithilwen begins casting a spell...", "Your shield shatters!", "|||||||||||| 62%", "<890hp 500sp 200st>")
+    o.lua(r"""
+      runTimers()
+      local rendered = {}
+      for _, seg in ipairs(OUT[2]) do rendered[#rendered + 1] = seg[2] end
+      ROUND = table.concat(rendered)
+      assert(OUT[2][1][2] == "Round 2:")
+      local colors = {}
+      for _, seg in ipairs(OUT[2]) do colors[seg[2]] = seg[1] end
+      assert(colors["\n               Ithilwen begins casting a spell..."] == "magenta")
+      assert(colors["  -6%"] == colors[" -14%"] and colors[" MISS"] ~= colors[" -14%"])
+      for _, names in pairs(sbo.CLASS_SKILLS) do
+        for name in names:gmatch("[^,]+") do
+          local cell = sbo.combatCellName(name, 2)
+          assert(#cell:gsub("[\128-\191]", "") <= 20 and cell:match(" x2$"), cell)
+        end
+      end
+      for name in pairs(sbo.SKILL_REDUNDANCY) do
+        assert(#sbo.combatCellName(name, 2):gsub("[\128-\191]", "") <= 20, name)
+      end
+    """)
+    lines = o.ev("ROUND").splitlines()
+    enemy, you = lines[1], lines[3]
+    assert "-6%" in enemy and "HIT : pierce x2" in enemy and "-14%" in you
+    assert "MISS : attack" in you and "telekinetic explosi…" in you
+    assert enemy.index("|") == you.index("|") and enemy.index(": ", 8) == you.index(": ", 8)
+    assert "62% -14%" in lines[-1] and "Ithilwen" in lines[-1]
+    assert "Your shield shatters!" not in list(o.ev("GAGGED").values())
+
+
+@test
 def combat_mxp_lines():
     o = Oven()
     o.lua('''OUT = {}
