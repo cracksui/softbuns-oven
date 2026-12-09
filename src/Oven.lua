@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.277"
+M.version = "1.99.278"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -12480,16 +12480,24 @@ do
   end
 
   local function attack(text)
-    local damageText, crit = text:gsub(" %[CRIT%]$", "")
+    local shield, burn = text:match("^(.+)'s fireshield erupts at your strike! (You are .+)$")
+    local damageText, crit = (burn or text):gsub(" %[CRIT%]$", "")
     local result = crit > 0 and "CRIT" or "HIT"
     local actor, name, amount = damageText:match("^You are .- by (.-)'s (.-) causing (.-) damage[.!]+$")
-    if actor then return "enemy", actor, name, result, amount end
+    if actor then
+      if shield and shield:lower() == actor:lower() then name = "fireshield" end
+      return "enemy", actor, name, result, amount
+    end
     actor, name, amount = damageText:match("^(.-) is .- with your (.-) causing (.-) damage[.!]+$")
     if actor and actor ~= "You" then return "you", actor, name, result, amount end
     actor = text:match("^You deliver a roundhouse kick to (.-), connecting solidly[.!]+$")
-    if actor then return "you", actor, "kick", "HIT" end
+    if actor then return "you", actor, "kick", "USED" end
     actor = text:match("^(.-) delivers a roundhouse kick, connecting solidly with you[.!]+$")
-    if actor then return "enemy", actor, "kick", "HIT" end
+    if actor then return "enemy", actor, "kick", "USED" end
+    actor = text:match("^Abandoning all strategy, you run headlong into (.-), tackling .- and punching .- until your knuckles bleed%.$")
+    if actor then return "you", actor, "lay out", "USED" end
+    name, actor = text:match("^Your (.-) didn't seem to have any effect on (.-)%.$")
+    if actor then return "you", actor, name:match("^%a+ attack$") and "attack" or name, "IMMUN" end
     name, actor = text:match("^Your (.-) annihilates (.-) and it falls to the ground, dead%.$")
     -- Keep the death line visible for the fight and kill messages.
     if name then return "you", actor, name, "HIT", nil, true end
@@ -12535,13 +12543,22 @@ do
       if S.ended or S.room ~= room or not S.at or at - S.at > 10 or S.key ~= R.key then
         S.number, S.pct, S.enemyCrits, S.yourCrits = 0, nil, 0, 0
       end
-      S.number, S.room, S.at, S.key, S.ended = S.number + 1, room, at, R.key, R.ended
+      S.number, S.room, S.at, S.key, S.ended = S.number + 1, room, at, R.key, R.ended or R.playerSlain
       S.enemyCrits = S.enemyCrits + (R.enemyCrits or 0)
       S.yourCrits = S.yourCrits + (R.yourCrits or 0)
       R.number, R.enemyCrits, R.yourCrits = S.number, S.enemyCrits, S.yourCrits
       local maxStats = G("char.maxstats")
       local max = type(maxStats) == "table" and tonumber(maxStats.maxhp) or (M.cfg.maxes and tonumber(M.cfg.maxes.hp))
-      if max and max > 0 and previousHP then R.yourChange = math.floor((hp - previousHP) * 100 / max + 0.5) end
+      if max and max > 0 and previousHP then
+        local endHP = R.playerSlain and 0 or hp
+        R.yourChange = math.floor((endHP - previousHP) * 100 / max + 0.5)
+      end
+      for _, side in ipairs({ "enemy", "you" }) do
+        for i = #R[side], 1, -1 do
+          local hit = R[side][i]
+          if hit.consumed then table.remove(R[side], i) end
+        end
+      end
       if not R.multiple then
         R.pct = (R.ended and 0) or R.pct or (freshTarget and target and target.name and target.name:lower() == R.key and target.pct) or nil
         if S.pct and R.pct then R.enemyChange = R.pct - S.pct end
@@ -12554,11 +12571,34 @@ do
       return
     end
     text = trim(text)
+    local pending = S.pending
+    if text == "You have been slain!" then
+      if pending then pending.playerSlain = true end
+      return
+    end
+    if pending and pending.key then
+      local actor, condition = text:match("^(.+) is (.-)%.$")
+      if not actor then actor, condition = text:match("^(.+) has (.-)%.$") end
+      local target = M.live.target
+      local measured = pending.pct or (target and target ~= S.target and target.name
+        and target.name:lower() == pending.key and target.pct)
+      if measured and actor and actor:lower() == pending.key
+          and (condition == "in terrible condition" or condition == "vomiting blood" or condition == "in perfect health"
+            or condition == "some very significant wounds and scratches" or condition == "some significant wounds"
+            or condition == "several minor wounds and bruises" or condition == "several minor scratches") then return true end
+      local engaged = text:match("^You enter into combat with (.+)%.$")
+      if engaged and engaged:lower() == pending.key then return true end
+      if pending.ended then
+        local dead = text:match("^Your blood freezes as you hear (.+)'s death cry%.$")
+          or text:match("^(.+) collapses lifeless to the ground%.$")
+        if dead and dead:lower() == pending.key then return true end
+      end
+    end
     local pct = tonumber(text:match("^|+%s*(%d+)%%%s*$"))
     if pct and pct <= 100 and S.pending then S.pending.pct = pct; return end
     local slain = text:match("^(.+) has been slain!$")
     if slain then
-      local key, pending = slain:lower(), S.pending
+      local key = slain:lower()
       if pending and pending.key == key then pending.ended = true
       elseif not S.ended and S.key == key and now() - S.at <= 10 and S.room == M.currentRoom() then
         S.ended = true
@@ -12580,6 +12620,26 @@ do
     elseif side then
       if not R then R = { enemy = {}, you = {}, warnings = {} }; S.pending = R end
       recordActor(R, actor)
+      local hits = R[side]
+      local cue = side == "you" and R.yourCue or (side == "enemy" and R.enemyCue)
+      if result == "USED" then
+        cue = { actor = actor, name = name, result = result, count = 1 }
+        hits[#hits + 1] = cue
+        if side == "you" then R.yourCue = cue else R.enemyCue = cue end
+        return true
+      end
+      if cue and cue.actor:lower() == actor:lower() then
+        if cue.name == "kick" and name == "bash" then
+          cue.consumed = true
+          name = "kick"
+        elseif cue.name == "lay out" and (name == "bash" or name == "sonic wave") then
+          cue.consumed = true
+          name = name == "bash" and "lay out (bash)" or "lay out (soundwave)"
+        end
+        if cue.name == "kick" or (cue.name == "lay out" and name ~= "lay out (bash)") then
+          if side == "you" then R.yourCue = nil else R.enemyCue = nil end
+        end
+      end
       if keep and R.key == actor:lower() then
         local lastHit = R.you[#R.you]
         if R.ended and lastHit and lastHit.actor:lower() == R.key
@@ -12592,7 +12652,7 @@ do
           else
             lastHit.name = name
           end
-          return
+          return true
         end
         R.ended = true
       end
@@ -12602,7 +12662,6 @@ do
       end
       local power = amount and tonumber(amount:match("^(%d+)%%$"))
       local delta = result ~= "CRIT" and power and power <= 100 and -power or nil
-      local hits = R[side]
       local last = hits[#hits]
       if last and last.actor == actor and last.name == name and last.result == result and not last.delta and not delta then
         last.count = last.count + 1

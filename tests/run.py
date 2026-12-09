@@ -10901,10 +10901,54 @@ def combat_aligned_does_not_count_the_backstab_death_message_as_another_hit():
       sbo.cfg.combatAligned = true
       assert(sbo.alignedCombatLine("A satisfied patron is jabbed on the torso with your pierce causing lethal damage."))
       assert(not sbo.alignedCombatLine("A satisfied patron has been slain!"))
-      assert(not sbo.alignedCombatLine("Your backstab annihilates a satisfied patron and it falls to the ground, dead."))
+      assert(sbo.alignedCombatLine("Your backstab annihilates a satisfied patron and it falls to the ground, dead."))
       local hits = sbo.alignedCombat.pending.you
       assert(#hits == 1 and hits[1].name == "backstab" and hits[1].count == 1)
     """)
+
+
+@test
+def combat_aligned_condenses_priestess_skill_messages_and_preserves_death():
+    o = Oven()
+    o.lua("""
+      sbo.cfg.combatAligned = true
+      sbo.cfg.maxes = {hp = 2000}
+      OUT, GAGGED = {}, {}
+      sbo.combatEcho = function(segs)
+        local text = {}
+        for _, seg in ipairs(segs) do text[#text + 1] = seg[2] end
+        OUT[#OUT + 1] = table.concat(text)
+      end
+      deleteLine = function() GAGGED[#GAGGED + 1] = line end
+    """)
+    who = "The High Priestess of Vandyne"
+    status = who + " is in terrible condition."
+    o.feed("<1695hp 1836sp 1133st>")
+    o.lua('sbo.live.target = {name = "the High Priestess of Vandyne", pct = 25}')
+    o.feed("You deliver a roundhouse kick to the High Priestess of Vandyne, connecting solidly.",
+           who + " is smashed on the head with your bash causing moderate damage.",
+           who + "'s fireshield erupts at your strike! You are burned on the dorsal-fin by the High Priestess of Vandyne's flames causing trivial damage.",
+           status, who + " begins casting a spell...", "<363hp 1841sp 1151st>")
+    o.feed("You are smashed on the head by the High Priestess of Vandyne's bash causing extensive damage.",
+           "You panic, and attempt to flee.", "You have been slain!",
+           "Your disembodied soul rises from your ravaged corpse.", "<2000hp 2000sp 1600st>")
+    o.feed("Abandoning all strategy, you run headlong into Baron Rothchild, tackling him and punching him until your knuckles bleed.",
+           "Your bash didn't seem to have any effect on Baron Rothchild.",
+           "Baron Rothchild is blasted on the torso with your sonic wave causing lethal damage.",
+           "Baron Rothchild has been slain!", "Baron Rothchild collapses lifeless to the ground.",
+           "You take 886 gold coins.", "<2000hp 2000sp 1600st>")
+    o.lua("runTimers()")
+    first, second, third = list(o.ev("OUT").values())
+    assert first.count("HIT : kick") == 1 and "USED" not in first and "HIT : fireshield" in first
+    assert "begins casting a spell" in first and "25%" in first
+    assert "Enemy:  -18%" in second and "+" not in second
+    assert "IMMUN : lay out (bash)" in third and "HIT : lay out (soundwave)" in third and "0%" in third
+    gagged = list(o.ev("GAGGED").values())
+    assert status in gagged and "Baron Rothchild collapses lifeless to the ground." in gagged
+    assert all(line not in gagged for line in (
+        "You panic, and attempt to flee.", "You have been slain!",
+        "Your disembodied soul rises from your ravaged corpse.", "You take 886 gold coins.",
+        "Baron Rothchild has been slain!"))
 
 
 @test
