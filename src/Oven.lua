@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.273"
+M.version = "1.99.274"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -12425,6 +12425,7 @@ do
   local function resultColor(text)
     if text:sub(1, 1) == "-" and text ~= "--" then return C.minus end
     if text:sub(1, 1) == "+" and text ~= "+0%" then return C.plus end
+    if text == "CRIT" then return C.flag end
     return text == "HIT" and C.text or C.dim
   end
 
@@ -12450,6 +12451,11 @@ do
 
   function M.alignedCombatSegments(round, width)
     local out = { { C.title, "Round " .. round.number .. ":" } }
+    if (round.enemyCrits or 0) + (round.yourCrits or 0) > 0 then
+      out[#out + 1] = { C.dim, "  Crits this fight" }
+      out[#out + 1] = { C.minus, " · Enemy " .. round.enemyCrits }
+      out[#out + 1] = { C.plus, " · You " .. round.yourCrits }
+    end
     local available = (width or columns("main")) - PREFIX_WIDTH - 1
     local nameWidth = math.max(8, math.min(NAME_WIDTH, available - (CELL_WIDTH - NAME_WIDTH)))
     local perLine = math.max(1, math.floor(available / (CELL_WIDTH - NAME_WIDTH + nameWidth)))
@@ -12470,10 +12476,12 @@ do
   end
 
   local function attack(text)
-    local actor, name, amount = text:match("^You are .- by (.-)'s (.-) causing (.-) damage[.!]+$")
-    if actor then return "enemy", actor, name, "HIT", amount end
-    actor, name, amount = text:match("^(.-) is .- with your (.-) causing (.-) damage[.!]+$")
-    if actor and actor ~= "You" then return "you", actor, name, "HIT", amount end
+    local damageText, crit = text:gsub(" %[CRIT%]$", "")
+    local result = crit > 0 and "CRIT" or "HIT"
+    local actor, name, amount = damageText:match("^You are .- by (.-)'s (.-) causing (.-) damage[.!]+$")
+    if actor then return "enemy", actor, name, result, amount end
+    actor, name, amount = damageText:match("^(.-) is .- with your (.-) causing (.-) damage[.!]+$")
+    if actor and actor ~= "You" then return "you", actor, name, result, amount end
     actor = text:match("^You deliver a roundhouse kick to (.-), connecting solidly[.!]+$")
     if actor then return "you", actor, "kick", "HIT" end
     actor = text:match("^(.-) delivers a roundhouse kick, connecting solidly with you[.!]+$")
@@ -12482,12 +12490,19 @@ do
     -- Keep the death line visible for the fight and kill messages.
     if name then return "you", actor, name, "HIT", nil, true end
     actor = text:match("^You fail to hit (.-) with your %a+ attack%.$")
+      or text:match("^You fail to hit (.-) with your attack%.$")
     if actor then return "you", actor, "attack", "MISS" end
     actor = text:match("^(.-) fails to hit you with %a+ %a+ attack%.$")
+      or text:match("^(.-) fails to hit you with %a+ attack%.$")
     if actor then return "enemy", actor, "attack", "MISS" end
+    actor, name = text:match("^You catch (.-)'s (.-) on .+%.$")
+    if actor then return "enemy", actor, name, "BLOCK" end
+    actor = text:match("^(.-) attempts to bash you over the head with .-, but misses%.$")
+    if actor then return "enemy", actor, "bash", "MISS" end
     actor = text:match("^You skillfully parry (.-)'s %a+ attack%.$")
     if actor then return "enemy", actor, "attack", "PARRY" end
     actor = text:match("^You dodge out of the way of (.-)'s %a+ attack%.$")
+      or text:match("^You %a+ sidestep out of the way of (.-)'s %a+ attack%.$")
     if actor then return "enemy", actor, "attack", "DODGE" end
     actor = text:match("^(.-) dodges out of the way of your %a+ attack%.$")
     if actor then return "you", actor, "attack", "DODGE" end
@@ -12513,11 +12528,13 @@ do
       S.pending, S.hp, S.target = nil, hp, target
       if not R or (#R.you == 0 and #R.enemy == 0 and #R.warnings == 0) then return end
       local room, at = M.currentRoom(), now()
-      if S.room ~= room or not S.at or at - S.at > 10 or S.key ~= R.key then
-        S.number, S.pct = 0, nil
+      if S.ended or S.room ~= room or not S.at or at - S.at > 10 or S.key ~= R.key then
+        S.number, S.pct, S.enemyCrits, S.yourCrits = 0, nil, 0, 0
       end
-      S.number, S.room, S.at, S.key = S.number + 1, room, at, R.key
-      R.number = S.number
+      S.number, S.room, S.at, S.key, S.ended = S.number + 1, room, at, R.key, R.ended
+      S.enemyCrits = S.enemyCrits + (R.enemyCrits or 0)
+      S.yourCrits = S.yourCrits + (R.yourCrits or 0)
+      R.number, R.enemyCrits, R.yourCrits = S.number, S.enemyCrits, S.yourCrits
       local maxStats = G("char.maxstats")
       local max = type(maxStats) == "table" and tonumber(maxStats.maxhp) or (M.cfg.maxes and tonumber(M.cfg.maxes.hp))
       if max and max > 0 and previousHP then R.yourChange = math.floor((hp - previousHP) * 100 / max + 0.5) end
@@ -12535,6 +12552,13 @@ do
     text = trim(text)
     local pct = tonumber(text:match("^|+%s*(%d+)%%%s*$"))
     if pct and pct <= 100 and S.pending then S.pending.pct = pct; return end
+    local slain = text:match("^(.+) has been slain!$")
+    if slain then
+      local key, pending = slain:lower(), S.pending
+      if pending and pending.key == key then pending.ended = true
+      elseif S.key == key then S.ended = true end
+      return
+    end
     local side, actor, name, result, amount, keep = attack(text)
     local casting = not side and (text:match("^(.+) begins casting a spell%.%.%.$")
       or text:match("^Hidden in the shadows, (.+) prepares to strike you%.$"))
@@ -12546,8 +12570,12 @@ do
       R.warnings[#R.warnings + 1] = text
     else
       recordActor(R, actor)
+      if result == "CRIT" then
+        local counter = side == "enemy" and "enemyCrits" or "yourCrits"
+        R[counter] = (R[counter] or 0) + 1
+      end
       local power = amount and tonumber(amount:match("^(%d+)%%$"))
-      local delta = power and power <= 100 and -power or nil
+      local delta = result ~= "CRIT" and power and power <= 100 and -power or nil
       local hits = R[side]
       local last = hits[#hits]
       if last and last.actor == actor and last.name == name and last.result == result and not last.delta and not delta then

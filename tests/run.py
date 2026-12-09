@@ -10818,6 +10818,37 @@ def combat_aligned_is_opt_in_and_aligns_the_full_text():
 
 
 @test
+def combat_aligned_recognizes_recorded_yeti_defenses_and_criticals():
+    o = Oven()
+    o.lua("""
+      sbo.cfg.combatAligned = true
+      assert(sbo.alignedCombatLine("You skillfully sidestep out of the way of a savage yeti's first attack."))
+      assert(sbo.alignedCombatLine("A savage yeti attempts to bash you over the head with their clenched fist, but misses."))
+      assert(sbo.alignedCombatLine("A savage yeti fails to hit you with their attack."))
+      assert(sbo.alignedCombatLine("You catch a savage yeti's frost on a shield of storms."))
+      assert(sbo.alignedCombatLine("You are frozen on the head by a savage yeti's frost causing modest damage. [CRIT]"))
+      assert(sbo.alignedCombatLine("A savage yeti is jabbed on the arm with your pierce causing extensive damage. [CRIT]"))
+      local R = sbo.alignedCombat.pending
+      assert(R.enemy[1].result == "DODGE")
+      assert(R.enemy[2].result == "MISS" and R.enemy[2].name == "bash")
+      assert(R.enemy[3].result == "MISS" and R.enemy[3].name == "attack")
+      assert(R.enemy[4].result == "BLOCK" and R.enemy[4].name == "frost")
+      assert(R.enemy[5].result == "CRIT" and R.enemy[5].name == "frost")
+      assert(R.you[1].result == "CRIT" and R.you[1].name == "pierce")
+      assert(R.enemyCrits == 1 and R.yourCrits == 1)
+      assert(sbo.alignedCombatLine("A savage yeti is jabbed on the head with your pierce causing extensive damage. [CRIT]"))
+      assert(R.you[1].count == 2 and R.yourCrits == 2)
+      sbo.alignedCombatLine("<1000hp 500sp 200st>", true)
+      assert(sbo.alignedCombat.enemyCrits == 1 and sbo.alignedCombat.yourCrits == 2)
+      assert(not sbo.alignedCombatLine("You turn blue and shiver from the intense cold."))
+      assert(not sbo.alignedCombatLine("A savage yeti has been slain!"))
+      assert(sbo.alignedCombatLine("A savage yeti fails to hit you with their attack."))
+      sbo.alignedCombatLine("<1000hp 500sp 200st>", true)
+      assert(sbo.alignedCombat.enemyCrits == 0 and sbo.alignedCombat.yourCrits == 0)
+    """)
+
+
+@test
 def combat_mxp_lines():
     o = Oven()
     o.lua('''OUT = {}
