@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.294"
+M.version = "1.99.295"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -1957,7 +1957,8 @@ function M.renderItem(it, width, auction)
   add("Align", it.align and numSegs(it.align))
   add("Weight", it.weight and { { C.num, it.weight[1] }, { C.text, " st " }, { C.num, it.weight[2] }, { C.text, " pb" } })
   add("Value", it.value and { { C.num, it.value }, { C.text, " gold" } })
-  add("Quest cost", it.questPrice and { { C.num, it.questPrice }, { C.text, " QP" } })
+  local questCosts = M.questCostText(it)
+  if questCosts and not questCosts:find(" · ", 1, true) then add("Quest cost", { { C.num, questCosts } }) end
   add("Armor", it.ar and numSegs(it.ar))
   add("Repairs", it.repairs and { { C.num, it.repairs }, { C.text, " left" } })
   add("Category", it.cat and { { C.num, it.cat } })
@@ -1968,6 +1969,9 @@ function M.renderItem(it, width, auction)
   grid(out, cells, width)
 
   local kw = 9
+  if questCosts and questCosts:find(" · ", 1, true) then
+    kvLine(out, "Quest cost", 11, { { C.num, questCosts } }, width)
+  end
   if it.questEffect then kvLine(out, "Effect", kw, { { C.item, it.questEffect } }, width) end
   if it.keywords then kvLine(out, "Keywords", kw, { { C.slot, it.keywords } }, width) end
   if #(it.flags or {}) > 0 then kvLine(out, "Flags", kw, { { C.flag, table.concat(it.flags, " · ") } }, width) end
@@ -8183,6 +8187,8 @@ function M.upgradeLines(width, all, role, src, maxLvl, kind, sourceLookups)
       if M.backstabCompatible(cur) and M.backstabCompatible(bestIt) == false then
         out[#out + 1] = { { C.flag, "  Loses Backstab" } }
       end
+      local questCost = M.questCostText(bestIt)
+      if questCost then out[#out + 1] = { { C.num, "  " .. questCost } } end
       if sourceLookups then
         local name = bestIt.name
         local cached = M.cachedAnnwnSource(name) or sourceLookups[name]
@@ -28919,6 +28925,8 @@ local function makePage(S, width)
       if n and n ~= 0 then extra(("%s %+g"):format(stat[2], n)) end
     end
     out[#out + 1] = stats
+    local questCost = M.questCostText(r.item)
+    if questCost then out[#out + 1] = { { C.num, "  " .. questCost } } end
     if r.losesBackstab then out[#out + 1] = { { C.flag, "  Loses Backstab" } } end
     if r.metric == "damage" then
       local skills = M.cfg.skills or {}
@@ -29622,6 +29630,7 @@ function M.questShopRead(lines, links)
 end
 
 function M.questShopRememberLink(hash, name)
+  M.questCostIndex = nil
   M.dbSet("questshop:item:" .. hash, name)
 end
 
@@ -29650,6 +29659,36 @@ function M.questShopCatalog()
     M.dbSet("questshop:catalog", catalog)
   end
   return catalog
+end
+
+function M.questCostText(item)
+  if not M.questCostIndex then
+    local index = { names = {}, hashes = {} }
+    local catalog = M.questShopCatalog()
+    for _, row in ipairs(catalog and catalog.rows or {}) do
+      local linked = row.hash and M.dbGet("questshop:item:" .. row.hash)
+      local name = (linked or row.name):lower()
+      index.names[name] = index.names[name] or {}
+      local offers = index.names[name]
+      offers[#offers + 1] = row
+      if row.hash then
+        index.hashes[row.hash] = index.hashes[row.hash] or {}
+        local matching = index.hashes[row.hash]
+        matching[#matching + 1] = row
+      end
+    end
+    M.questCostIndex = index
+  end
+  local offers = M.questCostIndex.hashes[item.eqdb] or M.questCostIndex.names[item.name:lower()]
+  if not offers then return item.questPrice and (item.questPrice .. " QP") end
+  local prices, seen = {}, {}
+  for _, row in ipairs(offers) do
+    local text = commaNum(row.price) .. " QP" .. (row.seller and (" from " .. row.seller) or "")
+    if not seen[text] then
+      prices[#prices + 1], seen[text] = text, true
+    end
+  end
+  return table.concat(prices, " · ")
 end
 
 function M.questShopItemNames()
@@ -29684,6 +29723,7 @@ function M.questShopCapture(cap)
     for _, row in ipairs(rows) do row.hash = prior[row.seller .. "\n" .. row.name .. "\n" .. row.price] or nil end
   end
   M.dbSet("questshop:catalog", { rows = rows, at = os.time() })
+  M.questCostIndex = nil
   if not sync then return end
   sync.captured = true
   tempTimer(0.4, function()
@@ -32776,6 +32816,7 @@ end
 function M.init()
   M.teardown()
   M.dropPages()
+  M.questCostIndex = nil
   M.annwnPage, M.upgradeViews, M.bazaarUpgradeView, M.upgradesShowRestricted = nil, nil, nil, nil
   M.loadSettings()
   if M.cfg.routeWorker then M.routeSnapshotSoon() end

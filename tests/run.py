@@ -8693,6 +8693,13 @@ def quest_shop_captures_links_and_filters_affordable_upgrades():
       local catalog = sbo.questShopCatalog()
       assert(#catalog.rows == 4 and catalog.rows[4].hash == "aa11")
       sbo.questShopRememberLink("aa11", "a breastplate with its full name")
+      local plate = sbo.items["a breastplate with its full name"]
+      assert(sbo.questCostText(plate) == "300 QP from First Seller · 250 QP from Second Seller")
+      assert(sbo.questCostText({name = "a directly identified item", questPrice = "1,200"}) == "1,200 QP")
+      sbo.viewOut = function(rows) OUT = rows end
+      sbo.showUpgradeDetails(plate.name)
+      local details = table.concat(sbo.segsToDecho(OUT), "\\n")
+      assert(details:find("250 QP from Second Seller", 1, true))
       sbo.upgradeStock = function() return {wearing={{name="equipped"}}} end
       sbo.rawUpgradeRows = function(metric)
         local function upgrade(name)
