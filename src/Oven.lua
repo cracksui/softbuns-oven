@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.281"
+M.version = "1.99.282"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -13863,6 +13863,7 @@ function M.busyWhy(promptLine)
   if M.walk then return "walking" end
   if M.running then return "running (" .. tostring(M.running.name) .. ")" end
   if M.cap then return "reading a reply (" .. tostring(M.cap.kind) .. ")" end
+  if M.buffRun then return "putting on buffs" end
   if M.learning or M.learnQueue then return "looking at items" end
   if M.quietNext then return "waiting for a quiet reply" end
   if M.fighting() then return "fighting" end
@@ -15844,6 +15845,7 @@ function M.scanMarksShow()
 end
 
 function M.onLineWork()
+  if M.buffRun then pcall(M.buffLine, line) end
   if line:find("[Off: You lose ", 1, true) then pcall(M.affectPanelOffLine, line) end
   if M.limbo or M.limboMap then M.limboLine(line) end
   local cap = M.cap
@@ -28760,6 +28762,392 @@ function M.showStatus(workerVersion)
   M.viewOut(out)
 end
 
+---------------------------------------------------------------------------
+-- sbo buff: put on a group of buffs one at a time, from each character's lists in oven_buffs.lua (in the
+-- profile, so updates never touch it). Nothing here names a buff, a group or a character: the file does.
+-- Each run reads `affects` first and skips what's already on; buffs that need a shield read `equipment` too.
+-- It stops at combat, a disconnect, or any command it didn't send.
+---------------------------------------------------------------------------
+do
+M.BUFF_FILE_TEMPLATE = [==[
+-- Your buff groups for sbo buff, one section per character (the name as `score` shows it, in lowercase).
+-- Oven reads this file each time you type sbo buff, so changes work right away. Updates never touch it.
+--
+--   sbo buff            runs the character's default group
+--   sbo buff <group>    runs a group (after any group it includes)
+--   sbo buff <name>     puts on one buff from any group
+--   sbo buff list       shows the groups;  sbo buff stop  stops
+--
+-- In a group:
+--   includes = "other group"  runs that group first ("boss" below = everyday, then boss)
+--   pickOnly = true           the group can't be run as a whole; its buffs only one at a time
+-- A buff is its name, or a table for one that needs more:
+--   { "name", command = "..." }    sent instead of the character's command (cast '<name>' unless set)
+--   { "name", needs = "shield" }   skipped unless a shield is worn
+--   { "name", needs = "outdoors" } skipped indoors
+-- If a buff is in more than one group, its options only need to be given once.
+
+return {
+  -- Remove the "--" from the lines below and put your character's name and buffs in.
+  -- yourname = {
+  --   default = "everyday",
+  --   command = "cast '%s'",
+  --   groups = {
+  --     { name = "everyday", buffs = { "armor", "bless", { "goliath", needs = "outdoors" } } },
+  --     { name = "boss", includes = "everyday", buffs = { "combat blink", { "phalanx", needs = "shield" } } },
+  --     { name = "optional", pickOnly = true, buffs = { "spell shield" } },
+  --   },
+  -- },
+}
+]==]
+
+function M.buffFile() return getMudletHomeDir() .. "/oven_buffs.lua" end
+
+local function lower(text) return trim(tostring(text or "")):lower() end
+
+-- The character's settings from the file, read into lookups; or nil and what's wrong.
+function M.buffSettings()
+  local path = M.buffFile()
+  if not io.exists(path) then
+    local handle = io.open(path, "w")
+    if handle then handle:write(M.BUFF_FILE_TEMPLATE); handle:close() end
+    return nil, "made " .. path .. " - put your character's buffs in it, then sbo buff again"
+  end
+  local chunk, loadError = loadfile(path)
+  if not chunk then return nil, "oven_buffs.lua has a mistake: " .. tostring(loadError) end
+  setfenv(chunk, {})
+  local ok, everyone = pcall(chunk)
+  if not ok or type(everyone) ~= "table" then
+    return nil, "oven_buffs.lua has a mistake: " .. tostring(ok and "it doesn't return a table" or everyone)
+  end
+  if not M.characterName then return nil, "type score so Oven knows which character you are, then sbo buff again" end
+  local mine
+  for name, settings in pairs(everyone) do
+    if lower(name) == M.characterName then mine = settings end
+  end
+  if type(mine) ~= "table" or type(mine.groups) ~= "table" then
+    return nil, "no section for " .. M.characterName .. " in " .. path
+  end
+
+  local settings = { default = lower(mine.default), groups = {}, byName = {}, buffs = {} }
+  local command = mine.command or "cast '%s'"
+  for _, group in ipairs(mine.groups) do
+    if type(group) ~= "table" or not group.name or type(group.buffs) ~= "table" then
+      return nil, "oven_buffs.lua: each group needs a name and a buffs list"
+    end
+    local entry = { name = lower(group.name), includes = group.includes and lower(group.includes),
+      pickOnly = group.pickOnly, names = {} }
+    settings.groups[#settings.groups + 1] = entry
+    settings.byName[entry.name] = entry
+    for _, buff in ipairs(group.buffs) do
+      local options = type(buff) == "table" and buff or { buff }
+      local buffName = lower(options[1])
+      local known = settings.buffs[buffName] or {}
+      known.command = options.command or known.command
+      known.needs = options.needs and lower(options.needs) or known.needs
+      settings.buffs[buffName] = known
+      entry.names[#entry.names + 1] = buffName
+    end
+  end
+  for buffName, known in pairs(settings.buffs) do
+    known.command = known.command or command:format(buffName)
+    if known.needs and not M.BUFF_NEEDS[known.needs] then
+      return nil, ("oven_buffs.lua: %s needs '%s' - use shield or outdoors"):format(buffName, known.needs)
+    end
+  end
+  if settings.default ~= "" and not settings.byName[settings.default] then
+    return nil, "oven_buffs.lua: the default group '" .. settings.default .. "' isn't one of " .. M.characterName .. "'s groups"
+  end
+  return settings
+end
+
+-- A group's buffs, after the groups it includes, each once.
+local function groupQueue(settings, groupName, queue, seenGroups, seenBuffs)
+  queue, seenGroups, seenBuffs = queue or {}, seenGroups or {}, seenBuffs or {}
+  local group = settings.byName[groupName]
+  if not group or seenGroups[groupName] then return queue end
+  seenGroups[groupName] = true
+  if group.includes then groupQueue(settings, group.includes, queue, seenGroups, seenBuffs) end
+  for _, buffName in ipairs(group.names) do
+    if not seenBuffs[buffName] then
+      seenBuffs[buffName] = true
+      queue[#queue + 1] = buffName
+    end
+  end
+  return queue
+end
+
+-- Conditions a buff can need. Each check returns true, or false and why.
+-- readsEquipment: the run reads `equipment` first when a queued buff needs it.
+M.BUFF_NEEDS = {
+  shield = {
+    readsEquipment = true,
+    check = function(run)
+      if run.shield then return true end
+      return false, run.equipmentRead and "no shield equipped" or "could not verify equipment"
+    end,
+  },
+  outdoors = {
+    check = function()
+      local room = M.gmcpGet("room.info")
+      local flags = tostring(type(room) == "table" and room.flags or "")
+      if flags:find("indoors", 1, true) then return false, "requires outdoors" end
+      return true
+    end,
+  },
+}
+
+local function later(run, seconds, action)
+  if run.timer then killTimer(run.timer) end
+  run.timer = tempTimer(seconds, function()
+    if M.buffRun ~= run then return end
+    run.timer = nil
+    action(run)
+  end)
+end
+
+local function finish(run, reason)
+  M.buffRun = nil
+  if run.timer then killTimer(run.timer) end
+  for _, id in ipairs(run.handlers) do killAnonymousEventHandler(id) end
+  local text = ("buff: %s. Applied %d, already active %d."):format(reason, run.applied, run.active)
+  if #run.skipped > 0 then text = text .. " Skipped: " .. table.concat(run.skipped, "; ") end
+  say(text)
+end
+
+function M.buffStop(reason)
+  if not M.buffRun then return false end
+  finish(M.buffRun, reason or "Stopped")
+  return true
+end
+
+local function sendCommand(run, command)
+  run.sending = command
+  M.sendOwn(command, false)
+  run.sending = nil
+end
+
+local nextBuff, attempt
+
+local function skip(run, reason)
+  run.skipped[#run.skipped + 1] = run.name .. " (" .. reason .. ")"
+end
+
+local function completeScan(run)
+  run.phase = "advance"
+  later(run, 0.35, function(current)
+    if current.verify then
+      current.verify = nil
+      if current.effects[current.name] then current.applied = current.applied + 1
+      else skip(current, "game did not confirm the buff") end
+    end
+    nextBuff(current)
+  end)
+end
+
+local function scanAffects(run, verify)
+  run.phase, run.effects, run.scanStarted, run.verify = "affects", {}, false, verify
+  later(run, 8, function(current) finish(current, "Stopped because the affects list was incomplete") end)
+  sendCommand(run, "affects")
+end
+
+-- Several messages can answer one attempt; the highest priority within half a second wins.
+local function result(run, priority, kind, reason)
+  if run.phase ~= "buff" then return end
+  if run.result then
+    if priority > run.result.priority then
+      run.result = { priority = priority, kind = kind, reason = reason }
+    end
+    return
+  end
+  run.result = { priority = priority, kind = kind, reason = reason }
+  later(run, 0.5, function(current)
+    local outcome = current.result
+    current.result = nil
+    if outcome.kind == "applied" then
+      current.effects[current.name] = true
+      current.applied = current.applied + 1
+    elseif outcome.kind == "active" then
+      current.effects[current.name] = true
+      current.active = current.active + 1
+    elseif outcome.kind == "retry" and current.attempts < 3 then
+      say(("buff: retrying %s (%d of 2)"):format(current.name, current.attempts))
+      return attempt(current)
+    else
+      skip(current, outcome.reason)
+    end
+    nextBuff(current)
+  end)
+end
+
+attempt = function(run)
+  run.phase, run.result = "buff", nil
+  run.attempts = run.attempts + 1
+  -- Physical skills can apply an effect without a cast-finished event.
+  -- Re-read the effect list if the server never confirms the outcome.
+  later(run, 10, function(current) scanAffects(current, true) end)
+  sendCommand(run, run.settings.buffs[run.name].command)
+end
+
+nextBuff = function(run)
+  while true do
+    run.index = run.index + 1
+    run.name = run.queue[run.index]
+    run.attempts = 0
+    if not run.name then return finish(run, "Done") end
+    local need = M.BUFF_NEEDS[run.settings.buffs[run.name].needs or ""]
+    local allowed, whyNot = true, nil
+    if need then allowed, whyNot = need.check(run) end
+    if run.effects[run.name] then
+      run.active = run.active + 1
+    elseif not allowed then
+      skip(run, whyNot)
+    else
+      return attempt(run)
+    end
+  end
+end
+
+-- every line from the game, before Oven formats or hides any
+function M.buffLine(text)
+  local run = M.buffRun
+  if not run then return end
+  local lineText = lower(text)
+  if lineText:match("^you enter into combat") or lineText:match("^you join the melee") or
+      (lineText:match("begins attacking you!$") and not lineText:match("^[%[%(']")) then
+    return finish(run, "Stopped because combat started")
+  end
+  if run.phase == "equipment" then
+    if lineText:match("^you are using:") then run.equipmentRead = true end
+    if run.equipmentRead and lineText:match("^<worn as shield>") then run.shield = true end
+    if run.equipmentRead and (isPrompt() or lineText:match("^.*<%d+hp%s+%d+sp%s+%d+st>%s*$")) then
+      run.phase = "advance"
+      later(run, 0.35, scanAffects)
+    end
+    return
+  end
+  if run.phase == "affects" then
+    if lineText:match("^you are affected by the following") then run.scanStarted = true end
+    if lineText:match("^you are not affected") then return completeScan(run) end
+    if run.scanStarted then
+      local effectName = lineText:match("^%a[%a %-]*:%s+(.-)%s+%-%s+level%s+%d+")
+      if effectName then run.effects[effectName] = true end
+      if lineText:match("^total of .+ affects?%.$") then completeScan(run) end
+    end
+    return
+  end
+  if run.phase ~= "buff" then return end
+
+  if lineText == "you lose your concentration." or lineText == "your spell fizzles." then
+    result(run, 2, "retry", "temporary failure after three attempts")
+  elseif lineText:match("^you are already affected by") then
+    result(run, 3, "active")
+  elseif lineText:match("^you lack ") or lineText:match("^you need ") or lineText:match("^you must wait") or
+      lineText:match("^you do not ") or lineText:match("^you don't ") or lineText:match("^you cannot ") or
+      lineText:match("^you can't ") or lineText:match("^you are too ") or lineText:match("^not while ") or
+      lineText:match("^there is no spell") or lineText:match("^you haven't ") then
+    result(run, 3, "blocked", trim(text))
+  end
+end
+
+function M.buffList()
+  local settings, problem = M.buffSettings()
+  if not settings then return say(problem) end
+  say("buffs for " .. M.characterName .. " (from " .. M.buffFile() .. "):")
+  for _, group in ipairs(settings.groups) do
+    local names = table.concat(group.names, ", ")
+    if group.pickOnly then
+      say("  sbo buff {name} also takes: " .. names)
+    else
+      local command = group.name == settings.default and "sbo buff" or ("sbo buff " .. group.name)
+      say("  " .. command .. ": " .. (group.includes and (group.includes .. " + ") or "") .. names)
+    end
+  end
+  say("  sbo buff {name}: any one buff above · sbo buff stop: cancel the rest")
+end
+
+function M.buff(argument)
+  local mode = lower(argument)
+  if mode == "stop" then
+    if not M.buffStop("Stopped") then say("buff: nothing to stop") end
+    return
+  end
+  if mode == "list" or mode == "help" then return M.buffList() end
+  if M.buffRun then return say("buff: already running - sbo buff stop cancels it") end
+
+  local settings, problem = M.buffSettings()
+  if not settings then return say(problem) end
+  local queue
+  if mode == "" then
+    if settings.default == "" then return say("buff: no default group for " .. M.characterName .. " - sbo buff list") end
+    mode = settings.default
+  end
+  local group = settings.byName[mode]
+  if group and not group.pickOnly then
+    queue = groupQueue(settings, mode)
+  elseif settings.buffs[mode] then
+    queue = { mode }
+  else
+    return say("buff: no buff or group '" .. mode .. "' - sbo buff list")
+  end
+
+  local status = M.gmcpGet("char.status")
+  if type(status) == "table" and status.state and status.state ~= "playing" then return say("buff: log into your character first") end
+  if M.fighting() then return say("buff: wait until combat ends") end
+
+  local run = { settings = settings, queue = queue, index = 0, applied = 0, active = 0, skipped = {}, handlers = {} }
+  M.buffRun = run
+  local function listen(event, handler)
+    local id = registerAnonymousEventHandler(event, function(_, ...)
+      if M.buffRun == run then handler(...) end
+    end)
+    run.handlers[#run.handlers + 1] = id
+  end
+
+  listen("sysDisconnectionEvent", function() finish(run, "Disconnected") end)
+  listen("sysDataSendRequest", function(command)
+    if command ~= run.sending then finish(run, "Stopped because another command was sent") end
+  end)
+  listen("gmcp.char.combat_mxp", function()
+    local combat = M.gmcpGet("char.combat_mxp")
+    if type(combat) == "table" and combat.opponent_name and combat.opponent_name ~= "_empty" then
+      finish(run, "Stopped because combat started")
+    end
+  end)
+  listen("gmcp.char.affect_application_msg", function()
+    local affect = M.gmcpGet("char.affect_application_msg")
+    if type(affect) ~= "table" then return end
+    local target = lower(affect.target)
+    if lower(affect.skill) == run.name and (target == "you" or target == M.characterName) then
+      result(run, 4, "applied")
+    end
+  end)
+  listen("gmcp.char.cast_finished", function()
+    local cast = M.gmcpGet("char.cast_finished")
+    local castName, outcome = lower(type(cast) == "table" and cast.casting_completed or ""):match("^'(.-)' cast (%a+)")
+    if castName ~= run.name then return end
+    if outcome == "successful" then result(run, 1, "applied")
+    elseif outcome == "unsuccessful" then result(run, 1, "blocked", "game reported an unsuccessful cast") end
+  end)
+
+  local readsEquipment = false
+  for _, buffName in ipairs(queue) do
+    local need = M.BUFF_NEEDS[settings.buffs[buffName].needs or ""]
+    if need and need.readsEquipment then readsEquipment = true end
+  end
+  if readsEquipment then
+    run.phase = "equipment"
+    later(run, 6, function(current)
+      current.equipmentRead, current.shield = false, false
+      scanAffects(current)
+    end)
+    sendCommand(run, "equipment")
+  else
+    scanAffects(run)
+  end
+end
+end
+
 local function legacy(cmd) return M.legacyCommand(cmd) end
 
 -- each entry: name, args (shown), desc, run(rest); a group has subs (and may have run for no sub)
@@ -29071,6 +29459,8 @@ M.CMDS = {
     { name = "tiers", desc = "show all seven boss tiers from help boss", run = M.bossTiers },
     { name = "where", desc = "ask the game about bosses in this area", run = function() return M.bossSend("boss where") end },
   } },
+  { name = "buff", min = 2, args = "[{group}|{name}|list|stop]", desc = "put on your buffs, from your lists in oven_buffs.lua",
+    run = function(r) return M.buff(r) end },
   { name = "wait", args = "<mob> <command>", desc = "wait for a mob in this room, then run a command once", run = M.startMobWait },
   { name = "loot", args = "corpse", desc = "take a corpse's contents one item at a time (loot history is under log loot)",
     run = function(r) if r:lower() == "corpse" then return M.startCorpseLoot() end; return M.oldCommand("loot", "loot " .. r, r) end },
@@ -29839,6 +30229,7 @@ function M.stopAll()
 
   if M.routeJob then M.routeJob = nil; report("Planner") end
   if M.bossStop() then report("BOSS") end
+  if M.buffStop and M.buffStop("Stopped") then stopped = true end
   if M.questShopPending then M.questShopPending = nil; report("QUEST SHOP") end
   if M.stopHerbalEat() then report("HERBALISM") end
   if M.vendorStop("Bazaar search stopped.") then stopped = true end

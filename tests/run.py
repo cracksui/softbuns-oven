@@ -12027,6 +12027,84 @@ def boss_tracker():
     assert o.ev("sent[#sent]") == "boss where"
     assert not o.ev("sbo.bossReply")
 
+@test
+def buff_groups_from_profile_file():
+    o = Oven()
+    o.lua("""SAYS = {}; sbo.log = function(m) SAYS[#SAYS+1] = m end
+      SENT = {}; send = function(c) SENT[#SENT+1] = c; if handlers and handlers.sysDataSendRequest then handlers.sysDataSendRequest("sysDataSendRequest", c) end end
+      gmcp.char = { status = { state = "playing" } }; gmcp.room = { info = { flags = "indoors" } }
+      -- the timers due within a second (the game's answers come before the 8-10 s fallbacks)
+      function runSoon()
+        while true do
+          local best, bid
+          for id, t in pairs(timers) do if t[1] <= 1 and (not best or t[1] < best[1] or (t[1] == best[1] and id < bid)) then best, bid = t, id end end
+          if not best then return end
+          timers[bid] = nil; best[2]()
+        end
+      end""")
+    def said(): return " | ".join(o.ev("SAYS").values())
+    def sent(): return list(o.ev("SENT").values())
+    path = os.path.join(o.home, "oven_buffs.lua")
+    # no file: the template is made, and it loads (no sections yet)
+    o.lua('sbo.command("buff")')
+    assert os.path.exists(path) and "made" in said(), said()
+    o.lua('SAYS = {}; sbo.command("buff")')
+    assert "type score" in said(), said()
+    o.feed("Player Information for: Softbuns was born on a napkin")
+    o.lua('SAYS = {}; sbo.command("buff")')
+    assert "no section for softbuns" in said(), said()
+    eq(sent(), [], "nothing sent without settings")
+    # short forms: b stays boss, bu is buff
+    eq(o.ev('sbo.cmdPick(sbo.CMDS, "b").name'), "boss", "b")
+    eq(o.ev('sbo.cmdPick(sbo.CMDS, "bu").name'), "buff", "bu")
+    open(path, "w").write("""return {
+      Softbuns = {
+        default = "everyday",
+        groups = {
+          { name = "everyday", buffs = { "armor", "bless", { "goliath", needs = "outdoors" } } },
+          { name = "boss", includes = "everyday", buffs = { { "raise dukes", command = "raise dukes" }, { "phalanx", needs = "shield" } } },
+          { name = "optional", pickOnly = true, buffs = { "goliath", "spell shield" } },
+        },
+      },
+      other = { groups = { { name = "x", buffs = { "y", { "z", needs = "nonsense" } } } } },
+    }""")
+    o.lua('SAYS = {}; sbo.command("bu list")')
+    assert "sbo buff: armor, bless, goliath" in said() and "sbo buff boss: everyday + raise dukes, phalanx" in said() \
+        and "also takes: goliath, spell shield" in said(), said()
+    o.lua('SAYS = {}; sbo.command("buff optional")')
+    assert "no buff or group 'optional'" in said(), said()
+    # boss: equipment (a shield), affects (armor on), then each buff once; goliath skipped indoors
+    o.lua('SAYS = {}; sbo.command("buff boss")')
+    eq(sent(), ["equipment"], "reads equipment first for phalanx")
+    o.feed("You are using:", "<worn as shield>      a tower shield")
+    o.lua("promptFlag = true"); o.feed("<2000hp 2000sp 1000st>"); o.lua("promptFlag = false; runSoon()")
+    eq(sent()[-1], "affects", "then affects")
+    o.feed("You are affected by the following:", "Spell: armor - Level 40, 3 hours", "Total of 1 magical affect.")
+    o.lua("runSoon()")
+    eq(sent()[-1], "cast 'bless'", "first buff not on")
+    for _ in range(4):
+        if o.ev("sbo.buffRun") is None: break
+        o.feed("You are already affected by that."); o.lua("runSoon()")
+    eq(sent(), ["equipment", "affects", "cast 'bless'", "raise dukes", "cast 'phalanx'"], "each buff once, own commands")
+    assert "Done. Applied 0, already active 4" in said() and "goliath (requires outdoors)" in said(), said()
+    # a typed command stops a run; so does sbo stop
+    o.lua('SAYS = {}; SENT = {}; sbo.command("buff spell shield")')
+    o.feed("You are not affected by anything."); o.lua("runSoon()")
+    eq(sent()[-1], "cast 'spell shield'", "one buff by name")
+    o.lua('send("look")')
+    assert o.ev("sbo.buffRun") is None and "another command was sent" in said(), said()
+    o.lua('SAYS = {}; sbo.command("buff bless")'); o.lua('sbo.command("stop")')
+    assert o.ev("sbo.buffRun") is None and "buff: Stopped" in said(), said()
+    # a GMCP affect message for you counts as applied
+    o.lua('SAYS = {}; SENT = {}; sbo.command("buff bless")')
+    o.feed("You are not affected by anything."); o.lua("runSoon()")
+    o.lua('gmcp.char.affect_application_msg = { skill = "bless", target = "you" }; handlers["gmcp.char.affect_application_msg"]("gmcp.char.affect_application_msg"); runSoon()')
+    assert "Applied 1, already active 0" in said(), said()
+    # another character's bad requirement is reported for that character only
+    o.feed("Player Information for: Other the tester")
+    o.lua('SAYS = {}; sbo.command("buff x")')
+    assert "z needs 'nonsense'" in said(), said()
+
 
 def previous_release():
     """The last committed Oven.lua that differs from the working copy."""
