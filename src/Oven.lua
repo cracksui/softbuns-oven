@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.289"
+M.version = "1.99.290"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -27986,15 +27986,14 @@ local function vendorAttributeMatches(it, pattern)
   return matches
 end
 
-local function showVendorResults(V, problem)
-  local width = M.cfg.window and M.viewCols() or columns("main")
+local function vendorResultRows(V, problem, width)
   local out = { header("gear", "", width, ("Bazaar upgrades  (%s–%s gp)"):format(commas(V.min), commas(V.max))) }
   if problem then out[#out + 1] = { { C.flag, problem } } end
   if V.pager then out[#out + 1] = { { C.dim, "Press e if the game is still waiting at its pager." } } end
   out[#out + 1] = { { C.dim, ("%d of %d database candidates checked"):format(V.checkedCount, #V.candidates) } }
   if V.filterLabel ~= "" then out[#out + 1] = { { C.dim, V.filterLabel } } end
 
-  local groups, slots, links = {}, {}, {}
+  local groups, slots = {}, {}
   for _, pair in ipairs(V.candidates) do
     if V.offers[pair.name:lower()] then
       if not groups[pair.slot] then
@@ -28019,9 +28018,14 @@ local function showVendorResults(V, problem)
       end)
       out[#out + 1] = {}
       out[#out + 1] = { { C.key, pad("  Wearing", 13) }, { C.item, pair.old } }
-      local row = { { C.key, pad("  For sale", 13) }, { C.item, pair.name } }
+      local old, name = pair.old, pair.name
+      local row = { { C.key, pad("  For sale", 13) }, { C.item, name } }
       if status then row[#row + 1] = { C.flag, "  [" .. status .. "]" } end
       out[#out + 1] = row
+      out[#out + 1] = { { C.dim, string.rep(" ", 13) },
+        { C.slot, "[Details]", action = function() M.showUpgradeDetails(name) end, hint = "Saved stats for " .. name },
+        { C.dim, "  " },
+        { C.slot, "[Compare]", action = function() M.compareUpgrade(old, name) end, hint = "Compare " .. name .. " with " .. old } }
       if pair.attributes then
         out[#out + 1] = { { C.key, pad("  Attributes", 13) }, { C.text, table.concat(pair.attributes, ", ") } }
       end
@@ -28032,19 +28036,35 @@ local function showVendorResults(V, problem)
       out[#out + 1] = { { C.key, pad("  Change", 13) }, { pair.delta == 0 and C.slot or C.plus, pair.change } }
       for _, offer in ipairs(offers) do
         out[#out + 1] = { { C.key, pad("  Price", 13) }, { C.num, commas(offer.price) .. " gp" } }
-        out[#out + 1] = { { C.key, pad("  Vendor", 13) },
+        local vendorRow = { { C.key, pad("  Vendor", 13) },
           { C.text, ("#%d · %s · %s"):format(offer.vendor, offer.shop, offer.owner) } }
+        local owner = offer.owner:match("^([%a][%w_%-]*)$")
+        if owner then
+          vendorRow[#vendorRow + 1] = { C.dim, "  " }
+          vendorRow[#vendorRow + 1] = { C.slot, "[Directions]", hint = "Ask for directions from within the Bazaar",
+            action = function() M.sendOwn("vendor where " .. owner, true) end }
+        end
+        out[#out + 1] = vendorRow
       end
-      local old, name = pair.old, pair.name
-      links[#links + 1] = { "Compare " .. name, function() M.compareUpgrade(old, name) end }
     end
   end
-  if #links == 0 then out[#out + 1] = { { C.text, "No matching offers in the captured listings." } }
+  if #slots == 0 then out[#out + 1] = { { C.text, "No matching offers in the captured listings." } }
   else
     out[#out + 1] = {}
     out[#out + 1] = { { C.dim, "Compared using database stats. Inspect the listed copy for rolled stats and relics." } }
   end
-  M.viewOut(out, links)
+  return out
+end
+
+local function showVendorResults(V, problem)
+  local function page(width) return vendorResultRows(V, problem, width) end
+  if M.cfg.window and M.cfg.tabs then
+    M.vendorUpgradePage = page
+    M.tabWindowShow("upgrades")
+    M.tabShow("upgrades")
+    return
+  end
+  M.viewOut(page(M.cfg.window and M.viewCols() or columns("main")), {})
 end
 
 function M.vendorStop(problem, quiet)
@@ -28562,7 +28582,7 @@ function M.rawUpgradeChange(metric, row)
 end
 
 local function cleanText(s) return (tostring(s):gsub("<", "‹"):gsub(">", "›")) end
-local function rawDetails(name)
+function M.showUpgradeDetails(name)
   local it = M.items[name]
   if not it then return M.say("no saved stats for " .. name) end
   local width = M.cfg.window and M.viewCols() or columns("main")
@@ -28801,7 +28821,7 @@ local function makePage(S, width)
     out[#out + 1] = {}
     out[#out + 1] = {
       { C.item, pad(item, width - 20) },
-      { C.slot, "[Details]", action = function() rawDetails(name) end, hint = "Saved stats for " .. name },
+      { C.slot, "[Details]", action = function() M.showUpgradeDetails(name) end, hint = "Saved stats for " .. name },
       { C.dim, "  " },
       { C.slot, "[Annwn]", action = function()
         local cached = annwnCached(S, name)
@@ -28879,13 +28899,15 @@ function M.showUpgrades()
   if not parent or not M.cfg.tabs then return end
   if not M.upgradePg then M.upgradePg = M.newPage("ovenUpgrades", parent) end
   local pg = M.upgradePg
-  M.showSegmentPage(pg, makePage(M.annwnPage, math.min(M.pageCols(pg), 110)))
+  local width = math.min(M.pageCols(pg), 110)
+  if M.vendorUpgradePage then return M.showSegmentPage(pg, M.vendorUpgradePage(width)) end
+  M.showSegmentPage(pg, makePage(M.annwnPage, width))
   annwnNext()
 end
 
 draw = function(S)
   if S.area ~= M.upgradesArea or S.showRestricted ~= (M.upgradesShowRestricted == true) then applyFilter(S, S.filter) end
-  M.annwnPage = S
+  M.annwnPage, M.vendorUpgradePage = S, nil
   if M.cfg.window and M.cfg.tabs then
     if M.upgradePg and M.tabOn == "upgrades" and not M.container.hidden then return M.showUpgrades() end
     M.tabWindowShow("upgrades")

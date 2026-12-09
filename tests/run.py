@@ -6967,14 +6967,28 @@ def vendor_upgrades_uses_every_candidate():
       sbo.combatModel = function() error("raw Bazaar comparisons must not call the combat model") end
       sent = {}
       send = function(cmd) sent[#sent+1] = cmd; sbo.onSend(nil, cmd) end
-      sbo.viewOut = function(lines)
+      local function capture(lines)
         local text = {}
+        VENDOR_ROWS = lines
         for _, row in ipairs(lines) do
           local parts = {}
           for _, seg in ipairs(row) do parts[#parts+1] = seg[2] end
           text[#text+1] = table.concat(parts)
         end
         report = table.concat(text, "\\n")
+      end
+      sbo.viewOut = capture
+      local show = sbo.showSegmentPage
+      sbo.showSegmentPage = function(pg, lines, links)
+        if pg == sbo.upgradePg then capture(lines) end
+        return show(pg, lines, links)
+      end
+      function vendorAction(label)
+        for _, row in ipairs(VENDOR_ROWS) do
+          for _, cell in ipairs(row) do
+            if cell[2] == label and cell.action then return cell.action end
+          end
+        end
       end
       function fireVendorTimer()
         local id = assert(sbo.vendorSearch.timer)
@@ -7013,6 +7027,21 @@ def vendor_upgrades_uses_every_candidate():
     assert all(f"#{vendor} ·" in report for vendor in (60, 61, 52))
     assert "Clan 166, A Clan" in report and "Someone's shop" in report
     assert "an ordinary claw" not in report and "a New Kolvir breastplate" not in report
+
+    o.lua("""
+      assert(sbo.tabOn == "upgrades" and sbo.upgradePg.container == sbo.tabPages.upgrades)
+      sbo.showUpgradeDetails = function(item) DETAIL = item end
+      sbo.compareUpgrade = function(old, new) COMPARED = old .. " → " .. new end
+      sbo.tabShow("log")
+      sbo.tabShow("upgrades")
+      vendorAction("[Details]")()
+      vendorAction("[Compare]")()
+      vendorAction("[Directions]")()
+      assert(DETAIL == "Divusmors' Clawguards", DETAIL)
+      assert(COMPARED == "worn breastplate → Divusmors' Clawguards", COMPARED)
+      assert(sent[#sent] == "vendor where Seller")
+      sbo.cfg.tabs = false
+    """)
 
     o.lua("startVendor()")
     sent = o.ev("#sent")
