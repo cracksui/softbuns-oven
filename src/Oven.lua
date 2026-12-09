@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.290"
+M.version = "1.99.291"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -6650,7 +6650,7 @@ function M.noteCombat(raw)
       c.weapon, c.dmgType = (wname == "hand to hand" and "fists" or wname), wtype
       -- its damage, accuracy and crit words: unarmed, your fists are the weapon a wielded one is weighed against
       local ws = parseWeaponSummary(t)
-      c.wpn = { dmgLevel = ws.dmgLevel, accuracy = ws.accuracy, critChance = ws.critChance }
+      c.wpn = { dmgLevel = ws.dmgLevel, accuracy = ws.accuracy, critChance = ws.critChance, critMult = ws.critMult }
     end
   end
   if next(ar) then M.cfg.arLoc = ar end
@@ -7099,7 +7099,7 @@ local function effectiveSave(raw)
   return raw < 0 and -value or value
 end
 
-function M.combatModel(old, new)
+function M.combatModel(old, new, offenseOnly)
   local c = (M.cfg.char or {}).combat
   if not c or not c.damage or not c.accuracy then return nil, "type eq once: Oven starts from the numbers it shows" end
   local elsewhere = M.spellsElsewhere(old)
@@ -7143,6 +7143,8 @@ function M.combatModel(old, new)
     local measured = np.damage and np.damage["weapon"] and np.damage["skill & strength"] and dP["weapon"] and dP["skill & strength"] and cw
     if measured then
       dmg2 = dmg2 - dP["weapon"] - dP["skill & strength"] + np.damage["weapon"] + np.damage["skill & strength"]
+    elseif np.damage and np.damage.weapon and cw and dP["weapon"] then
+      dmg2 = dmg2 - dP["weapon"] + np.damage.weapon
     else
       local od, nd = ow and weaponValue("damage", ow.dmgLevel), nw and weaponValue("damage", nw.dmgLevel)
       if od and od > 0 and nd and dP["weapon"] then dmg2 = dmg2 + dP["weapon"] * (nd / od - 1)
@@ -7157,27 +7159,21 @@ function M.combatModel(old, new)
     if aMeasured then
       acc2 = acc2 - aP["weapon skill"] - (aP["weapon"] or aP["fists"]) + np.accuracy["weapon"] + np.accuracy["weapon skill"]
     else
-      local oa, na = ow and weaponValue("accuracy", ow.accuracy), nw and weaponValue("accuracy", nw.accuracy)
+      local op = M.weaponParts(ow)
+      local oa = (cw and (aP["weapon"] or aP["fists"])) or (op.accuracy or {}).weapon or (ow and weaponValue("accuracy", ow.accuracy))
+      local na = (np.accuracy or {}).weapon or (nw and weaponValue("accuracy", nw.accuracy))
       if oa and na then acc2 = acc2 + (na - oa) end
     end
     -- your skill with the weapon (help 1747: +1/3 of the learned skill, up to 25, +3 at mastery, and a
     -- wielded weapon + its skill's complexity/30): a different kind of weapon means a different skill
     local function skillAcc(it)
       if not it then return nil end
-      local kinds = M.WEAPON_KINDS
-      if it == M.FISTS then kinds = { "hand to hand" }
-      elseif it.weapon and it.weapon.name then
-        -- the page's own word first ("Your two-handed axe will deal"): its keywords also say "axe"
-        for _, k in ipairs(M.WEAPON_KINDS) do if k == it.weapon.name:lower() then kinds = { k }; break end end
-      end
-      for _, kind in ipairs(kinds) do
-        if it == M.FISTS or M.weaponIs(it, kind) then
-          local sk = (M.cfg.skills or {})[kind]
-          local l = sk and tonumber(sk.lrnd) or 0
-          local cx = (it ~= M.FISTS and sk and tonumber(sk.cmplx)) or 0
-          return math.min(25, l / 3) + (l >= 100 and 3 or 0) + cx / 30, kind, l
-        end
-      end
+      local kind = it == M.FISTS and "hand to hand" or M.weaponKind(it)
+      if not kind then return end
+      local sk = (M.cfg.skills or {})[kind]
+      local l = sk and tonumber(sk.lrnd) or 0
+      local cx = (it ~= M.FISTS and sk and tonumber(sk.cmplx)) or 0
+      return math.min(25, l / 3) + (l >= 100 and 3 or 0) + cx / 30, kind, l
     end
     local os_, ok_, ol_ = skillAcc(old)
     local ns_, nk_, nl_ = skillAcc(new)
@@ -7215,11 +7211,17 @@ function M.combatModel(old, new)
   acc2 = acc2 + attrPart("agility", 0.5) + attrPart("luck", 0.25) + attrPart("personality", 0.1)
        + attrPart("strength", 0, 20) + attrPart("wisdom", 0, 20)
   crit2 = crit2 + d("crit-chance")
-  local function swing(D, A, C) return D * math.max(1, math.min(98, A)) / 100 * (1 + C / 100) end
+  local function multiplier(weapon)
+    return tonumber((tostring(weapon and weapon.critMult or ""):match("^(%d+%.?%d*)x$"))) or 2
+  end
+  local mult1, mult2 = multiplier(old and old.weapon or c.wpn), multiplier(new and new.weapon or old and old.weapon or c.wpn)
+  local function swing(D, A, C, mult)
+    return D * math.max(1, math.min(98, A)) / 100 * (1 + C / 100 * (mult - 1))
+  end
   -- Attack speed raises the chance of extra swings (help 2258).
   local speed = M.wornAttackSpeed()
   local n1, n2 = M.attacksPerRound(speed), M.attacksPerRound(speed + d("attack-speed"))
-  local e1, e2 = swing(dmg, acc, crit) * n1, swing(dmg2, acc2, crit2) * n2
+  local e1, e2 = swing(dmg, acc, crit, mult1) * n1, swing(dmg2, acc2, crit2, mult2) * n2
   if e1 > 0 then
     res.offense = { pct = (e2 / e1 - 1) * 100, now = e1, after = e2,
                     parts = { damage = { dmg, dmg2 }, accuracy = { acc, acc2 }, crit = { crit, crit2 }, attacks = { n1, n2 } } }
@@ -7236,11 +7238,13 @@ function M.combatModel(old, new)
     if (ma > 0 or (maAcc and maAcc > 0)) and (ow or nw) and before ~= after then
       -- An active round is a sensitivity check, since we don't observe the proc rate
       -- or the flashy hit's damage. Use the ordinary hit as a reference for that hit.
-      local a1 = before and swing(dmg, acc + (maAcc or acc * 0.25), crit) * (n1 + 1) or e1
-      local a2 = after and swing(dmg2, acc2 * 1.25, crit2) * (n2 + 1) or e2
+      local a1 = before and swing(dmg, acc + (maAcc or acc * 0.25), crit, mult1) * (n1 + 1) or e1
+      local a2 = after and swing(dmg2, acc2 * 1.25, crit2, mult2) * (n2 + 1) or e2
       res.offense.martialActive = (a2 / a1 - 1) * 100
     end
   end
+
+  if offenseOnly then return res end
 
   -- defense ---------------------------------------------------------------
   local locs = M.cfg.arLoc or {}
@@ -8090,7 +8094,7 @@ function M.upgradePairs(stock, w, opt)
   return out
 end
 
-function M.upgradeLines(width, all, role, src, maxLvl, kind)
+function M.upgradeLines(width, all, role, src, maxLvl, kind, sourceLookups)
   local bname, w = M.activeBuild()
   local myLvl = tonumber((M.cfg.char or {}).total or (M.cfg.char or {}).level)
   local lvl = M.wearMax(myLvl)   -- the game lets you wear items a few levels above yours
@@ -8175,6 +8179,21 @@ function M.upgradeLines(width, all, role, src, maxLvl, kind)
       elseif M.fromEqdb(bestIt) then row[#row + 1] = { C.dim, "  (eqdb)" } end
       out[#out + 1] = row
       if split then out[#out + 1] = split end
+      if M.backstabCompatible(cur) and M.backstabCompatible(bestIt) == false then
+        out[#out + 1] = { { C.flag, "  Loses Backstab" } }
+      end
+      if sourceLookups then
+        local name = bestIt.name
+        local cached = M.cachedAnnwnSource(name) or sourceLookups[name]
+        if not cached then
+          sourceLookups[name] = {}
+          M.lookupItemSource(name, function(result)
+            sourceLookups[name] = result
+            M.dataChanged()
+          end)
+        end
+        addAll(out, M.itemSourceRows(name, cached, width))
+      end
       -- what changes, by category, in the game's numbers
       for _, cat in ipairs(M.swapCategories(bm)) do
         local units = {}
@@ -27008,6 +27027,7 @@ function M.legacyCommand(args)
       if not u then return say("no upgrade #" .. n .. " - type sbo upgrades first") end
       return M.compareUpgrade(u.cur, u.best, u.level)
     end
+    if b:lower() == "all" then return M.rawUpgradeSearch("all", "") end
     -- sbo upgrades [all] [offense|defense|casting|recovery] [weapon type]: everything seen, by one role,
     -- only one weapon type ("two-handed axe" before "axe")
     local all, role, src = false, nil, nil
@@ -27024,7 +27044,8 @@ function M.legacyCommand(args)
       elseif word == "eqdb" then all, src = true, "eqdb"
       else for _, r in ipairs(M.ROLES) do if r:sub(1, #word) == word and #word >= 3 then role = r end end end
     end
-    M.viewLive(function(w) return M.upgradeLines(w, all, role, src, maxLvl, kind) end)
+    local sources = {}
+    M.viewLive(function(w) return M.upgradeLines(w, all, role, src, maxLvl, kind, sources) end)
     return
   elseif a == "mark" then if b == "" then return M.listMarks() end return M.markRoom(b)
   elseif a == "marks" then return M.listMarks()
@@ -27986,95 +28007,14 @@ local function vendorAttributeMatches(it, pattern)
   return matches
 end
 
-local function vendorResultRows(V, problem, width)
-  local out = { header("gear", "", width, ("Bazaar upgrades  (%s–%s gp)"):format(commas(V.min), commas(V.max))) }
-  if problem then out[#out + 1] = { { C.flag, problem } } end
-  if V.pager then out[#out + 1] = { { C.dim, "Press e if the game is still waiting at its pager." } } end
-  out[#out + 1] = { { C.dim, ("%d of %d database candidates checked"):format(V.checkedCount, #V.candidates) } }
-  if V.filterLabel ~= "" then out[#out + 1] = { { C.dim, V.filterLabel } } end
-
-  local groups, slots = {}, {}
-  for _, pair in ipairs(V.candidates) do
-    if V.offers[pair.name:lower()] then
-      if not groups[pair.slot] then
-        slots[#slots + 1] = pair.slot
-        groups[pair.slot] = {}
-      end
-      table.insert(groups[pair.slot], pair)
-    end
-  end
-  table.sort(slots)
-  for _, slot in ipairs(slots) do
-    out[#out + 1] = {}
-    out[#out + 1] = { { C.title, (slot:gsub("^%l", string.upper)) } }
-    for _, pair in ipairs(groups[slot]) do
-      local it = M.items[pair.name]
-      local copyDependent = it and #(it.relicAffects or {}) > 0
-      local status = (#pair.unknown > 0 or copyDependent) and "Needs inspection" or nil
-      local offers = V.offers[pair.name:lower()]
-      table.sort(offers, function(a, b)
-        if a.price ~= b.price then return a.price < b.price end
-        return a.vendor < b.vendor
-      end)
-      out[#out + 1] = {}
-      out[#out + 1] = { { C.key, pad("  Wearing", 13) }, { C.item, pair.old } }
-      local old, name = pair.old, pair.name
-      local row = { { C.key, pad("  For sale", 13) }, { C.item, name } }
-      if status then row[#row + 1] = { C.flag, "  [" .. status .. "]" } end
-      out[#out + 1] = row
-      out[#out + 1] = { { C.dim, string.rep(" ", 13) },
-        { C.slot, "[Details]", action = function() M.showUpgradeDetails(name) end, hint = "Saved stats for " .. name },
-        { C.dim, "  " },
-        { C.slot, "[Compare]", action = function() M.compareUpgrade(old, name) end, hint = "Compare " .. name .. " with " .. old } }
-      if pair.attributes then
-        out[#out + 1] = { { C.key, pad("  Attributes", 13) }, { C.text, table.concat(pair.attributes, ", ") } }
-      end
-      if #pair.unknown > 0 then
-        out[#out + 1] = { { C.flag, "  Check requirements: " .. table.concat(pair.unknown, ", ") } }
-      end
-      if copyDependent then out[#out + 1] = { { C.flag, "  Check this copy's relics." } } end
-      out[#out + 1] = { { C.key, pad("  Change", 13) }, { pair.delta == 0 and C.slot or C.plus, pair.change } }
-      for _, offer in ipairs(offers) do
-        out[#out + 1] = { { C.key, pad("  Price", 13) }, { C.num, commas(offer.price) .. " gp" } }
-        local vendorRow = { { C.key, pad("  Vendor", 13) },
-          { C.text, ("#%d · %s · %s"):format(offer.vendor, offer.shop, offer.owner) } }
-        local owner = offer.owner:match("^([%a][%w_%-]*)$")
-        if owner then
-          vendorRow[#vendorRow + 1] = { C.dim, "  " }
-          vendorRow[#vendorRow + 1] = { C.slot, "[Directions]", hint = "Ask for directions from within the Bazaar",
-            action = function() M.sendOwn("vendor where " .. owner, true) end }
-        end
-        out[#out + 1] = vendorRow
-      end
-    end
-  end
-  if #slots == 0 then out[#out + 1] = { { C.text, "No matching offers in the captured listings." } }
-  else
-    out[#out + 1] = {}
-    out[#out + 1] = { { C.dim, "Compared using database stats. Inspect the listed copy for rolled stats and relics." } }
-  end
-  return out
-end
-
-local function showVendorResults(V, problem)
-  local function page(width) return vendorResultRows(V, problem, width) end
-  if M.cfg.window and M.cfg.tabs then
-    M.vendorUpgradePage = page
-    M.tabWindowShow("upgrades")
-    M.tabShow("upgrades")
-    return
-  end
-  M.viewOut(page(M.cfg.window and M.viewCols() or columns("main")), {})
-end
-
 function M.vendorStop(problem, quiet)
   local V = M.vendorSearch
   if not V then return end
   M.vendorSearch = nil
   if V.timer then killTimer(V.timer) end
   if not quiet then
-    if M.inLine then tempTimer(0, function() showVendorResults(V, problem) end)
-    else showVendorResults(V, problem) end
+    if M.inLine then tempTimer(0, function() M.showBazaarUpgrades(V, problem) end)
+    else M.showBazaarUpgrades(V, problem) end
   end
   return true
 end
@@ -28273,7 +28213,8 @@ function M.vendorUpgrades(args)
       if row.wearable and not names[key] and accepts(it) then
         names[key] = true
         candidates[#candidates + 1] = { name = it.name, old = row.old.item.name, slot = M.upgradeWearSlot(it),
-          delta = row.delta, change = M.rawUpgradeChange(metric, row), unknown = row.unknown, attributes = attributes[it.name] }
+          delta = row.delta, row = row, change = M.rawUpgradeChange(metric, row),
+          unknown = row.unknown, attributes = attributes[it.name] }
       end
     end
   end
@@ -28517,6 +28458,39 @@ local function armorLocations()
   return locations
 end
 
+function M.backstabCompatible(it)
+  if it == M.FISTS then return false end
+  local kind = M.weaponKind(it)
+  if kind == "dagger" or kind == "hook" then return true end
+  local weapon = it and it.weapon
+  local damage = weapon and (weapon.dmgType or (weapon.summary or ""):match("deal %a+ ([%a%-]+) damage"))
+  if damage and damage ~= "" then return damage == "pierce" or damage == "piercing" end
+end
+
+local function weaponRange(it)
+  local weapon = it.weapon or {}
+  for _, stat in ipairs(weapon.stats or {}) do
+    if tostring(stat[1]):lower() == "range" then return tonumber(stat[2]) or 0 end
+  end
+  local ranges = { min = 1, low = 2, medium = 3, high = 4, max = 5 }
+  return ranges[tostring(weapon.range):lower()] or 0
+end
+
+local function upgradeOrder(a, b)
+  if a.group ~= b.group then return a.group < b.group end
+  if a.delta ~= b.delta then return a.delta > b.delta end
+  if a.metric == b.metric and a.metric == "damage" then
+    local rangeA, rangeB = weaponRange(a.item), weaponRange(b.item)
+    if rangeA ~= rangeB then return rangeA > rangeB end
+  end
+  local statsA, statsB = M.itemStats(a.item), M.itemStats(b.item)
+  for _, key in ipairs({ "hp", "hp-regen", "saving-spell" }) do
+    local av, bv = statsA[key] or 0, statsB[key] or 0
+    if av ~= bv then return av > bv end
+  end
+  return a.item.name < b.item.name
+end
+
 function M.rawUpgradeRows(metric, stock)
   stock = stock or M.upgradeStock()
   local character = M.cfg.char or {}
@@ -28548,8 +28522,17 @@ function M.rawUpgradeRows(metric, stock)
             armor = armorReading(it)
             if armor then value = armor.base + armorAt(armor, old.location) end
           else value, accuracy, crit = listedWeapon(it, character.combat or {}) end
-          if not value then missing[group] = (missing[group] or 0) + 1
-          elseif value > old.value or (metric == "damage" and value == old.value) then
+          local offense, model, backstab, oldBackstab
+          if metric == "damage" and value then
+            backstab, oldBackstab = M.backstabCompatible(it), M.backstabCompatible(old.item)
+            model = M.combatModel(old.item, it, true)
+            offense = model and model.offense
+            if offense and offense.unreliable then offense = nil end
+          end
+          local delta = value and value - old.value
+          if offense then delta = offense.after - offense.now end
+          if not value or (metric == "damage" and (backstab == nil or oldBackstab == nil)) then missing[group] = (missing[group] or 0) + 1
+          elseif delta > 0 or (metric == "damage" and delta == 0) then
             local usable, reason, unknown = M.itemUsable(it, lvl)
             local _, restricted = M.itemUsable(it, lvl, true)
             if restricted and restricted ~= reason then reason = restricted .. (reason and (" · " .. reason) or "") end
@@ -28558,7 +28541,8 @@ function M.rawUpgradeRows(metric, stock)
             if future then
               reason = ("level %s required"):format(it.level) .. (reason and (" · " .. reason) or "")
             elseif usable and not reason and unknown and #unknown > 0 then reason = "check requirements" end
-            rows[#rows + 1] = { item = it, old = old, group = group, value = value, delta = value - old.value,
+            rows[#rows + 1] = { item = it, old = old, group = group, value = value, delta = delta, metric = metric,
+              offense = offense, model = model, backstab = backstab, losesBackstab = oldBackstab == true and backstab == false,
               accuracy = accuracy, crit = crit, reason = reason, armor = armor, restricted = restricted ~= nil,
               wearable = usable and not restricted and not future, unknown = unknown or {} }
           end
@@ -28566,15 +28550,15 @@ function M.rawUpgradeRows(metric, stock)
       end
     end
   end
-  table.sort(rows, function(a, b)
-    if a.group ~= b.group then return a.group < b.group end
-    if a.delta ~= b.delta then return a.delta > b.delta end
-    return a.item.name < b.item.name
-  end)
+  table.sort(rows, upgradeOrder)
   return rows, missing, baselines
 end
 
 function M.rawUpgradeChange(metric, row)
+  if row.offense then
+    return ("Est. damage/round %.1f → %.1f (%+.1f) · Listed damage %g → %g"):format(
+      row.offense.now, row.offense.after, row.delta, row.old.value, row.value)
+  end
   local change = row.delta == 0 and "equal" or ("+%g"):format(row.delta)
   local label = metric == "damage" and "Damage"
     or ((row.old.location or "slot"):gsub("^%l", string.upper)) .. " AR"
@@ -28588,6 +28572,10 @@ function M.showUpgradeDetails(name)
   local width = M.cfg.window and M.viewCols() or columns("main")
   local out = { header("gear", "", width, cleanText(name)) }
   addAll(out, M.renderItem(it, width))
+  local backstab = M.backstabCompatible(it)
+  if backstab ~= nil then
+    out[#out + 1] = { { C.key, "Backstab" }, { C.text, backstab and "  Can backstab" or "  Cannot backstab" } }
+  end
   M.viewOut(out)
   if M.cfg.window and M.cfg.tabs then M.tabShow("view") end
 end
@@ -28643,7 +28631,7 @@ local function sourceRows(out, details, width, deaths)
 end
 
 local function sourceStatus(source)
-  if not source then return "Annwn lookup pending" end
+  if not source or (not source.at and not source.unavailable) then return "Annwn lookup pending" end
   if source.unavailable then return "Annwn lookup unavailable" end
   if source.at then return source.id and "Annwn lists no source" or "No unique Annwn match" end
 end
@@ -28700,13 +28688,17 @@ end
 
 local function makePage(S, width)
   local function mode(label, metric)
-    if S and S.metric == metric then return { C.title, "[" .. label .. "]" } end
+    if S and not S.bazaar and S.metric == metric then return { C.title, "[" .. label .. "]" } end
     return { C.slot, label, action = function()
       local saved = M.upgradeViews and M.upgradeViews[metric]
       if saved then draw(saved) else M.rawUpgradeSearch(metric, "") end
     end }
   end
-  local controls = { { mode("AR", "ar") }, { mode("Damage", "damage") } }
+  local controls = { { mode("All", "all") }, { mode("AR", "ar") }, { mode("Damage", "damage") } }
+  if M.bazaarUpgradeView then
+    controls[#controls + 1] = { S == M.bazaarUpgradeView and { C.title, "[Bazaar]" }
+      or { C.slot, "Bazaar", action = function() draw(M.bazaarUpgradeView) end } }
+  end
   if not S then
     local out = flowUnits(controls, width)
     out[#out + 1] = { { C.dim, "Choose AR or Damage to compare your equipped gear." } }
@@ -28715,7 +28707,7 @@ local function makePage(S, width)
   if S.dirty and S.area then refreshAreaRows(S) end
   S.dirty = nil
   local metric = S.metric == "ar" and "AR" or "Damage"
-  local label = (S.metric == "ar" and "Slot" or "Type") .. " · " .. (S.filter or "All")
+  local label = (S.metric == "all" and "Group" or S.metric == "ar" and "Slot" or "Type") .. " · " .. (S.filter or "All")
   controls[#controls + 1] = { { C.slot, "[" .. label .. "]", action = function()
     S.filterOpen = not S.filterOpen
     draw(S)
@@ -28738,6 +28730,12 @@ local function makePage(S, width)
     draw(S)
   end } }
   local out = flowUnits(controls, width)
+  if S.bazaar then
+    table.insert(out, 1, header("gear", "", width, S.bazaar.title))
+    if S.bazaar.problem then out[#out + 1] = { { C.flag, S.bazaar.problem } } end
+    out[#out + 1] = { { C.dim, S.bazaar.progress } }
+    if S.bazaar.filter ~= "" then out[#out + 1] = { { C.dim, S.bazaar.filter } } end
+  end
   if S.filterOpen then
     local choices = { { { C.slot, "All", action = function() applyFilter(S); draw(S) end } } }
     local previous
@@ -28762,13 +28760,15 @@ local function makePage(S, width)
   end
   if first <= last then
     out[#out + 1] = { { C.dim, ("%d–%d of %d · Page %d/%d"):format(first, last, #S.rows, S.page, math.ceil(#S.rows / PAGE_SIZE)) } }
+  elseif S.bazaar and #S.allRows == 0 then
+    out[#out + 1] = { { C.text, "No matching offers in the captured listings." } }
   elseif not next(S.baselines) or (S.metric == "ar" and S.filter and not S.baselines[S.filter]) then
     out[#out + 1] = { { C.dim, "No saved " .. metric .. " for your equipped gear here. Use eq and look at your gear." } }
   elseif S.area and #S.eligible > 0 then
     local empty = #S.areaPending > 0 and "No matches in this area yet." or "No upgrades found in this area."
     out[#out + 1] = { { C.dim, empty } }
   else
-    local empty = S.metric == "damage" and "No weapons match or exceed your saved flat damage."
+    local empty = S.metric == "damage" and "No weapons match or exceed your estimated damage per round."
       or "No positive increases in the saved item database."
     out[#out + 1] = { { C.dim, empty } }
   end
@@ -28805,7 +28805,7 @@ local function makePage(S, width)
     end
   end
   local group
-  local locations = S.metric == "ar" and armorLocations()
+  local locations = armorLocations()
   for i = first, last do
     local r = S.rows[i]
     if r.group ~= group then
@@ -28819,8 +28819,11 @@ local function makePage(S, width)
     local item = cleanText(name)
     if ulen(item) > width - 22 then item = M.usub(item, 1, width - 23) .. "…" end
     out[#out + 1] = {}
+    if S.bazaar then
+      out[#out + 1] = { { C.key, "  Wearing " }, { C.item, r.old.item.name } }
+    end
     out[#out + 1] = {
-      { C.item, pad(item, width - 20) },
+      { C.item, pad(S.bazaar and ("For sale " .. item) or item, width - 20) },
       { C.slot, "[Details]", action = function() M.showUpgradeDetails(name) end, hint = "Saved stats for " .. name },
       { C.dim, "  " },
       { C.slot, "[Annwn]", action = function()
@@ -28828,7 +28831,8 @@ local function makePage(S, width)
         openUrl(cached and cached.id and (ANNWN .. "/item/" .. cached.id) or annwnSearch(name))
       end },
     }
-    local text = M.rawUpgradeChange(S.metric, r)
+    out[#out + 1] = { { C.slot, "[Compare]", action = function() M.compareUpgrade(r.old.item.name, name) end } }
+    local text = M.rawUpgradeChange(r.metric, r)
     local stats = { { r.delta == 0 and C.slot or C.plus, "  " .. text } }
     local used = ulen(text) + 2
     local function extra(label)
@@ -28837,10 +28841,14 @@ local function makePage(S, width)
       stats[#stats + 1] = { C.text, label }
       used = used + 3 + ulen(label)
     end
-    if r.accuracy then
+    if r.offense then
+      local p = r.offense.parts
+      extra(("Hit %.0f%% → %.0f%%"):format(p.accuracy[1], p.accuracy[2]))
+      extra(("Crit %.0f%% → %.0f%%"):format(p.crit[1], p.crit[2]))
+    elseif r.accuracy then
       extra(r.old.accuracy and ("Acc %g → %g"):format(r.old.accuracy, r.accuracy) or ("Acc " .. r.accuracy))
     end
-    if r.crit then extra("Crit " .. r.crit .. "%") end
+    if not r.offense and r.crit then extra("Crit " .. r.crit .. "%") end
     if r.item.level then extra("Lv " .. r.item.level) end
     r.numbers = r.numbers or M.itemStats(r.item)
     for _, stat in ipairs({
@@ -28851,6 +28859,46 @@ local function makePage(S, width)
       if n and n ~= 0 then extra(("%s %+g"):format(stat[2], n)) end
     end
     out[#out + 1] = stats
+    if r.losesBackstab then out[#out + 1] = { { C.flag, "  Loses Backstab" } } end
+    if r.metric == "damage" then
+      local skills = M.cfg.skills or {}
+      local function skill(it)
+        local kind = it == M.FISTS and "hand to hand" or M.weaponKind(it)
+        local learned = kind and tonumber((skills[kind] or {}).lrnd)
+        return learned and (kind .. " " .. learned .. "%") or kind or "weapon skill not recorded"
+      end
+      local function martial(it)
+        local kind = M.weaponKind(it)
+        return it == M.FISTS or kind == "hook" or kind == "throwing star" or kind == "nunchaku" or kind == "staff"
+      end
+      local ma = martial(r.item) and "compatible" or "incompatible"
+      if martial(r.old.item) and not martial(r.item) then ma = "lost" end
+      local active = r.offense and r.offense.martialActive
+      out[#out + 1] = { { C.dim, ("  Proficiency: %s → %s · Martial Arts: %s%s"):format(
+        skill(r.old.item), skill(r.item), ma, active and (" (active round %+.1f%% est.)"):format(active) or "") } }
+      if not r.offense then
+        out[#out + 1] = { { C.dim, "  Listed damage comparison · run eq for a character estimate" } }
+      end
+      if r.model and r.model.notCalc then
+        out[#out + 1] = { { C.dim, "  Estimate excludes: " .. table.concat(r.model.notCalc, ", ") } }
+      end
+    end
+    if r.offers then
+      for _, offer in ipairs(r.offers) do
+        out[#out + 1] = { { C.num, "  " .. commas(offer.price) .. " gp" } }
+        local vendor = { { C.text, ("  #%d · %s · %s"):format(offer.vendor, offer.shop, offer.owner) } }
+        local owner = offer.owner:match("^([%a][%w_%-]*)$")
+        if owner then
+          vendor[#vendor + 1] = { C.dim, "  " }
+          vendor[#vendor + 1] = { C.slot, "[Directions]", action = function() M.sendOwn("vendor where " .. owner, true) end }
+        end
+        out[#out + 1] = vendor
+      end
+      if r.attributes then out[#out + 1] = { { C.key, "  Attributes " }, { C.text, table.concat(r.attributes, ", ") } } end
+      if #(r.item.relicAffects or {}) > 0 then
+        out[#out + 1] = { { C.flag, "  Check this copy's relics." } }
+      end
+    end
     if r.armor then
       local units = {}
       local old, armor = r.old.armor, r.armor
@@ -28870,6 +28918,9 @@ local function makePage(S, width)
         table.insert(line, 1, { C.dim, "  " })
         out[#out + 1] = line
       end
+    end
+    if r.offers and (#r.unknown > 0 or #(r.item.relicAffects or {}) > 0) then
+      out[#out + 1] = { { C.flag, "  Needs inspection" } }
     end
     if r.reason then out[#out + 1] = { { C.flag, "  " .. cleanText(r.reason) } } end
     local details = source and source.sources or {}
@@ -28900,22 +28951,49 @@ function M.showUpgrades()
   if not M.upgradePg then M.upgradePg = M.newPage("ovenUpgrades", parent) end
   local pg = M.upgradePg
   local width = math.min(M.pageCols(pg), 110)
-  if M.vendorUpgradePage then return M.showSegmentPage(pg, M.vendorUpgradePage(width)) end
   M.showSegmentPage(pg, makePage(M.annwnPage, width))
   annwnNext()
 end
 
 draw = function(S)
   if S.area ~= M.upgradesArea or S.showRestricted ~= (M.upgradesShowRestricted == true) then applyFilter(S, S.filter) end
-  M.annwnPage, M.vendorUpgradePage = S, nil
+  M.annwnPage = S
   if M.cfg.window and M.cfg.tabs then
     if M.upgradePg and M.tabOn == "upgrades" and not M.container.hidden then return M.showUpgrades() end
     M.tabWindowShow("upgrades")
     M.tabShow("upgrades")
   else
-    render("main", makePage(S, columns("main")))
+    if S.bazaar then
+      M.viewOut(makePage(S, M.cfg.window and M.viewCols() or columns("main")), {})
+    else
+      render("main", makePage(S, columns("main")))
+    end
     annwnNext()
   end
+end
+
+function M.showBazaarUpgrades(V, problem)
+  local rows = {}
+  for _, pair in ipairs(V.candidates) do
+    local offers = V.offers[pair.name:lower()]
+    if offers then
+      local r = pair.row
+      r.offers, r.attributes, r.group = offers, pair.attributes, pair.slot
+      table.sort(offers, function(a, b)
+        if a.price ~= b.price then return a.price < b.price end
+        return a.vendor < b.vendor
+      end)
+      rows[#rows + 1] = r
+    end
+  end
+  table.sort(rows, upgradeOrder)
+  local S = { metric = "all", allRows = rows, unread = {}, baselines = {}, sources = {}, requested = {},
+    bazaar = { title = ("Bazaar upgrades  (%s–%s gp)"):format(commas(V.min), commas(V.max)),
+      progress = ("%d of %d database candidates checked"):format(V.checkedCount, #V.candidates),
+      filter = V.filterLabel, problem = problem or (V.pager and "Press e if the game is still waiting at its pager.") } }
+  M.bazaarUpgradeView = S
+  applyFilter(S)
+  draw(S)
 end
 
 function M.rawUpgradeSearch(metric, args)
@@ -28929,7 +29007,13 @@ function M.rawUpgradeSearch(metric, args)
     end
   end
   if not valid then return M.say("usage: sbo eq upgrades " .. metric .. " [" .. key .. " <" .. (metric == "ar" and "wear slot" or "weapon type") .. ">]") end
-  local rows, unread, baselines = M.rawUpgradeRows(metric)
+  local rows, unread, baselines = M.rawUpgradeRows(metric == "all" and "ar" or metric)
+  if metric == "all" then
+    local weapons, pending, equipped = M.rawUpgradeRows("damage")
+    addAll(rows, weapons)
+    for group, count in pairs(pending) do unread[group] = (unread[group] or 0) + count end
+    for slot, baseline in pairs(equipped) do baselines[slot] = baseline end
+  end
   local S = { metric = metric, allRows = rows, unread = unread, baselines = baselines, sources = {}, requested = {} }
   applyFilter(S, filter)
   M.upgradeViews = M.upgradeViews or {}

@@ -216,8 +216,10 @@ Armor comparisons show the estimated damage change for hits to each affected bod
 Use `sbo eq upgrades ar [slot <slot>]` for gear that increases net AR at the body location the slot protects.
 Oven counts base AR and saved `ar` and `ar-*` modifiers, and shows changes to other locations below the primary
 comparison. Use
-`sbo eq upgrades dam [weapon <type>]` for weapons with equal or higher flat damage. Results show the equipped
-item used for comparison, the raw change, and requirements. The **Upgrades** tab has AR and Damage views,
+`sbo eq upgrades dam [weapon <type>]` to compare estimated damage per round, including the character's weapon
+proficiency, accuracy, and critical hits. Results also show listed damage, Martial Arts, and a warning when a
+swap loses Backstab. `sbo upg all` shows both kinds of upgrades. `sbo vendor upgrades` uses the same
+comparisons and adds prices and Bazaar directions. The **Upgrades** tab has All, AR, Damage, and Bazaar views,
 slot or weapon-type filters, and numbered pages. **Details** opens the item in Inspector and keeps your
 search in place. Annwn lookups run one at a time and show locations, drops, and sellers when the item page
 matches. **Current area** pins the area you are in and checks all eligible candidates for a local source,

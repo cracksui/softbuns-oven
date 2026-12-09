@@ -6945,6 +6945,35 @@ def damage_search_includes_equal_damage_after_upgrades():
 
 
 @test
+def shared_weapon_upgrades_respect_proficiency_and_flag_backstab_loss():
+    o = Oven()
+    o.lua("""
+      sbo.cfg.char = {total = 240, combat = {damage = 100, accuracy = 50, crit = 0,
+        dmgParts = {weapon = 100}, accParts = {weapon = 25, ["weapon skill"] = 25}}}
+      sbo.cfg.skills = {hook = {lrnd = 75}, axe = {lrnd = 100}, sword = {lrnd = 1}}
+      local function weapon(name, kind, dtype, damage)
+        sbo.remember({name = name, worn = "wielded as a weapon", type = "weapon", level = 150,
+          weapon = {name = kind, dmgType = dtype, critMult = "2x", stats = {
+            {"Damage", tostring(damage), {{tostring(damage), "weapon"}}},
+            {"Accuracy", "25", {{"25", "weapon"}}},
+          }}})
+      end
+      weapon("worn hook", "hook", "pierce", 100)
+      weapon("nimble axe", "axe", "slash", 98)
+      weapon("untrained sword", "sword", "slash", 105)
+      weapon("piercing sword", "sword", "pierce", 120)
+      sbo.eqNames = {"worn hook"}
+      local rows = sbo.rawUpgradeRows("damage")
+      assert(#rows == 1 and rows[1].item.name == "nimble axe")
+      assert(rows[1].offense.after > rows[1].offense.now and rows[1].losesBackstab)
+      assert(sbo.backstabCompatible(sbo.items["piercing sword"]))
+      assert(not sbo.backstabCompatible(sbo.items["untrained sword"]))
+      sbo.command("upg all")
+      assert(sbo.annwnPage.metric == "all" and sbo.annwnPage.rows[1].losesBackstab)
+    """)
+
+
+@test
 def vendor_upgrades_uses_every_candidate():
     o = Oven()
     o.lua("""
@@ -6964,7 +6993,13 @@ def vendor_upgrades_uses_every_candidate():
       armor("an archon claw breastplate", 30, nil, nil,
         {{"Requires", {{"white", "archon-level greater than or equal to 61"}}}})
       sbo.eqNames = { "worn breastplate" }
-      sbo.combatModel = function() error("raw Bazaar comparisons must not call the combat model") end
+      local combatModel = sbo.combatModel
+      sbo.combatModel = function(old, new, offenseOnly)
+        assert(offenseOnly and new.type == "weapon", "only weapons use the offense model")
+        return combatModel(old, new, offenseOnly)
+      end
+      sbo.dbSet("annwn:item:divusmors' clawguards", {at = os.time(), id = 4321,
+        sources = {"Rune Forest · drops from a feral wolverine mother"}})
       sent = {}
       send = function(cmd) sent[#sent+1] = cmd; sbo.onSend(nil, cmd) end
       local function capture(lines)
@@ -7022,8 +7057,9 @@ def vendor_upgrades_uses_every_candidate():
     assert "2 of 2 database candidates checked" in report
     assert "Divusmors' Clawguards" in report and "240,000 gp" in report and "2,000,000 gp" not in report
     assert "Torso AR 22 → 25 (+3)" in report
+    assert "Rune Forest" in report and "drops from a feral wolverine mother" in report
     assert "Needs inspection" in report and "Check this copy's relics" in report
-    assert "\nTorso\n" in report and "Wearing" in report and "For sale" in report
+    assert "Torso · replacing worn breastplate" in report and "Wearing" in report and "For sale" in report
     assert all(f"#{vendor} ·" in report for vendor in (60, 61, 52))
     assert "Clan 166, A Clan" in report and "Someone's shop" in report
     assert "an ordinary claw" not in report and "a New Kolvir breastplate" not in report
@@ -7103,7 +7139,8 @@ def vendor_upgrades_uses_every_candidate():
     assert not o.ev("sbo.vendorSearch")
 
     o.lua("""
-      sbo.noteCombat({ "100 Damage: (+90 from weapon)", "49 Accuracy: (+24 from weapon)" })
+      sbo.noteCombat({ "100 Damage: (+90 from weapon) (+10 from skill & strength)",
+        "49 Accuracy: (+24 from weapon) (+25 from weapon skill)" })
       local function weapon(name, kind, damage, level, extra)
         sbo.remember({name = name, worn = "wielded as a weapon", type = "weapon", level = level or 100, extra = extra,
           weapon = {name = kind, stats = {
@@ -7131,7 +7168,9 @@ def vendor_upgrades_uses_every_candidate():
     """)
     candidates = list(o.ev("sbo.vendorSearch.candidates").values())
     assert [pair.name for pair in candidates] == ["superior hook", "equal hook"]
-    assert [pair.change for pair in candidates] == ["Damage 90 → 99 (+9)", "Damage 90 → 90 (equal)"]
+    assert all("Est. damage/round" in pair.change for pair in candidates)
+    assert [round(pair.delta, 5) for pair in candidates] == [4.41, 0]
+    assert not candidates[0].row.losesBackstab
     o.lua('sbo.command("stop"); sbo.command("vendor upgrades 10000 250000 slot hands attr *-fists")')
     candidates = list(o.ev("sbo.vendorSearch.candidates").values())
     assert [pair.name for pair in candidates] == ["battering gauntlets"], [pair.name for pair in candidates]
@@ -7144,7 +7183,7 @@ def vendor_upgrades_uses_every_candidate():
     o.lua('sbo.command("stop"); runTimers()')
     assert o.ev("#sent") == sent
     report = o.ev("report")
-    assert "\nHands\n" in report and "Attributes battering-fists" in report, report
+    assert "Hands · replacing worn gauntlets" in report and "Attributes battering-fists" in report, report
 
 
 @test
@@ -8575,7 +8614,7 @@ def bar_from_gmcp():
       gmcp.char = { vitals = { hp = 120, sp = 650, st = 400 } }
       sbo.drawBar()''')
     plain = __import__("re").sub("<[^>]+>", "", o.ev("BAR") or "")
-    assert "120" in plain and "291" not in plain, f"HP from GMCP, not the prompt: {plain}"
+    assert "120/300" in plain and "291/300" not in plain, f"HP from GMCP, not the prompt: {plain}"
     assert "Mail" in o.ev("(function() local t = {} for _, x in ipairs(sbo.topBarSegs or {}) do t[#t+1] = x[2] end return table.concat(t) end)()") and "Mail" not in plain, "the prompt's Mail flag: up on the top bar"
     o.lua('gmcp.char.vitals.hp = 80; handlers["gmcp.char.vitals"]()')
     plain = __import__("re").sub("<[^>]+>", "", o.ev("BAR") or "")
