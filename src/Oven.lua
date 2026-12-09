@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.300"
+M.version = "1.99.301"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -5628,7 +5628,7 @@ end
 function M.viewOut(lines, links, background)
   if M.cfg.window then
     M.viewAdd({ lines = lines, links = links or {} }, background)
-    if (background and M.cfg.tabs) or M.cfg.mirror.view == false then return end
+    if M.cfg.mirror.view == false then return end
   end
   render("main", lines)
 end

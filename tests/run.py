@@ -6729,9 +6729,25 @@ def raw_upgrades_list_all_positive_deltas_and_annwn_sources():
     """)
     eq(o.ev("OPENED"), "https://annwn.info/item/4321", "confirmed item link")
     o.lua("""
-      sbo.cfg.tabAuto = true
+      sbo.cfg.tabAuto, sbo.cfg.mirror.view = true, true
       local scroll, rows, page = sbo.upgradePg.scroll, UPROWS, sbo.annwnPage.page
+      local transcript = {}
+      local originalEcho = echo
+      echo = function(win, text)
+        if win == "main" and text then transcript[#transcript + 1] = text end
+        return originalEcho(win, text)
+      end
       findAction("[Details]")()
+      assert(table.concat(transcript):find("new hook", 1, true))
+      transcript = {}
+      findAction("[Compare]")()
+      assert(table.concat(transcript):find("Compare", 1, true))
+      transcript = {}
+      sbo.cfg.mirror.view = false
+      findAction("[Details]")()
+      assert(#transcript == 0)
+      sbo.cfg.mirror.view = true
+      echo = originalEcho
       assert(sbo.tabOn == "upgrades" and UPROWS == rows and sbo.upgradePg.scroll == scroll)
       assert(sbo.annwnPage.page == page and sbo.annwnPage.filter == "hook")
       local details = sbo.viewHist[sbo.viewPos].lines
