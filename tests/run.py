@@ -2734,6 +2734,16 @@ def eqdb_list_and_lookup():
     eq(o.ev("sbo.eqdbBarSegs()[2][2]"), "8:59", "typing a retry does not restart the countdown")
     o.lua("T0 = T0 + 539")
     eq(o.ev("sbo.eqdbBarSegs()[2][2]"), "ready", "countdown expires")
+    o.lua("""
+      local saved = sbo.dbGet("eqdb:history")
+      assert(#saved == 1 and saved[1].command == "eqdb wear legs levels 40 60")
+      sbo.cfg.bar, sbo.cfg.barTop, sbo.cfg.window = true, true, false
+      sbo.showBar(true)
+      sbo.viewOut = function(rows) HISTORY = table.concat(sbo.segsToDecho(rows), " ") end
+      sbo.eqdbBar.click()
+      assert(HISTORY:find("EQDB search history", 1, true))
+      assert(HISTORY:find("eqdb wear legs levels 40 60", 1, true))
+    """)
     # clicking a result: the page is read like a look, and the item is known from then on
     o2 = Oven()
     robe = ["Item 'a black monk's robe' is type armor, alignment 0, made of cloth (in (new) condition),[EQDB]",

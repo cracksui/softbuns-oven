@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.295"
+M.version = "1.99.296"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -8450,6 +8450,7 @@ function M.eqdbNoteSend(cmd)
   local c = trim(cmd or ""):lower()
   if c:match("^eqdb%s") or c == "eqdb" then
     M.eqdbAt, M.eqdbAccepted, M.eqdbN = os.time(), nil, 0
+    M.eqdbCommand = trim(cmd)
     M.eqdbHits, M.eqdbNames = {}, {}
   end
 end
@@ -8553,7 +8554,11 @@ function M.eqdbLine(l)
   local what = t:match("^%-%-%- Searching for (.-) %-%-%-$")
   if what and not M.eqdbAccepted then
     M.eqdbAccepted = true
-    M.startEqdbCooldown()
+    local history = M.dbGet("eqdb:history") or {}
+    local at = os.time()
+    history[#history + 1] = { at = at, command = M.eqdbCommand or ("eqdb · " .. what) }
+    M.dbSet("eqdb:history", history)
+    M.startEqdbCooldown(at + 600)
   end
   if not M.cfg.enabled then return false end   -- sbo off: the game's text as it is
   if what then
@@ -11196,11 +11201,31 @@ function M.layoutBar()
     if M.sbarCss ~= css then M.sbar:setStyleSheet(css); M.sbarCss = css end
     M.sbar:show()
     local inset = below and stopWidth or 0
-    M.sbar:move(left + inset, atTop and (M.baseTop or 0) or (H - h))
-    M.sbar:resize(W - left - right - inset, h)
+    local y = atTop and (M.baseTop or 0) or (H - h)
+    local available = W - left - right - inset
+    local eqdbWidth = 0
+    if topOn then
+      if not M.eqdbBar then
+        M.eqdbBar = Geyser.Label:new({ name = "ovenEqdbBarLabel", x = 0, y = 0, width = 100, height = 20 })
+        M.eqdbBar:setClickCallback(function() M.showEqdbHistory() end)
+        M.eqdbBar:setCursor("PointingHand")
+        M.eqdbBar:setToolTip("Show EQDB search history")
+      end
+      local okWidth, charWidth = pcall(calcFontSize, M.barFontSize(), getFont())
+      eqdbWidth = math.max(0, math.min(available, math.ceil((okWidth and tonumber(charWidth) or 8) * 12 + 12)))
+      local eqdbCss = string.format([[QLabel { background-color: rgb(%d,%d,%d); padding-right: 6px;
+        qproperty-alignment: 'AlignVCenter | AlignRight'; } QLabel:hover { text-decoration: underline; }]], r, g, b)
+      if M.eqdbBarCss ~= eqdbCss then M.eqdbBar:setStyleSheet(eqdbCss); M.eqdbBarCss = eqdbCss end
+      M.eqdbBar:move(W - right - eqdbWidth, y)
+      M.eqdbBar:resize(eqdbWidth, h)
+      M.eqdbBar:show()
+    end
+    M.sbar:move(left + inset, y)
+    M.sbar:resize(available - eqdbWidth, h)
   elseif M.sbar then
     M.sbar:hide()
   end
+  if M.eqdbBar and not topOn then M.eqdbBar:hide() end
   M.barRight = right
 end
 
@@ -11258,6 +11283,7 @@ function M.showBar(on)
   else
     if M.bar then M.bar:hide() end
     if M.sbar then M.sbar:hide() end
+    if M.eqdbBar then M.eqdbBar:hide() end
     M.barAffectsRange = nil
     M.hideBarStop()
     if M.sessTimer then killTimer(M.sessTimer); M.sessTimer = nil end
@@ -11738,22 +11764,36 @@ function M.roomFlagSegs(promptTags)
   return out
 end
 
-function M.startEqdbCooldown()
-  M.eqdbReadyAt = os.time() + 600
-  if M.eqdbBarTimer then killTimer(M.eqdbBarTimer) end
-  M.eqdbBarTimer = tempTimer(1, function()
-    if os.time() >= M.eqdbReadyAt then killTimer(M.eqdbBarTimer); M.eqdbBarTimer = nil end
-    if M.cfg.bar then M.drawBar() end
-  end, true)
+function M.startEqdbCooldown(readyAt)
+  M.eqdbReadyAt = readyAt
+  if M.eqdbBarTimer then killTimer(M.eqdbBarTimer); M.eqdbBarTimer = nil end
+  if readyAt > os.time() then
+    M.eqdbBarTimer = tempTimer(1, function()
+      if os.time() >= M.eqdbReadyAt then killTimer(M.eqdbBarTimer); M.eqdbBarTimer = nil end
+      if M.cfg.bar then M.drawBar() end
+    end, true)
+  end
   if M.cfg.bar then M.drawBar() end
 end
 
 function M.eqdbBarSegs()
-  if not M.eqdbReadyAt then return {} end
+  if not M.eqdbReadyAt then return { { C.slot, "EQDB" } } end
   local left = math.max(0, M.eqdbReadyAt - os.time())
-  return { { C.dim, "EQDB " },
-    { left > 0 and C.title or C.plus, left > 0 and ("%d:%02d"):format(math.floor(left / 60), left % 60) or "ready" },
-    { C.dim, " · " } }
+  return { { C.slot, "EQDB " },
+    { left > 0 and C.title or C.plus, left > 0 and ("%d:%02d"):format(math.floor(left / 60), left % 60) or "ready" } }
+end
+
+function M.showEqdbHistory()
+  local history = M.dbGet("eqdb:history") or {}
+  local width = M.cfg.window and M.viewCols() or columns("main")
+  local out = { header("gear", "", width, "EQDB search history") }
+  if #history == 0 then out[#out + 1] = { { C.dim, "No accepted EQDB searches recorded yet." } } end
+  for i = #history, 1, -1 do
+    local entry = history[i]
+    out[#out + 1] = { { C.dim, os.date("%Y-%m-%d %H:%M", entry.at) .. "  " }, { C.text, entry.command } }
+  end
+  M.viewOut(out)
+  if M.cfg.window and M.cfg.tabs then M.tabShow("view") end
 end
 
 function M.barAffectsSegs()
@@ -11770,6 +11810,7 @@ end
 function M.drawBar()
   if not M.bar or not M.bar.rawEcho then return end
   M.barAffectsRange = nil
+  if M.eqdbBar and M.cfg.barTop ~= false then barEcho(M.segsToDecho({ M.eqdbBarSegs() })[1], M.eqdbBar) end
   local affects = M.barAffectsSegs()
   local affectsWidth = segLen(affects)
   local function placeAffects(start)
@@ -11788,9 +11829,10 @@ function M.drawBar()
       d = d .. M.drgb("dim") .. "   " .. M.segsToDecho({affects})[1]
     end
     activity = activity or {}
-    if M.sbar and M.cfg.barTop ~= false and M.eqdbReadyAt then
-      barEcho(M.segsToDecho({ M.eqdbBarSegs() })[1], M.sbar)
-    else addAll(activity, M.eqdbBarSegs()) end
+    if M.cfg.barTop == false and M.eqdbReadyAt then
+      addAll(activity, M.eqdbBarSegs())
+      activity[#activity + 1] = { C.dim, " · " }
+    end
     addAll(activity, M.versionTag())
     barEcho(d, nil, M.segsToDecho({ activity })[1])
     return
@@ -11806,7 +11848,10 @@ function M.drawBar()
   end
   local top = M.cfg.barTop ~= false
   local topSegs = {}
-  addAll(top and topSegs or segs, M.eqdbBarSegs())
+  if not top and M.eqdbReadyAt then
+    addAll(segs, M.eqdbBarSegs())
+    segs[#segs + 1] = { C.dim, " · " }
+  end
   for _, tag in ipairs(p.tags) do
     -- SAFE stays here; Mail, Locker and the like go up top
     local where = (top and tag ~= "SAFE") and topSegs or segs
@@ -32848,12 +32893,15 @@ function M.init()
         if M.mapPanel then M.mapPanel:hide() end
         if M.bar then M.bar:hide(); setBorderBottom(0) end
         if M.sbar then M.sbar:hide() end
+        if M.eqdbBar then M.eqdbBar:hide() end
         if M.topTaken then setBorderTop(M.baseTop or 0); M.topTaken = nil end
       end
     end),
   }
   for _, h in ipairs(M.gmcpHandlersList()) do M.handlers[#M.handlers + 1] = h end
   M.loadItems()
+  local eqdbHistory = M.dbGet("eqdb:history") or {}
+  if eqdbHistory[#eqdbHistory] then M.startEqdbCooldown(eqdbHistory[#eqdbHistory].at + 600) end
   M.gmcpCatchUp()
   M.handlers[#M.handlers + 1] = registerAnonymousEventHandler("sysWindowResizeEvent", function() M.layoutBar(); pcall(M.drawBar); pcall(M.layoutQuestHud) end)
   -- after a connect, once other UI packages have rearranged things: your panels back where you had them
