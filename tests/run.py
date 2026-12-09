@@ -6867,6 +6867,7 @@ def upgrade_tab_filters_race_and_past_maximum_levels():
     o.lua(r"""
       sbo.cfg.window = true
       sbo.cfg.char = {race = "Sahuagin", total = 240, stats = {strength = {cur = 20}}}
+      sbo.cfg.wearMargin = 5
       downloadFile = function() end
       sbo.showSegmentPage = function(_, lines) UPROWS = lines end
       local function armor(name, ar, level, extra)
@@ -6886,12 +6887,16 @@ def upgrade_tab_filters_race_and_past_maximum_levels():
       armor("an ice girdle", 28, 130, {{"Max level", {{"white", "200"}, {"white", ""}}}})
       armor("at cap armor", 26, 200, {{"Max level", {{"white", "240"}}}})
       armor("future armor", 24, 241, {{"Min level", {{"white", "250"}}}})
+      sbo.remember({name = "worn ring", worn = "on the finger", type = "armor", ar = 0, level = 100})
+      sbo.remember({name = "a cavalier's combat kit", worn = "on the finger", type = "armor", ar = 32, level = 241,
+        extra = {{"Requires", {{"oven_item", "archon-level greater than or equal to 75"}, {"oven_dim", ""}}}}})
+      sbo.remember({name = "a hero's ring", worn = "on the finger", type = "armor", ar = 1, level = 241})
       weapon("worn hook", 100)
       weapon("ogre hook", 120, {race})
       weapon("past requirement hook", 120,
         {{"Requires", {{"white", "level less than 150"}, {"white", ""}}}})
       weapon("usable hook", 115)
-      sbo.eqNames = {"worn armor", "worn hook"}
+      sbo.eqNames = {"worn armor", "worn hook", "worn ring"}
       function click(label)
         for _, row in ipairs(UPROWS) do
           for _, seg in ipairs(row) do
@@ -6924,6 +6929,14 @@ def upgrade_tab_filters_race_and_past_maximum_levels():
     page = o.ev("report()")
     assert "ogre hook" in page and "check requirements" in page
     assert "past requirement hook" not in page
+    o.lua('sbo.command("eq upg ar slot finger")')
+    page = o.ev("report()")
+    assert "a hero's ring" in page and "combat kit" not in page
+    o.lua('click("[Show restricted gear]")')
+    assert "combat kit" in o.ev("report()")
+    o.lua('click("[Hide restricted gear]")')
+    assert "combat kit" not in o.ev("report()")
+    o.lua("sbo.dropPages(); assert(sbo.upgradePg == nil)")
 
 
 @test

@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.293"
+M.version = "1.99.294"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -5008,7 +5008,7 @@ end
 -- remove page widgets left over from an earlier version in this session
 -- (0.10.0 pages didn't know their window, and 0.10.1-0.10.2 rebuilt them full-screen)
 function M.dropPages()
-  for _, key in ipairs({ "viewPg", "helpPg", "questPg", "tripPg" }) do
+  for _, key in ipairs({ "viewPg", "helpPg", "questPg", "tripPg", "upgradePg" }) do
     local pg = M[key]
     if pg and pg.scroll then pcall(function() pg.scroll:delete() end) end
     M[key] = nil
@@ -28764,10 +28764,16 @@ local function makePage(S, width)
     S.filterOpen = not S.filterOpen
     draw(S)
   end } }
-  controls[#controls + 1] = { { C.slot, S.showRestricted and "[Hide restricted gear]" or "[Show restricted gear]", action = function()
-    M.upgradesShowRestricted = not S.showRestricted
+  local restrictedControl = { { C.slot, S.showRestricted and "[Hide restricted gear]" or "[Show restricted gear]", action = function()
+    local wasShowing, previouslyHidden = S.showRestricted, S.hidden
+    M.upgradesShowRestricted = not wasShowing
     applyFilter(S, S.filter)
     draw(S)
+    if M.cfg.window and M.cfg.tabs then
+      local count = wasShowing and S.hidden or previouslyHidden
+      M.say(("Upgrades: %d restricted item%s %s."):format(count, count == 1 and "" or "s",
+        wasShowing and "hidden" or "revealed"))
+    end
   end } }
   controls[#controls + 1] = { { C.slot, S.area and "[Clear area filter]" or "[Current area]", action = function()
     if M.upgradesArea then
@@ -28782,6 +28788,7 @@ local function makePage(S, width)
     draw(S)
   end } }
   local out = flowUnits(controls, width)
+  out[#out + 1] = restrictedControl
   if S.bazaar then
     table.insert(out, 1, header("gear", "", width, S.bazaar.title))
     if S.bazaar.problem then out[#out + 1] = { { C.flag, S.bazaar.problem } } end
@@ -32769,6 +32776,7 @@ end
 function M.init()
   M.teardown()
   M.dropPages()
+  M.annwnPage, M.upgradeViews, M.bazaarUpgradeView, M.upgradesShowRestricted = nil, nil, nil, nil
   M.loadSettings()
   if M.cfg.routeWorker then M.routeSnapshotSoon() end
   if not M.dbOpen() then
