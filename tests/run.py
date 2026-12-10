@@ -680,6 +680,22 @@ def chat_tab():
 
 
 @test
+def chat_allied_channels():
+    o = Oven()
+    o.lua('sbo.cfg.window = true; sbo.command("tab chat")')
+    first = "[ALLIED 110] Moss: 'The gate is open.'"
+    second = "[ALLIED 42] Wren: 'Meet at Rune.'"
+    o.block([first, second, "<281hp 696sp 457st> "])
+    lines = [(e.ch, e.who, e.msg) for e in o.ev("sbo.chat.lines").values()]
+    eq(lines, [("ALLIED 110", "Moss", "The gate is open."),
+               ("ALLIED 42", "Wren", "Meet at Rune.")], "allied chat keeps each clan number")
+    o.lua('sbo.chatFilter("ALLIED 110")')
+    text = o.ev("WIDGETS.ovenChatConsole.text")
+    assert first in text and second not in text, text
+    eq(o.ev('(sbo.chatFind("[ROOM 42] Moss: \'test\'"))'), None, "unrelated numbered tags remain ignored")
+
+
+@test
 def bar_group_health():
     o = Oven()
     for prompt in ("([97%]Roarke)[Mail]<270hp 501sp 401st>", "([96%]Bun)[Mail][SAFE]<261hp 504sp 400st>"):

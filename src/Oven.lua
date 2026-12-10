@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.301"
+M.version = "1.99.302"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -15131,6 +15131,9 @@ end
 -- "[CLAN] Yakumo: 'sup nac'"  - a channel: a tag of letters, one name, then the message in quotes
 M.addChatPattern("channel", function(l)
   local tag, who, msg = l:match("^%[(%a[%a ]-)%] (%u[%w%-']*): '(.*)'%s*$")
+  if not tag then
+    tag, who, msg = l:match("^%[(ALLIED %d+)%] (%u[%w%-']*): '(.*)'%s*$")
+  end
   if tag then return tag, who, msg end
 end)
 -- "[CLAN] Roarke has been slain in A Fetid Lane!" - news on a channel already seen talking
