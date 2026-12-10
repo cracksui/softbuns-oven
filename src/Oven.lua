@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.302"
+M.version = "1.99.303"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -15362,7 +15362,7 @@ function M.chatChips()
   local x, row = 0, 0
   for i, name in ipairs(names) do
     local n = name == "All" and total or (C.unread[name] or 0)
-    local text = name .. ((n > 0) and (" " .. n) or "")
+    local text = name .. ((n > 0) and (" (" .. n .. ")") or "")
     local w = math.max(44, 22 + 8 * ulen(text))
     if x > 0 and x + w > areaW then x, row = 0, row + 1 end
     local lab = M.chatChipLabels[i]
