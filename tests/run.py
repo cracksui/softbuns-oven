@@ -633,14 +633,14 @@ def chat_tab():
     eq(got, [("CLAN", "Moss"), ("CLAN", None), ("CLAN", "Bramble"), ("Tells", "Wren"),
              ("YELL", "A voice"), ("ANNOUNCEMENT", "A sepulchral voice"), ("HINT", "Local Hint"), ("NOVICE", None)],
        "chat lines (news once a channel is known; no NPC talk, room lines, help pages)")
-    eq(list(o.ev("sbo.cfg.chatChannels").values()), ["AUCTION", "CLAN", "Tells", "YELL", "ANNOUNCEMENT", "HINT", "NOVICE"], "AUCTION from the start, then channels learned in order")
+    eq(list(o.ev("sbo.cfg.chatChannels").values()), ["AUCTION", "CLAN Novice Adventurers", "CLAN", "Tells", "YELL", "ANNOUNCEMENT", "HINT", "NOVICE"], "AUCTION from the start, then channels learned in order")
     eq(o.ev("sbo.cfg.chatGameChannels.SHOUT"), True, "the channel list is read")
     eq(o.ev("sbo.cfg.chatGameChannels.AUCTION"), False, "off channels too")
     eq(o.ev("WIDGETS.ovenTabs4Page_view.shown"), True, "chat doesn't take the window's focus")
     eq(o.ev("WIDGETS.ovenTabs4_chat.text"), "<center>Chat (8)</center>", "unread count on the tab")
     eq(o.ev("WIDGETS.ovenChatChipW1.text"), "<center>All (8)</center>", "total count in parentheses")
     eq(o.ev("WIDGETS.ovenChatChipW2.text"), "<center>AUCTION</center>", "no count for a read channel")
-    eq(o.ev("WIDGETS.ovenChatChipW3.text"), "<center>CLAN (3)</center>", "channel count in parentheses")
+    eq(o.ev("WIDGETS.ovenChatChipW4.text"), "<center>CLAN (3)</center>", "channel count in parentheses")
     o.lua('sbo.command("tab chat")')
     eq(o.ev("WIDGETS.ovenTabs4_chat.text"), "<center>Chat</center>", "read once the tab is open")
     text = o.ev("WIDGETS.ovenChatConsole.text")
@@ -655,7 +655,7 @@ def chat_tab():
     o.lua('sbo.command("chat mute clan"); sbo.chatFilter("All")')
     text = o.ev("WIDGETS.ovenChatConsole.text")
     assert "Moss" not in text and "Wren" in text, f"muted: {text}"
-    assert "line-through" in o.ev("WIDGETS.ovenChatChipW3.css"), "muted chip is struck through"
+    assert "line-through" in o.ev("WIDGETS.ovenChatChipW4.css"), "muted chip is struck through"
     # too many to fit across: they wrap onto another row, and the bar grows
     o.lua('for _, c in ipairs({"GOSSIP", "NEWBIE", "TRADE", "MUSIC", "QUESTION"}) do table.insert(sbo.cfg.chatChannels, c) end; sbo.chatChips()')
     assert o.ev("sbo.chatBarH") >= 48, "more than one row"
@@ -696,6 +696,23 @@ def chat_allied_channels():
     text = o.ev("WIDGETS.ovenChatConsole.text")
     assert first in text and second not in text, text
     eq(o.ev('(sbo.chatFind("[ROOM 42] Moss: \'test\'"))'), None, "unrelated numbered tags remain ignored")
+
+
+@test
+def chat_novice_clan():
+    o = Oven()
+    o.lua('sbo.cfg.window = true; sbo.command("tab chat")')
+    eq(o.ev("WIDGETS.ovenChatChipW3.text"), "<center>CLAN Novice Adventurers</center>", "filter is available before the first message")
+    first = "[CLAN Novice Adventurers] Tunest: 'haven\'t played in a while.'"
+    second = "[CLAN Novice Adventurers] Moss: 'Welcome back.'"
+    o.block([first, "<281hp 696sp 457st> "])
+    o.block(["[2333 ] CLANTALK", "[CLAN] Example: 'a line inside a help page'", second, "<281hp 696sp 457st> "], ("help clantalk",))
+    lines = [(e.ch, e.who, e.msg) for e in o.ev("sbo.chat.lines").values()]
+    eq(lines, [("CLAN Novice Adventurers", "Tunest", "haven't played in a while."),
+               ("CLAN Novice Adventurers", "Moss", "Welcome back.")], "live novice talk, including when help is open")
+    o.lua('sbo.chatFilter("CLAN Novice Adventurers")')
+    text = o.ev("WIDGETS.ovenChatConsole.text")
+    assert first in text and second in text, text
 
 
 @test

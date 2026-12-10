@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.303"
+M.version = "1.99.304"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -15097,6 +15097,7 @@ end)
 ---------------------------------------------------------------------------
 M.chat = M.chat or { lines = {}, unread = {}, filter = "All" }
 local CHAT_KEEP = 500
+M.noviceClanChannel = "CLAN Novice Adventurers"
 
 -- the history: every chat line goes into oven.db (chat_log) as well; the tab starts with the last CHAT_KEEP of
 -- them (since its last clear) when Mudlet opens
@@ -15219,14 +15220,15 @@ M.addBlockReader("chat_channels", "*", function(b, kinds)
   if found and next(found) then M.cfg.chatGameChannels = found; M.saveSettings() end
 end)
 
--- chat in a block: every line but the prompt, never inside a help page
+-- The qualified novice-clan prefix also appears as live talk between help index entries.
 M.addBlockReader("chat", "*", function(b, kinds)
-  if kinds.help then return end
   local last = #b.lines - (b.prompt and 1 or 0)
   for i = 1, last do
     local l = b.lines[i]
-    local ch, who, msg = M.chatFind(l)
-    if ch then M.chatAdd(ch, l, b.decho and b.decho[i], b.t, who, msg) end
+    if not kinds.help or l:sub(1, #M.noviceClanChannel + 2) == "[" .. M.noviceClanChannel .. "]" then
+      local ch, who, msg = M.chatFind(l)
+      if ch then M.chatAdd(ch, l, b.decho and b.decho[i], b.t, who, msg) end
+    end
   end
 end)
 
@@ -15315,13 +15317,14 @@ end
 -- chips: All, then each channel in the order it first spoke; counts are unread lines
 function M.chatChips()
   if not M.chatBar then return end
-  -- AUCTION has a chip before anything's been said on it
-  if not M.cfg.chatAuctionChip then
-    M.cfg.chatAuctionChip = true
+  -- Seed the standard chips once, including for profiles upgrading from older versions.
+  if not M.cfg.chatAuctionChip or not M.cfg.chatNoviceClanChip then
     M.cfg.chatChannels = M.cfg.chatChannels or {}
-    local has = false
-    for _, c in ipairs(M.cfg.chatChannels) do if c == "AUCTION" then has = true end end
-    if not has then table.insert(M.cfg.chatChannels, "AUCTION") end
+    local listed = {}
+    for _, ch in ipairs(M.cfg.chatChannels) do listed[ch] = true end
+    if not M.cfg.chatAuctionChip and not listed.AUCTION then table.insert(M.cfg.chatChannels, "AUCTION") end
+    if not M.cfg.chatNoviceClanChip and not listed[M.noviceClanChannel] then table.insert(M.cfg.chatChannels, M.noviceClanChannel) end
+    M.cfg.chatAuctionChip, M.cfg.chatNoviceClanChip = true, true
     M.saveSettings()
   end
   local C, muted = M.chat, M.cfg.chatMuted or {}
