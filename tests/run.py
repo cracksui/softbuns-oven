@@ -683,6 +683,44 @@ def chat_tab():
 
 
 @test
+def chat_mxp_links_survive_filter_and_history_reload():
+    o = Oven()
+    o.lua("""
+      sbo.buildChat(Geyser.Container:new({name = "chatTest"}))
+      sbo.cfg.promptPattern = "<%d+hp"
+      function LINK(label, command)
+        mxp = {send = {text = label, href = command, actions = {"send([[" .. command .. "]], true)"}}}
+        sbo.onMxpSend()
+      end
+      LINK("a pinecone", "check equipment scrying aaaa")
+      line = "[CLAN] Moss: 'Compare a pinecone and a pelt.'"
+      sbo.onLine()
+      line = "<2093hp 1988sp 1183st>"
+      sbo.onLine()
+      LINK("a pelt", "check equipment scrying bbbb")
+      runTimers()
+      local con = sbo.chatConsole
+      local function CHECK()
+        assert(#sbo.chat.lines[1].links == 2)
+        con.links = {}
+        sbo.chatFilter("CLAN")
+        assert(#con.links == 2)
+        assert(con.links[1][1]:find("a pinecone", 1, true))
+        assert(con.links[2][1]:find("a pelt", 1, true))
+        SENT = {}
+        send = function(cmd) SENT[#SENT + 1] = cmd end
+        for _, link in ipairs(con.links) do assert(loadstring(link[2]))() end
+        assert(SENT[1] == "check equipment scrying aaaa")
+        assert(SENT[2] == "check equipment scrying bbbb")
+      end
+      CHECK()
+      sbo.chat.lines = {}
+      sbo.chatLoad()
+      CHECK()
+    """)
+
+
+@test
 def chat_allied_channels():
     o = Oven()
     o.lua('sbo.cfg.window = true; sbo.command("tab chat")')

@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.306"
+M.version = "1.99.307"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -223,6 +223,7 @@ local SCHEMA_ADD = {
   "ALTER TABLE deaths ADD COLUMN area TEXT",
   "ALTER TABLE shop_items ADD COLUMN currency TEXT", -- 0.59.0: "gold", "rewardunits", …
   "ALTER TABLE room_xy ADD COLUMN zone TEXT",     -- 1.99.22: the place's name (GMCP's zone): the world map names it
+  "ALTER TABLE chat_log ADD COLUMN links TEXT",
   "ALTER TABLE entrances ADD COLUMN out TEXT",    -- 1.99.26: a gate's step out (town side → the wilds)
 }
 
@@ -8478,6 +8479,7 @@ end
 
 -- a link the game sent (Mudlet's mxp.send event): while an eqdb list comes in, keep each result's lookup
 function M.onMxpSend()
+  if type(mxp) == "table" then pcall(M.chatMxpSend, mxp.send) end
   local cap = M.questShopMxpCap or M.cap
   local questShop = M.isQuestShopHelp(cap)
   if not questShop and (not M.eqdbAt or os.time() - M.eqdbAt > 30) then return end
@@ -13953,6 +13955,11 @@ function M.recordLine(l, prompt)
   end
   -- the full colours of anything that may be chat, so the Chat tab shows it as the game did
   if M.chatFind(l) then
+    cur.chat = cur.chat or {}
+    local entry = { plain = l }
+    cur.chat[#cur.lines] = entry
+    local batch = M.chatMxpBatch()
+    batch.lines[#batch.lines + 1] = entry
     cur.decho = cur.decho or {}
     local okD, d = pcall(selectionDecho)
     cur.decho[#cur.lines] = okD and d or nil
@@ -13967,13 +13974,14 @@ function M.recordLine(l, prompt)
     local rest = {}
     local restFg = {}
     local restD = {}
-    local restB = {}
+    local restB, restChat = {}, {}
     for i = cur.savedLines + 1, #cur.lines do
       rest[#rest + 1] = cur.lines[i]; restFg[#rest] = (cur.fg or {})[i]; restD[#rest] = (cur.decho or {})[i]; restB[#rest] = (cur.bfg or {})[i]
+      restChat[#rest] = (cur.chat or {})[i]
     end
-    cur.lines, cur.cmds, cur.fg, cur.decho, cur.bfg = rest, {}, restFg, restD, restB
+    cur.lines, cur.cmds, cur.fg, cur.decho, cur.bfg, cur.chat = rest, {}, restFg, restD, restB, restChat
   end
-  local b = { t = os.time(), cmds = cur.cmds, lines = cur.lines, fg = cur.fg or {}, decho = cur.decho, bfg = cur.bfg,
+  local b = { t = os.time(), cmds = cur.cmds, lines = cur.lines, fg = cur.fg or {}, decho = cur.decho, bfg = cur.bfg, chat = cur.chat,
               room = M.currentRoom and M.currentRoom(), gmcp = gmcpChanges() }
   M.recCur = { lines = {}, cmds = {} }
   b.prompt = prompt
@@ -15107,11 +15115,12 @@ M.noviceClanChannel = "CLAN Novice Adventurers"
 function M.chatLoad()
   if #M.chat.lines > 0 then return end
   local from = tonumber(M.dbGet("chatClearedId")) or 0
-  local rows = M.dbRows("SELECT t, ch, plain, decho, who, msg FROM chat_log WHERE id > %s ORDER BY id DESC LIMIT %s", from, CHAT_KEEP)
+  local rows = M.dbRows("SELECT t, ch, plain, decho, who, msg, links FROM chat_log WHERE id > %s ORDER BY id DESC LIMIT %s", from, CHAT_KEEP)
   for i = #rows, 1, -1 do
     local r = rows[i]
     M.chat.lines[#M.chat.lines + 1] = { ch = r.ch, plain = r.plain, decho = r.decho ~= "" and r.decho or nil,
-      t = tonumber(r.t), who = r.who ~= "" and r.who or nil, msg = r.msg ~= "" and r.msg or nil }
+      t = tonumber(r.t), who = r.who ~= "" and r.who or nil, msg = r.msg ~= "" and r.msg or nil,
+      links = deser(r.links) }
   end
 end
 -- a channel kept out of the main window (it still goes to the Chat tab, and the history): sbo chat hide CLAN
@@ -15230,12 +15239,12 @@ M.addBlockReader("chat", "*", function(b, kinds)
     local l = b.lines[i]
     if not kinds.help or l:sub(1, #M.noviceClanChannel + 2) == "[" .. M.noviceClanChannel .. "]" then
       local ch, who, msg = M.chatFind(l)
-      if ch then M.chatAdd(ch, l, b.decho and b.decho[i], b.t, who, msg) end
+      if ch then M.chatAdd(ch, l, b.decho and b.decho[i], b.t, who, msg, b.chat and b.chat[i]) end
     end
   end
 end)
 
-function M.chatAdd(ch, plain, decho, t, who, msg)
+function M.chatAdd(ch, plain, decho, t, who, msg, e)
   if who and ch ~= "Say" and ch ~= "Tells" then pcall(M.notePlayer, who) end
   local C = M.chat
   M.cfg.chatChannels = M.cfg.chatChannels or {}
@@ -15245,10 +15254,13 @@ function M.chatAdd(ch, plain, decho, t, who, msg)
     table.insert(M.cfg.chatChannels, ch)
     M.saveSettings()
   end
-  local e = { ch = ch, plain = plain, decho = decho, t = t or os.time(), who = who, msg = msg }
+  local liveEntry = e
+  e = e or {}
+  e.ch, e.plain, e.decho, e.t, e.who, e.msg = ch, plain, decho, t or os.time(), who, msg
   C.lines[#C.lines + 1] = e
-  M.dbx("INSERT INTO chat_log (t, ch, plain, decho, who, msg) VALUES (%s, %s, %s, %s, %s, %s)",
-    e.t, ch, plain or "", decho or "", who or "", msg or "")
+  local inserted = M.dbx("INSERT INTO chat_log (t, ch, plain, decho, who, msg, links) VALUES (%s, %s, %s, %s, %s, %s, %s)",
+    e.t, ch, plain or "", decho or "", who or "", msg or "", e.links and ser(e.links) or "")
+  if inserted and liveEntry and not e.links then e.id = M.dbLastId() end
   while #C.lines > CHAT_KEEP do table.remove(C.lines, 1) end
   local muted = (M.cfg.chatMuted or {})[ch]
   local seen = M.tabOn == "chat" and M.container and (C.filter == "All" or C.filter == ch)
@@ -15256,15 +15268,71 @@ function M.chatAdd(ch, plain, decho, t, who, msg)
   local live = M.chatLive and M.chatLive[plain]
   if live then   -- already copied in, links and all, as it arrived (M.chatGrab)
     M.chatLive[plain] = live > 1 and live - 1 or nil
+    if e.links then M.chatRender() end
   elseif M.chatConsole and (C.filter == "All" and not muted or C.filter == ch) then
     M.chatEcho(e)
   end
   pcall(M.chatChips)
 end
 
--- A chat line copied into the Chat tab the moment it arrives, the way Mudlet copies a line, so the
--- game's links in it (auction bids...) still work there. (Mudlet doesn't let Oven read what a link
--- does, so a line drawn again later - switching chips - is text and colours only.)
+-- Mudlet delivers the MXP event and the line trigger in the same event-loop turn.
+-- Pair the event with its visible label before discarding unpaired events.
+function M.chatMxpBatch()
+  if M.chatPendingMxp then return M.chatPendingMxp end
+  local batch = { lines = {}, events = {} }
+  M.chatPendingMxp = batch
+  tempTimer(0, function()
+    if M.chatPendingMxp ~= batch then return end
+    M.chatPendingMxp = nil
+    local redraw = false
+    for _, link in ipairs(batch.events) do
+      local entry, first, last
+      for _, row in ipairs(batch.lines) do
+        local start = row.plain:find(link.text, row.linkEnd or 1, true)
+        if start then
+          if entry then entry = nil; break end -- Ambiguous label across chat lines.
+          entry, first, last = row, start, start + #link.text - 1
+        end
+      end
+      if entry then
+        entry.linkEnd = last + 1
+        entry.links = entry.links or {}
+        entry.links[#entry.links + 1] = { first = first, last = last, actions = link.actions, hints = link.hints }
+        if entry.id then
+          M.dbx("UPDATE chat_log SET links = %s WHERE id = %s", ser(entry.links), entry.id)
+        end
+        local filter = M.chat.filter
+        redraw = redraw or entry.ch ~= nil and
+          (filter == entry.ch or filter == "All" and not (M.cfg.chatMuted or {})[entry.ch])
+      end
+    end
+    if redraw then M.chatRender() end
+  end)
+  return batch
+end
+
+function M.chatMxpSend(event)
+  if type(event) ~= "table" or type(event.text) ~= "string" or trim(event.text) == ""
+      or type(event.actions) ~= "table" then return end
+  local actions, hints = {}, {}
+  for i, action in ipairs(event.actions) do
+    if type(action) == "string" then
+      local fn, _, arg, suffix = action:match("^(%a+)%(%[(=*)%[(.-)%]%2%]([^()]*)%)$")
+      if fn and (fn == "send" or fn == "printCmdLine" or fn == "openUrl")
+          and (fn ~= "openUrl" or arg:match("^https?://"))
+          and (suffix == "" or suffix == ", true" or suffix == ", false") and not arg:find("[%c]") then
+        actions[#actions + 1] = fn .. "(" .. string.format("%q", arg) .. suffix .. ")"
+        hints[#hints + 1] = type(event.hints) == "table" and event.hints[i] or arg
+      end
+    end
+  end
+  if #actions == 0 then return end
+  local batch = M.chatMxpBatch()
+  batch.events[#batch.events + 1] = { text = event.text, actions = actions, hints = hints }
+end
+
+-- Keep Mudlet's original formatting and native links on arrival. Stored MXP actions can
+-- recreate the links when the console is redrawn.
 function M.chatGrab(l)
   if not M.chatConsole then return end
   local ch = M.chatFind(l)
@@ -15290,7 +15358,43 @@ local function chatLine(e)
   return M.drgb("dim") .. os.date("%H:%M", e.t) .. " " .. d
 end
 function M.chatEcho(e)
-  pcall(function() M.chatConsole:decho(chatLine(e) .. "\n") end)
+  local con = M.chatConsole
+  pcall(function()
+    if not e.links or #e.links == 0 then return con:decho(chatLine(e) .. "\n") end
+    local runs = e.decho and M.dechoSegs(e.decho) or {}
+    local plain = {}
+    for _, run in ipairs(runs) do plain[#plain + 1] = run[2] end
+    if table.concat(plain) ~= e.plain then runs = { { nil, e.plain } } end
+    con:decho(M.drgb("dim") .. os.date("%H:%M", e.t) .. " ")
+    local index, at = 1, 1
+    local function segment(last)
+      local parts = {}
+      while at <= last do
+        local run = runs[index]
+        if not run then break end
+        local count = math.min(last - at + 1, #run[2])
+        local col = run[1] and ("<%d,%d,%d>"):format(unpack(run[1])) or M.drgb("text")
+        parts[#parts + 1] = col .. run[2]:sub(1, count)
+        if count == #run[2] then
+          index = index + 1
+        else
+          runs[index] = { run[1], run[2]:sub(count + 1) }
+        end
+        at = at + count
+      end
+      return table.concat(parts)
+    end
+    for _, link in ipairs(e.links) do
+      con:decho(segment(link.first - 1))
+      local label = segment(link.last)
+      if #link.actions > 1 and dechoPopup then
+        dechoPopup(con.name, label, link.actions, link.hints, true)
+      else
+        con:dechoLink(label, link.actions[1], link.hints[1], true)
+      end
+    end
+    con:decho(segment(#e.plain) .. "\n")
+  end)
 end
 
 -- redraw the console for the chosen chip
