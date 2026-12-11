@@ -10661,6 +10661,47 @@ def default_and_nearest_recalls_use_separate_commands_and_landings():
 
 
 @test
+def npk_default_recall_routes_via_main_street():
+    o = Oven()
+    o.lua("""
+      MAPSTUB({ [29940] = { n = 29930 }, [29930] = { s = 29940, e = 29931 },
+        [29931] = {}, [600] = { n = 601 }, [601] = {} })
+      getRoomArea = function(id) return id >= 29930 and 29 or 60 end
+      sbo.mapRoom, sbo.characterName = 29940, 'visage'
+      gmcp.room = { info = { num = '29940', flags = 'indoors, NPK' } }
+      sbo.recallListLines({
+        '[1 ] Nearest recall point (Swashbuckler’s Infirmary)',
+        '[2 ] Player-home (New Rigel Home)',
+        '* Your default recall point is: #2: "New Rigel Home".'
+      })
+      sbo.rememberRecallPoint('defaultrecall', sbo.recallReading.default, 600)
+      sbo.noteHomeExit({num=600, home={type='player-home'}, exits={n=601}}, {num=601}, {room=600, dir='north'})
+      local options = sbo.recallOptions(29940, {})
+      assert(#options == 1 and options[1].from == 29930 and options[1].to == 600)
+      local plan = sbo.planTrip(29940, {601}, {})
+      assert(plan.legs[1].kind == 'walk' and plan.legs[1].to == 29930)
+      assert(plan.legs[2].kind == 'defaultrecall' and plan.legs[2].to == 600)
+      assert(plan.legs[3].cmd == 'oven-home:n')
+      local decoded = sbo.routeSnapshotDecode(
+        'route 4 2 0|Step 29940 29930 1 2 1 0 0 6e|Recall 29930 600 0 0 3 0 0 default',
+        {}, 29940, {600})
+      assert(decoded.legs[2].recallPoint.name == 'New Rigel Home')
+      local trip = { targets = {328845}, used = {defaultrecall=true}, rest = plan }
+      sbo.trip = trip
+      sbo.recallPending = {kind='defaultrecall', from=29940}
+      local resumed = false
+      sbo.tripContinue = function() resumed = true end
+      sbo.defaultRecallRefused()
+      assert(not sbo.recallPending and not trip.rest and not trip.used.defaultrecall)
+      assert(trip.used['defaultrecall:29940'] and trip.targets[1] == 328845)
+      for _, timer in pairs(timers) do if timer[1] == 0 then timer[2]() end end
+      assert(resumed)
+      assert(sbo.recallOptions(29940, trip.used)[1].from == 29930)
+      assert(#sbo.recallOptions(29940, {defaultrecall=true}) == 0)
+    """)
+
+
+@test
 def secure_home_exit_waits_for_close_and_lock_before_continuing():
     o = Oven()
     o.lua("""

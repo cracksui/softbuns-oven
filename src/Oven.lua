@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.304"
+M.version = "1.99.305"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -16266,6 +16266,7 @@ function M.onLineWork()
   if M.trip and trim(line) == "You need a sailing vessel to go there." then M.sailingRefused() end
   if line:find("The Rune Mayor's ", 1, true) then pcall(M.mayorDestinationLine, line) end
   if M.travel then pcall(M.travelLine, line) end
+  if M.recallPending and trim(line) == "Not in NPK." then pcall(M.defaultRecallRefused) end
   if line:find("Your clan doesn't have a clan hall.", 1, true) and trim(line) == "Your clan doesn't have a clan hall." then
     pcall(M.gohallRefused, true)
   elseif M.recallPending and line:find("considered cross-zone", 1, true) then
@@ -22027,7 +22028,7 @@ function M.routeSnapshotPlan(here, targets, used, stats, retried)
   end
   for _, recall in ipairs(M.recallOptions(here, used)) do
     if not S.recallHubs then return nil, "the Rust worker needs an update for recall routes" end
-    option("recall", here, recall.to, 0, M.TRIP_SECONDS[recall.kind], recall.kind == "defaultrecall" and "default")
+    option("recall", recall.from, recall.to, 0, M.TRIP_SECONDS[recall.kind], recall.kind == "defaultrecall" and "default")
   end
   local info = M.gmcpGet("room.info")
   local current = type(info) == "table" and tonumber(info.num) == here and info
@@ -22181,6 +22182,8 @@ function M.routeSnapshotDecode(reply, S, here, targets, recall, age, noSailing, 
     elseif kind == "Recall" then
       leg.kind = command == "default" and "defaultrecall" or "recall"
       local point = M.recallPointFor(leg.kind, from)
+        or (leg.kind == "defaultrecall" and M.recallPointFor(leg.kind, here))
+      leg.recallPoint = point
       leg.name = point and point.name or recall
       if not leg.name then return end
     elseif kind == "Gate" then
@@ -24521,21 +24524,80 @@ function M.recallRefresh(fn)
   M.sendOwn("recall list", false)
   tempTimer(5, function() if M.rlWait == W then M.rlWait = nil; pcall(fn) end end)
 end
+local function recallRoomBlocked(room, kind, used)
+  if kind == "defaultrecall" and used["defaultrecall:" .. room] then return true end
+  local flags = M.gmcpRoomFlags(room)
+  if not flags then
+    local known = M.roomFlagsOf(room)
+    flags = known and known.tags or {}
+  end
+  for _, flag in ipairs(flags) do
+    flag = flag:lower()
+    if flag == "no-recall" or (kind == "defaultrecall" and flag == "npk") then return true end
+  end
+  return false
+end
+
+-- Find nearby departures for the character's default recall. The landing stays the same
+-- across these rooms, unlike Word of Recall, whose landing depends on the departure.
+M.RECALL_WALK_DIRS = { "n", "s", "e", "w", "ne", "nw", "se", "sw", "u", "d" }
+local function nearbyRecallRooms(here, used)
+  if not roomExists(here) or M.isWildRoom(here) then return {} end
+  local area = getRoomArea(here)
+  local seen, frontier = { [here] = true }, { here }
+  for _ = 1, 3 do
+    local nextRooms, eligible = {}, {}
+    for _, from in ipairs(frontier) do
+      local exits = getRoomExits(from) or {}
+      for _, cmd in ipairs(M.RECALL_WALK_DIRS) do
+        local dir = M.DIR_LONG[cmd]
+        local to = tonumber(exits[dir] or exits[cmd])
+        if to and not seen[to] and roomExists(to) and getRoomArea(to) == area
+            and not M.isWildRoom(to) and not (roomLocked and roomLocked(to))
+            and not (hasExitLock and hasExitLock(from, dir))
+            and not used[M.exitUseKey(from, M.DIR_SHORT[dir] or dir)] then
+          seen[to] = true
+          nextRooms[#nextRooms + 1] = to
+          if not recallRoomBlocked(to, "defaultrecall", used) then
+            eligible[#eligible + 1] = to
+            if #eligible == 4 then return eligible end
+          end
+        end
+      end
+    end
+    if #eligible > 0 or #nextRooms == 0 then return eligible end
+    frontier = nextRooms
+  end
+  return {}
+end
+
 function M.recallOptions(here, used)
   local out = {}
-  if not M.recallPointFor("recall", here) and not M.recallPointFor("defaultrecall", here) then return out end
-  local place = M.placeKey(here)
   for _, kind in ipairs({ "recall", "defaultrecall" }) do
-    if not used[kind] and (kind ~= "recall" or M.recallReady()) then
-      local point = M.recallPointFor(kind, here)
-      local land = point and M.recallPointRoom(point, kind)
-      if land and land ~= here and (not place or M.placeKey(land) ~= place)
-          and (not point.home or M.homeExitRows()[land]) then
-        out[#out + 1] = { kind = kind, to = land, name = point.name }
+    local point = not used[kind] and (kind ~= "recall" or M.recallReady()) and M.recallPointFor(kind, here)
+    local land = point and M.recallPointRoom(point, kind)
+    if land and land ~= here and (not M.placeKey(here) or M.placeKey(land) ~= M.placeKey(here))
+        and (not point.home or M.homeExitRows()[land]) then
+      local sources = { here }
+      if recallRoomBlocked(here, kind, used) then
+        sources = kind == "defaultrecall" and not point.nearest and nearbyRecallRooms(here, used) or {}
+      end
+      for _, from in ipairs(sources) do
+        out[#out + 1] = { kind = kind, from = from, to = land, name = point.name, point = point }
       end
     end
   end
   return out
+end
+
+function M.defaultRecallRefused()
+  local pending, trip = M.recallPending, M.trip
+  if not trip or not pending or pending.kind ~= "defaultrecall" or pending.from ~= M.mapRoom then return end
+  M.recallPending, trip.rest = nil, nil
+  trip.used.defaultrecall = nil
+  trip.used["defaultrecall:" .. pending.from] = true
+  M.notifyWalk("recall is blocked by NPK here · planning another way")
+  tempTimer(0, function() if M.trip == trip then M.tripContinue() end end)
 end
 
 -- Read again when either recall command could contribute a route.
@@ -24876,7 +24938,7 @@ function M.planTrip(here, targets, used, trace, stats, memo)
   -- from there)
   local recallHubs = {}
   for _, recall in ipairs(M.recallOptions(here, used)) do
-    edge(here, recall.to, 0, { kind = recall.kind, name = recall.name })
+    edge(recall.from, recall.to, 0, { kind = recall.kind, name = recall.name, recallPoint = recall.point })
     recallHubs[recall.to] = true
   end
   for from, home in pairs(homes) do
@@ -25879,7 +25941,7 @@ function M.legStart(leg, T)
       M.placeLabel(leg.to) or ("#" .. leg.to), q and string.format(" (%d,%d)", q.x, q.y) or ""))
   elseif k == "recall" or k == "defaultrecall" or k == "clan" then
     T.used[k] = true
-    local point = k ~= "clan" and M.recallPointFor(k, M.mapRoom) or nil
+    local point = k ~= "clan" and (M.recallPointFor(k, M.mapRoom) or leg.recallPoint) or nil
     M.recallPending = { from = M.mapRoom, kind = k, point = point, done = cont, at = os.time() }
     local cmd = k == "recall" and M.RECALL_CMD or k == "defaultrecall" and "recall" or "clan gohall"
     M.traceRouteStep(cmd, leg.to)
