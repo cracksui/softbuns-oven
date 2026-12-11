@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.305"
+M.version = "1.99.306"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -421,9 +421,12 @@ M.commands = {
   -- "auction info": the item on auction, laid out like any item
   { word = "auction",   min = 3, kind = "item",
     argsOk = function(r) local w = r:match("^(%S+)") return w ~= nil and ("info"):sub(1, #w) == w end },
-  -- "check eqlookup <hash>" (clicking an eqdb result): an item page, laid out like any item
+  -- Equipment database and chat links both return a single item page.
   { word = "check",     min = 5, kind = "item",
-    argsOk = function(r) return r:match("^eqlookup%s+%x+$") ~= nil end },
+    argsOk = function(r)
+      return r:match("^eqlookup%s+%x+$") ~= nil
+        or r:match("^equipment%s+scrying%s+%x+$") ~= nil
+    end },
   -- "mark info <name>": read (sbo quest mark pins it); shown as the game sends it, with a link to pin it
   { word = "mark",      min = 4, kind = "markinfo",
     argsOk = function(r) local w = r:match("^(%S+)%s+%S") return w ~= nil and ("info"):sub(1, #w) == w end },

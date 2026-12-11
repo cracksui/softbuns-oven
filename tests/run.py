@@ -2806,6 +2806,44 @@ def eqdb_list_and_lookup():
 
 
 @test
+def chat_equipment_scrying_formats_shared_items():
+    o = Oven()
+    o.lua("""
+      MAIN = {}
+      decho = function(w, t) if t == nil then t = w; w = "main" end if w == "main" then MAIN[#MAIN+1] = t end end
+      echo = decho
+      sbo.cfg.main, sbo.cfg.window = "replace", false
+      sbo.cfg.promptPattern = "<%d+hp"
+      sbo.eqNames = {"my own hook"}
+      local command = "check equipment scrying " .. string.rep("a", 60)
+      assert(sbo.classify("check equipment scrying") == nil)
+      assert(sbo.classify(command) == "item")
+      sbo.onSend(nil, command)
+      for _, raw in ipairs({
+        "Item 'the beastmaster's pelt' is type armor, alignment -400, made of reinforced-leather (in (new) condition),[Study][LTB]",
+        "has keywords 'bloody disgusting pelt satyr beastmasters necromantic', equipped on the body.",
+        "This item weighs 0 stones and 33 pebbles, and is valued at 135,100 gold. {Cat. 8}",
+        "This level 241 item has the attributes: nodecay nodecay-vanishes-on-expiry",
+        "Armor resistance is 32.",
+        "*Your Mark of Assault must be equal to True to use this item.",
+        "+++ the beastmaster's pelt will, when its wearer is fighting a beast, deal",
+        "20 bonus damage per combat round.",
+        "<2093hp 1988sp 1183st>"
+      }) do
+        line = raw
+        sbo.onLine()
+      end
+      runTimers()
+      local item = sbo.items["the beastmaster's pelt"]
+      assert(item and item.level == "241" and not item.eqdb)
+      assert(#sbo.eqNames == 1 and sbo.eqNames[1] == "my own hook")
+    """)
+    rendered = "".join(o.ev("MAIN").values())
+    assert "the beastmaster's pelt" in rendered, rendered
+    assert "Item 'the beastmaster's pelt' is type" not in rendered
+
+
+@test
 def eq_weapon_lines_belong():
     o = Oven()
     shape = o.ev("sbo.shapes.eq")
