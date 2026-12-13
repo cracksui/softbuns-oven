@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.307"
+M.version = "1.99.308"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -15645,26 +15645,32 @@ function M.notesParse(s)
   return notes
 end
 
-local function here()
-  local room = M.mapRoom
+local function noteLocation(selected)
+  local room = selected or M.mapRoom
   local name = room and roomExists(room) and getRoomName(room) or nil
   local where = {}
   if name then where[#where + 1] = name end
-  local area = M.areaNow and M.areaNow() or nil
+  local area
+  if selected then
+    local id = getRoomArea(selected)
+    area = id and M.areaNameOf(id)
+  elseif M.areaNow then
+    area = M.areaNow()
+  end
   if area and area ~= "" then where[#where + 1] = area end
   return "## " .. os.date("%Y-%m-%d %H:%M") .. (#where > 0 and (" · " .. table.concat(where, " · ")) or "") .. (room and (" #" .. room) or ""), name
 end
 
 -- a new note at the end of the file: a quick one (text), or an empty one to write in the editor
-function M.noteAdd(text, open)
+function M.noteAdd(text, open, room)
   text = trim(text or "")
   -- (a link drawn by 1.49 asks for "a new note, opened": that's the editor in the tab now)
-  if open and text == "" then return M.noteEditStart(nil) end
+  if open and text == "" then return M.noteEditStart(nil, room) end
   if text == "" then return end
   local s = M.notesText()
-  local head, name = here()
+  local head, name = noteLocation(room)
   s = s:gsub("%s*$", "") .. "\n\n" .. head .. "\n" .. text .. "\n"
-  writeFile(M.notesPath(), s)
+  if not writeFile(M.notesPath(), s) then return M.say("could not save note") end
   M.notesSeen = nil
   M.notesRender(M.notesFilter)
   M.say("note kept" .. (name and (" (at " .. name .. ")") or "") .. " - in " .. M.notesPath():match("[^/\\]+$"))
@@ -15812,7 +15818,7 @@ function M.noteBoxAction(text)
 end
 
 -- start editing: a note (its number in the file), or a new one (nil)
-function M.noteEditStart(i)
+function M.noteEditStart(i, room)
   stopKeys()
   local text = ""
   if i then
@@ -15820,7 +15826,7 @@ function M.noteEditStart(i)
     if not x then return M.say("no note #" .. tostring(i)) end
     text = table.concat(x.lines, "\n")
   end
-  M.noteEdit = { i = i, lines = {} }
+  M.noteEdit = { i = i, room = room, lines = {} }
   boxClear()
   if M.noteBoxWorks == false then
     for l in (text .. "\n"):gmatch("(.-)\n") do M.noteEdit.lines[#M.noteEdit.lines + 1] = l end
@@ -15854,7 +15860,7 @@ function M.noteEditSave(given)
   M.noteEdit = nil
   boxClear()
   setBoxHeight(M.notesBoxHeight or 26)
-  if E.i then M.noteReplace(E.i, text) elseif text ~= "" then M.noteAdd(text) end
+  if E.i then M.noteReplace(E.i, text) elseif text ~= "" then M.noteAdd(text, false, E.room) end
   M.notesRender(M.notesFilter)
 end
 
@@ -15870,9 +15876,13 @@ function M.notesWatch()
     end
     -- the file, every couple of seconds: changed elsewhere, drawn again
     ticks = ticks + 1
-    if ticks % 4 == 0 then
+    if ticks % 4 == 0 and (M.notesConsole or M.roomCardId) then
       local s = readFile(M.notesPath())
-      if s and s ~= M.notesSeen and M.notesConsole then M.notesRender(M.notesFilter) end
+      if s and s ~= M.notesSeen and M.notesConsole then
+        M.notesRender(M.notesFilter)
+      elseif s and M.roomCardId and s ~= M.roomCardNotesSeen then
+        M.showRoomCard(M.roomCardId, s)
+      end
     end
   end, true)
 end
@@ -15892,7 +15902,8 @@ function M.notesBarDraw()
   else M.notesSaveBtn:hide(); M.notesCancelBtn:hide() end
   local font = (pcall(getFont) and getFont()) or "monospace"
   local txt = editing
-    and (string.format("<span style=\"color:%s;\">%s</span>", M.hex("title"), M.noteEdit.i and ("editing note #" .. M.noteEdit.i) or "a new note")
+    and (string.format("<span style=\"color:%s;\">%s</span>", M.hex("title"), M.noteEdit.i and ("editing note #" .. M.noteEdit.i)
+      or M.noteEdit.room and ("new note for room #" .. M.noteEdit.room) or "a new note")
       .. string.format("<span style=\"color:%s;\">  ·  Enter: new line · Save keeps it</span>", M.hex("dim")))
     or string.format("<span style=\"color:%s;\">write in the box at the bottom - Enter adds a line, Save keeps it</span>", M.hex("dim"))
   M.notesStatus:echo(string.format("<span style=\"font-family:'%s';\">%s</span>", font, txt))
@@ -15900,8 +15911,10 @@ end
 
 function M.notesRender(filter)
   M.notesFilter = (filter and filter ~= "") and filter or nil
-  if not M.notesConsole then return end
+  if not M.notesConsole and not M.roomCardId then return end
   local s = M.notesText()
+  if M.roomCardId and s ~= M.roomCardNotesSeen then M.showRoomCard(M.roomCardId, s) end
+  if not M.notesConsole then return end
   M.notesSeen = s
   local con = M.notesConsole
   pcall(function() con:clear() end)
@@ -17851,7 +17864,7 @@ local mapButtonStyle = [[
 
 -- bump when the panel's contents change, so a panel built by an older version (in the same
 -- Mudlet session) is rebuilt after an update instead of keeping its old layout
-local MAP_PANEL_LAYOUT = 9
+local MAP_PANEL_LAYOUT = 10
 
 function M.createMapPanel()
   if M.mapPanel and M.mapPanelLayout == MAP_PANEL_LAYOUT then return end
@@ -17859,6 +17872,8 @@ function M.createMapPanel()
     pcall(function() M.mapPanel:hide() end)
     M.mapPanel, M.mapRoomLabel, M.mapSearchBox, M.mapWidget, M.mapSearchStatus = nil, nil, nil, nil, nil
     M.mapFloorLabel = nil
+    if M.roomCard then pcall(function() M.roomCard:hide() end) end
+    M.roomCard, M.roomCardId = nil, nil
   end
   M.mapPanelLayout = MAP_PANEL_LAYOUT
   M.mapPanel = Adjustable.Container:new({
@@ -17954,6 +17969,23 @@ function M.createMapPanel()
   pcall(function() clear:setToolTip("clear the search") end)
   pcall(function() clear:setCursor("PointingHand") end)
   clear:setClickCallback(function() M.mapSearch("") end)
+  M.roomCard = Geyser.VBox:new({ name = "ovenRoomInfo", height = 120, v_policy = Geyser.Fixed }, box)
+  local roomHeader = Geyser.HBox:new({ name = "ovenRoomInfoHeader", height = 24, v_policy = Geyser.Fixed }, M.roomCard)
+  local roomTitle = Geyser.Label:new({ name = "ovenRoomInfoTitle" }, roomHeader)
+  roomTitle:setStyleSheet(mapHeaderStyle)
+  roomTitle:echo("Room info")
+  M.roomNoteButton = Geyser.Label:new({ name = "ovenRoomInfoNote", width = 84, h_policy = Geyser.Fixed }, roomHeader)
+  M.roomNoteButton:setStyleSheet(mapButtonStyle)
+  M.roomNoteButton:echo("Add note")
+  M.roomNoteButton:setClickCallback(function() M.roomNoteEdit() end)
+  pcall(function() M.roomNoteButton:setCursor("PointingHand") end)
+  M.roomCardConsole = Geyser.MiniConsole:new({ name = "ovenRoomInfoConsole", color = "black" }, M.roomCard)
+  local font, size = pageFont()
+  pcall(function() M.roomCardConsole:setFont(font) end)
+  pcall(function() M.roomCardConsole:setFontSize(size) end)
+  pcall(function() M.roomCardConsole:enableAutoWrap() end)
+  pcall(function() M.roomCardConsole:enableScrollBar() end)
+  M.mapRoomInfoEnabled()
   M.mapSearchDraw()
 end
 
@@ -20168,7 +20200,7 @@ local function ago(t)
 end
 
 -- the card's lines: { {colour, text}, ... } segments
-function M.roomCardLines(id)
+function M.roomCardLines(id, notes)
   local out = {}
   local function row(...) out[#out + 1] = { ... } end
   local name = getRoomName(id) or "?"
@@ -20217,6 +20249,12 @@ function M.roomCardLines(id)
   local marks = M.marksOf(id)
   if #marks > 0 then row({ C.slot, "★ " .. table.concat(marks, ", ") }, { C.dim, "  (sbo go " .. marks[1] .. ")" }) end
   local any = false
+  for _, note in ipairs(notes or {}) do
+    if note.room == id and #note.lines > 0 then
+      if not any then row(); row({ C.title, "Notes" }); any = true end
+      for _, text in ipairs(note.lines) do row({ C.text, "  " .. text }) end
+    end
+  end
   local MAX = 8
   -- notable NPCs ([QUEST] [SHOP] [TRAINER] ...)
   local npcs = M.roomNpcsOf(id)
@@ -20280,50 +20318,49 @@ function M.roomCardLines(id)
     row({ C.dim, "  what happened: sbo log deaths" })
   end
   if not any then row(); row({ C.dim, "nothing recorded here yet" }) end
-  row(); row({ C.dim, "double-click the room to walk there · click this card to close" })
   return out
 end
 
-function M.showRoomCard(id, mx, my)
-  local card = M.roomCard
-  if not card then
-    card = Geyser.Label:new({ name = "ovenRoomCard", x = 0, y = 0, width = 300, height = 100 })
-    card:setStyleSheet("background-color: rgba(10,10,16,240); border: 1px solid #555; border-radius: 6px;")
-    card:setClickCallback(function() M.hideRoomCard(true) end)
-    M.roomCard = card
+function M.roomNoteEdit()
+  local room = M.roomCardId
+  if not room or not roomExists(room) then return end
+  M.notesShow()
+  if M.noteEdit or M.noteBoxText() ~= "" then
+    return M.say("save or cancel your current note first")
   end
-  local lines = M.roomCardLines(id)
-  local font = (pcall(getFont) and getFont()) or "monospace"
-  local size = M.cfg.fontSize or 10
-  local okF, cw, ch = pcall(calcFontSize, size, font)
-  cw, ch = (okF and cw) or 8, (okF and ch) or 16
-  local html, widest = {}, 0
-  for _, segs in ipairs(lines) do
-    local h, n = {}, 0
-    for _, s in ipairs(segs) do h[#h + 1] = span(s[1], s[2]); n = n + ulen(s[2]) end
-    html[#html + 1] = #h > 0 and table.concat(h) or "&nbsp;"
-    widest = math.max(widest, n)
-  end
-  card:echo(string.format("<div style=\"font-family:'%s'; font-size:%dpt; white-space:pre; padding:6px 10px;\">%s</div>",
-    font, size, table.concat(html, "<br>")))
-  local w = math.min(640, widest * cw + 28)
-  local h = math.ceil(#html * ch * 1.2) + 16
-  card:resize(w, h)
-  -- beside the click, kept inside the main window
-  local W, H = getMainWindowSize()
-  local x, y = (mx or 100) + 18, (my or 100) - 10
-  if x + w > W then x = math.max(0, (mx or W) - w - 18) end
-  if y + h > H then y = math.max(0, H - h) end
-  card:move(x, y)
-  card:show()
-  pcall(function() card:raise() end)
-  M.roomCardId = id
+  M.noteEditStart(nil, room)
 end
 
-function M.hideRoomCard(clear)
-  if M.roomCard then M.roomCard:hide() end
-  M.roomCardId = nil
-  if clear then pcall(clearMapSelection) end
+function M.showRoomCard(id, text)
+  local con = M.roomCardConsole
+  if not con or M.cfg.mapCard == false then return end
+  text = text or M.notesText()
+  M.roomCardId, M.roomCardNotesSeen = id, text
+  con:clear()
+  render(con.name, M.roomCardLines(id, M.notesParse(text)))
+  M.roomNoteButton:show()
+end
+
+function M.hideRoomCard()
+  M.roomCardId, M.roomCardNotesSeen = nil, nil
+  if M.roomCardConsole then
+    M.roomCardConsole:clear()
+    M.roomCardConsole:decho(M.drgb("dim") .. "Select a room on the map.\n")
+  end
+  if M.roomNoteButton then M.roomNoteButton:hide() end
+end
+
+function M.mapRoomInfoEnabled()
+  if not M.roomCard then return end
+  if M.cfg.mapCard == false then
+    M.hideRoomCard()
+    M.roomCard:hide()
+  else
+    M.roomCard:show()
+    M.hideRoomCard()
+    M.mapSelected = nil
+    M.notesWatch()
+  end
 end
 
 -- the selected room on the map (one room, clicked), or nil
@@ -20340,13 +20377,12 @@ local function selectedRoom()
 end
 
 function M.mapSelectTick()
-  if not (M.mapPanel and M.cfg.mapPanel) or M.cfg.mapCard == false then return M.hideRoomCard() end
+  if not (M.mapPanel and M.cfg.mapPanel) or M.cfg.mapCard == false then return end
   local id = selectedRoom()
   if id == M.mapSelected then return end
   M.mapSelected = id
   if id and roomExists(id) then
-    local ok, mx, my = pcall(getMousePosition)
-    M.showRoomCard(id, ok and mx, ok and my)
+    M.showRoomCard(id)
   else
     M.hideRoomCard()
   end
@@ -20354,7 +20390,8 @@ end
 
 function M.startMapSelect()
   if M.mapSelTimer then killTimer(M.mapSelTimer) end
-  M.mapSelected = selectedRoom()   -- whatever was selected before doesn't pop a card
+  M.mapSelected = nil
+  M.mapSelectTick()
   M.mapSelTimer = tempTimer(0.25, function() pcall(M.mapSelectTick) end, true)
 end
 
@@ -27446,7 +27483,8 @@ function M.legacyCommand(args)
       return M.mapShow(tonumber(b:match("(%d+)$")))
     elseif b == "card on" or b == "card off" then
       M.cfg.mapCard = (b == "card on"); M.saveSettings()
-      return say("room card on click " .. (M.cfg.mapCard and "on" or "off"))
+      M.mapRoomInfoEnabled()
+      return say("room info " .. (M.cfg.mapCard and "on" or "off"))
     elseif b == "panel on" or b == "panel off" then
       M.cfg.mapPanel = (b == "panel on"); M.saveSettings(); M.showMapPanel(M.cfg.mapPanel)
       if M.cfg.mapPanel and not M.cfg.map then M.cfg.map = true; M.saveSettings(); M.mapStart() end

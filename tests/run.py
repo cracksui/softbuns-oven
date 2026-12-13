@@ -6311,6 +6311,45 @@ def loot_that_binds():
     eq(f("You get a sword."), "you|a sword", "as before")
 
 
+
+@test
+def map_room_info_docks_and_shares_selected_room_notes():
+    o = Oven()
+    o.lua("""
+      MAPSTUB({ [100] = { n = 101 }, [101] = { s = 100 } })
+      getRoomName = function(id) return "Room " .. id end
+      getRoomArea = function() return 1 end; getRoomAreaName = function() return "Test area" end
+      sbo.mapRoom, sbo.mapSelected = 100, nil
+      sbo.cfg.window, sbo.cfg.tabs, sbo.cfg.mapPanel = true, true, true
+      sbo.createMapPanel()
+      local selected = 101
+      getMapSelection = function() return {rooms = {selected}} end
+      echo = function(window, text)
+        if window == sbo.roomCardConsole.name then
+          sbo.roomCardConsole.text = sbo.roomCardConsole.text .. text
+        end
+      end
+      sbo.mapSelectTick()
+      assert(sbo.roomCardId == 101)
+      assert(sbo.roomCardConsole.text:find("Room 101", 1, true))
+      assert(not WIDGETS.ovenRoomCard)
+      sbo.roomNoteButton.click()
+      assert(sbo.noteEdit.room == 101)
+      sbo.noteEditSave("Gate opens from the south")
+      local note = sbo.notesParse(sbo.notesText())[1]
+      assert(note.room == 101 and note.lines[1] == "Gate opens from the south")
+      assert(sbo.roomCardConsole.text:find(note.lines[1], 1, true))
+      assert(sbo.notesConsole.text:find(note.lines[1], 1, true))
+      sbo.noteEditStart(1)
+      sbo.noteEditSave("Gate opens from the north")
+      assert(sbo.roomCardConsole.text:find("Gate opens from the north", 1, true))
+      sbo.noteRemove(1)
+      assert(not sbo.roomCardConsole.text:find("Gate opens", 1, true))
+      selected = 100
+      sbo.mapSelectTick()
+      assert(sbo.roomCardId == 100 and sbo.roomCardConsole.text:find("Room 100", 1, true))
+    """)
+
 @test
 def notes_tab():
     o = Oven()
