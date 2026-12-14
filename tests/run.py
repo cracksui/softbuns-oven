@@ -6333,8 +6333,24 @@ def map_room_info_docks_and_shares_selected_room_notes():
       assert(sbo.roomCardId == 101)
       assert(sbo.roomCardConsole.text:find("Room 101", 1, true))
       assert(not WIDGETS.ovenRoomCard)
+      sbo.noteEdit = {room = 100, lines = {"", " "}}
       sbo.roomNoteButton.click()
       assert(sbo.noteEdit.room == 101)
+      sbo.noteEdit.lines = {"draft in progress"}
+      local draft = sbo.noteEdit
+      local warnings = 0
+      sbo.say = function(message)
+        if message == "save or cancel your current note first" then warnings = warnings + 1 end
+      end
+      sbo.roomNoteButton.click()
+      assert(sbo.noteEdit == draft and warnings == 0)
+      selected = 100
+      sbo.mapSelectTick()
+      sbo.roomNoteButton.click()
+      assert(sbo.noteEdit == draft and warnings == 1)
+      sbo.noteEdit.lines = {}
+      selected = 101
+      sbo.mapSelectTick()
       sbo.noteEditSave("Gate opens from the south")
       local note = sbo.notesParse(sbo.notesText())[1]
       assert(note.room == 101 and note.lines[1] == "Gate opens from the south")

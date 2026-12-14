@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.308"
+M.version = "1.99.309"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -20325,7 +20325,10 @@ function M.roomNoteEdit()
   local room = M.roomCardId
   if not room or not roomExists(room) then return end
   M.notesShow()
-  if M.noteEdit or M.noteBoxText() ~= "" then
+  local draft = M.noteEdit
+  if draft and draft.room == room and not draft.i then return end
+  local text = draft and table.concat(draft.lines or {}, "\n") or ""
+  if (draft and draft.i) or M.noteEnterGather or trim(text) ~= "" or trim(M.noteBoxText()) ~= "" then
     return M.say("save or cancel your current note first")
   end
   M.noteEditStart(nil, room)
