@@ -11360,6 +11360,7 @@ def combat_aligned_condenses_priestess_skill_messages_and_preserves_death():
     o.feed("You deliver a roundhouse kick to the High Priestess of Vandyne, connecting solidly.",
            who + " is smashed on the head with your bash causing moderate damage.",
            who + "'s fireshield erupts at your strike! You are burned on the dorsal-fin by the High Priestess of Vandyne's flames causing trivial damage.",
+           "You fail to hit the High Priestess of Vandyne with your second attack.",
            status, who + " begins casting a spell...", "<363hp 1841sp 1151st>")
     o.feed("You are smashed on the head by the High Priestess of Vandyne's bash causing extensive damage.",
            "You panic, and attempt to flee.", "You have been slain!",
@@ -11421,15 +11422,55 @@ def combat_aligned_attributes_delayed_hp_without_splitting_mixed_damage():
     sample(48)
     o.feed("<1000hp 500sp 200st>")
     o.lua("runTimers()")
-    opening, pending, delayed, mixed, reading = list(o.ev("OUT").values())
-    assert "100%" in opening and "--%  Baron Rothchild" in pending and "last seen" not in pending
-    assert "Since last HP reading" not in delayed and "-27% : lay out" in delayed and "73% -27%" in delayed
-    assert delayed.count("You:") == 1
+    opening, delayed, mixed = list(o.ev("OUT").values())
+    assert "100%" in opening
+    assert "lay out" in delayed and "73% -27%" in delayed and "-27% |" in delayed
+    assert delayed.count("You:") == 1 and delayed.count("⚔") == 1
     assert "~45% : pierce x3/1" in mixed and "~43% : kick" in mixed
     assert o.ev("CRIT_GOLD")
-    assert "HIT :" not in mixed
-    assert reading == "⚔ " + o.ev("sbo.enemyBar(48, 8)") + " 48% -25%  Baron Rothchild"
-    assert "You:" not in reading and "-25% :" not in reading
+    assert "HIT :" not in mixed and "⚔" not in mixed
+
+
+
+@test
+def combat_aligned_councilman_action_prompt_does_not_end_round():
+    o = Oven()
+    o.lua("""
+      sbo.cfg.combatAligned = true
+      OUT, GAGGED = {}, {}
+      sbo.combatEcho = function(segs)
+        local text = {}
+        for _, seg in ipairs(segs) do text[#text + 1] = seg[2] end
+        OUT[#OUT + 1] = table.concat(text)
+      end
+      deleteLine = function() GAGGED[#GAGGED + 1] = line end
+    """)
+    target = "The Head Councilman"
+    prompt = "<2304hp 1349sp 1048st>"
+    condition = target + " looks pretty beaten up."
+    o.lua('sbo.live.target = {name = "the Head Councilman", pct = 50}')
+    o.feed(target + " is jabbed on the torso with your pierce causing great damage.",
+           target + " has some very significant wounds and scratches.", prompt)
+    o.feed("Abandoning all strategy, you run headlong into the Head Councilman, tackling him and punching him until your knuckles bleed.",
+           target + " is smashed on the torso with your bash causing middling damage.",
+           target + " is blasted on the torso with your sonic wave causing moderate damage.", condition, prompt)
+    o.lua("for id, t in pairs(timers) do if t[1] == 0 then timers[id] = nil; t[2]() end end")
+    eq(o.ev("#OUT"), 1, "lay out and its prompt do not produce another round")
+    o.lua('sbo.live.target = {name = "the Head Councilman", pct = 37}')
+    o.feed(target + " is jabbed on the torso with your pierce causing modest damage. [CRIT]",
+           "You fail to hit the Head Councilman with your fourth attack.",
+           "You are smashed on the head by the Head Councilman's bash causing middling damage.",
+           "Your fireshield erupts as the Head Councilman strikes you! the Head Councilman is burned on the torso with your flames causing infinitesimal damage.",
+           condition, "<1958hp 1349sp 1035st>")
+    o.feed(target + " is jabbed on the head with your pierce causing modest damage.", condition, prompt)
+    o.lua("runTimers()")
+    first, second, third = list(o.ev("OUT").values())
+    assert "50%" in first, first
+    assert "Round 2:" in second and "lay out (soundwave)" in second and "37% -13%" in second, second
+    assert "fireshield" in second, second
+    assert second.count("⚔") == 1 and condition not in second, second
+    assert "Round 3:" in third and "⚔" not in third and condition not in third, third
+    assert list(o.ev("GAGGED").values()).count(condition) == 3, list(o.ev("GAGGED").values())
 
 
 @test
@@ -11468,7 +11509,7 @@ def combat_aligned_condenses_confirmed_formation_activity():
     assert all(line.index(" : ", line.index("|")) - line.index("|") == 7 for line in rows), two
     assert "~52% : pierce" in two and "-8% : pierce" not in two, two
     assert "2% -8%" in two and "last seen" not in two, two
-    assert three.splitlines()[-1] == "⚔ The Head Councilman is barely clinging to life.", three
+    assert "⚔" not in three and "barely clinging" not in three, three
     gagged = list(o.ev("GAGGED").values())
     assert ally in gagged and struck in gagged and unrelated not in gagged
 
@@ -11484,7 +11525,7 @@ def combat_aligned_saved_fight_replays():
         "vandyne": ("casting", "corruption", "energy"),
         "thug": ("scalding water x2/1", "34%", "0%"),
         "backstab": ("~100% : backstab", "0%"),
-        "baron": ("-27% : lay out", "73% -27%", "IMMUN"),
+        "baron": ("lay out (soundwave)", "73% -27%", "IMMUN"),
         "yeti": ("DODGE : attack", "PARRY : attack", "45% -9%", "Crits this fight · Enemy 1 · You 1"),
     }
     assert set(scenes[1::2]) == set(expected)
@@ -11544,6 +11585,7 @@ def debug_combat_replays_a_local_save_in_isolation():
 You join the melee opposing the Ash Dragon.
 You deliver a roundhouse kick to the Ash Dragon, connecting solidly.
 The Ash Dragon is smashed on the head with your bash causing moderate damage.
+You fail to hit the Ash Dragon with your second attack.
 ([40%]Visage)<1593hp 1581sp 383st>
 ===== 2026-12-08 22:53:52 | cmd= | room=40291
 The Ash Dragon is burned on the torso with Visage's acid causing lethal damage.
