@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.312"
+M.version = "1.99.313"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -13334,7 +13334,10 @@ function M.gmcpHandlersList()
     registerAnonymousEventHandler("sysConnectionEvent", function() M.bossStop(); M.characterName, M.recallReading, M.recallPending = nil, nil, nil; M.vendorStop(nil, true) end),
     registerAnonymousEventHandler("gmcp.char.status", function() pcall(M.onGmcpStatus) end),
     -- HP / SP / ST as they change (mid-fight too): redraw the bar
-    registerAnonymousEventHandler("gmcp.char.vitals", function() if M.cfg.bar then pcall(M.drawBar) end end),
+    registerAnonymousEventHandler("gmcp.char.vitals", function()
+      pcall(M.stObserveRecovery)
+      if M.cfg.bar then pcall(M.drawBar) end
+    end),
     registerAnonymousEventHandler("gmcp.char.maxstats", function() pcall(M.onGmcpMaxStats) end),
     registerAnonymousEventHandler("gmcp.char.worth", function() pcall(M.onGmcpWorth) end),
     registerAnonymousEventHandler("gmcp.char.cast_finished", function() pcall(M.onGmcpCastFinished) end),
@@ -21818,6 +21821,7 @@ function M.routeWorkerRequest(request, done, snapshot)
       if owner[key] ~= W or type(chunk) ~= "string" then return end
       if snapshot and chunk:match("^snapshot%-ready%f[%W]") then
         snapshot.recallHubs = chunk:find("recall-hubs", 1, true) ~= nil
+        snapshot.staminaEta = chunk:find("stamina-eta", 1, true) ~= nil
         snapshot.constraints = chunk:find("constraints", 1, true) ~= nil
         snapshot.barriers = chunk:find("barriers", 1, true) ~= nil
         return
@@ -21979,7 +21983,7 @@ function M.routeSnapshotBuild()
         local dest = localEnd or global
         if dest then
           local n, measured = M.stRunRooms(sign.room, dest, name)
-          if n then row("run_length", sign.room, rawName, n, measured and 1 or 0) end
+          if n then row("run_length", sign.room, rawName, n, measured and 1 or 0, M.runNeed(name, sign.room) or 0) end
         end
       end
       slice()
@@ -22174,16 +22178,22 @@ function M.routeSnapshotPlan(here, targets, used, stats, retried)
   local typical = M.terrainTypical(a, b)
   local entry = a["@run:paved road"] or b["@run:paved road"] or a["@run"] or b["@run"]
   local runSt = math.max(M.RUN_ST_FLOOR, (entry and (entry.n or 0) >= 2) and entry.avg or typical * 0.15)
-  local stamina = M.cfg.tripRest ~= false and not M.mounted() and M.stNow() or -1
+  local recovery = M.routeRecovery()
+  local stamina = recovery and recovery.stamina or -1
   local words = {here, stamina, M.travelFunds() or -1, string.format("%.17g", typical), string.format("%.17g", runSt)}
   for _, target in ipairs(targets) do words[#words + 1] = target end
   local line = table.concat(words, " ")
+  if recovery and S.staminaEta then
+    line = line .. string.format("|recovery %.8g %.8g %.8g", recovery.passive, recovery.maximum, recovery.walkCost)
+  end
   local function option(kind, from, to, cost, seconds, cmd)
     line = line .. "|" .. table.concat({kind, from, to, string.format("%.17g", cost), seconds, 0, 0, cmd or "-"}, " ")
   end
   for _, recall in ipairs(M.recallOptions(here, used)) do
     if not S.recallHubs then return nil, "the Rust worker needs an update for recall routes" end
-    option("recall", recall.from, recall.to, 0, M.TRIP_SECONDS[recall.kind], recall.kind == "defaultrecall" and "default")
+    local command = recall.kind == "defaultrecall" and
+      (S.staminaEta and recall.point.home and "default-home" or "default")
+    option("recall", recall.from, recall.to, 0, M.TRIP_SECONDS[recall.kind], command)
   end
   local info = M.gmcpGet("room.info")
   local current = type(info) == "table" and tonumber(info.num) == here and info
@@ -22335,7 +22345,7 @@ function M.routeSnapshotDecode(reply, S, here, targets, recall, age, noSailing, 
       leg.name, leg.rooms = unhex(command), n
       if not leg.name then return end
     elseif kind == "Recall" then
-      leg.kind = command == "default" and "defaultrecall" or "recall"
+      leg.kind = (command == "default" or command == "default-home") and "defaultrecall" or "recall"
       local point = M.recallPointFor(leg.kind, from)
         or (leg.kind == "defaultrecall" and M.recallPointFor(leg.kind, here))
       leg.recallPoint = point
@@ -25005,8 +25015,11 @@ function M.nearbyMappedWalk(here, target)
     tree[to], from = {from, dir}, to
   end
   local cost, seconds = n * M.terrainTypical(M.terrainCosts()), n * M.TRIP_WALK_SECONDS
-  local stamina = M.cfg.tripRest ~= false and not M.mounted() and M.stNow()
-  if stamina then seconds = seconds + math.max(0, cost - stamina) / M.TRIP_REST_RATE end
+  local recovery = M.routeRecovery()
+  if recovery then
+    local _, rest = M.routeLegRecovery(recovery, recovery.stamina, {kind = "walk", n = n, seconds = seconds, cost = cost})
+    seconds = seconds + rest
+  end
   return {legs = {{kind = "walk", from = here, to = target, tree = tree, n = n, cost = cost, seconds = seconds}},
     cost = cost, seconds = seconds, gold = 0}
 end
@@ -25253,7 +25266,7 @@ function M.planTrip(here, targets, used, trace, stats, memo)
   end
   -- Verify the walks on the best candidate and rerank it with measured steps and terrain costs.
   local G, dry = {}, {}
-  local stamina = M.cfg.tripRest ~= false and not M.mounted() and M.stNow() or nil
+  local recovery = M.routeRecovery()
   local function search(budget)
     local started = stats and now()
     local function better(a, b)
@@ -25262,9 +25275,11 @@ function M.planTrip(here, targets, used, trace, stats, memo)
       return a.gold < b.gold
     end
     local function dominates(a, b)
-      return not better(b, a) and (not budget or a.gold <= b.gold) and (not stamina or a.cost <= b.cost)
+      return not better(b, a) and (not budget or a.gold <= b.gold) and
+        (not recovery or a.stamina + math.max(0, b.seconds - a.seconds) * recovery.restRate + 1e-9 >= b.stamina)
     end
-    local first = { room = here, cost = 0, gold = 0, seconds = 0, rank = 0, fareDelay = 0 }
+    local first = { room = here, cost = 0, gold = 0, seconds = 0, rank = 0, fareDelay = 0,
+      stamina = recovery and recovery.stamina or 0 }
     local labels, pending = { [here] = { first } }, { [first] = true }
     while next(pending) do
       local at
@@ -25280,11 +25295,12 @@ function M.planTrip(here, targets, used, trace, stats, memo)
         local gold = at.gold + M.legFare(leg)
         if leg.cost < math.huge and (not budget or gold <= budget) then
           local room, cost = leg.to, at.cost + leg.cost
-          local rest = stamina and (math.max(0, cost - stamina) - math.max(0, at.cost - stamina)) / M.TRIP_REST_RATE or 0
+          local stamina, rest = at.stamina, 0
+          if recovery then stamina, rest = M.routeLegRecovery(recovery, stamina, leg) end
           local seconds = at.seconds + leg.seconds + rest
           local fareDelay = at.fareDelay + (leg.fareDelay or 0)
           local candidate = { room = room, cost = cost, gold = gold, seconds = seconds, fareDelay = fareDelay,
-            rank = seconds + fareDelay, leg = leg, prev = at }
+            rank = seconds + fareDelay, stamina = stamina, leg = leg, prev = at }
           local seen = labels[room] or {}
           local dominated = false
           for _, other in ipairs(seen) do
@@ -26409,6 +26425,55 @@ function M.stRunRooms(from, to, name)
   if not (a and b and a.map == b.map) then return nil end
   return math.max(math.abs(a.x - b.x), math.abs(a.y - b.y)), false
 end
+-- Learn passive recovery from stationary GMCP readings, separate from the cost of moving.
+function M.stObserveRecovery()
+  local stamina, room, stamp = M.stNow(), M.currentRoom(), now()
+  local previous = M.stRecoverySample
+  if not stamina or not room or not M.characterName or M.walk or M.dirWalk or M.running
+      or M.travel or M.stResting or M.recallPending or M.mounted() or M.fighting() then
+    M.stRecoverySample = nil
+    return
+  end
+  if not previous or previous.room ~= room or previous.character ~= M.characterName or stamina < previous.stamina then
+    M.stRecoverySample = { room = room, character = M.characterName, stamina = stamina, at = stamp }
+    return
+  end
+  local elapsed = stamp - previous.at
+  if elapsed < 3 or stamina == previous.stamina then return end
+  M.stRecoverySample = { room = room, character = M.characterName, stamina = stamina, at = stamp }
+  local rate = (stamina - previous.stamina) / elapsed
+  if elapsed > 12 or rate < 1 or rate > 60 or stamina == M.stMax() then return end
+  M.stPassive = M.stPassive or {}
+  local old = M.stPassive[M.characterName]
+  M.stPassive[M.characterName] = old and (old * 0.75 + rate * 0.25) or rate
+end
+
+function M.routeRecovery()
+  local stamina = M.cfg.tripRest ~= false and not M.mounted() and M.stNow()
+  if not stamina then return end
+  local passive = (M.stPassive or {})[M.characterName] or M.TRIP_REST_RATE
+  local per = M.stLevitating() and M.stWalkInPerRoom("walkin+lev")
+  per = per or M.stWalkInPerRoom("walkin") or 0
+  return { stamina = stamina, maximum = M.stMax() or math.max(10000, stamina), passive = passive,
+    restRate = math.max(M.TRIP_REST_RATE, passive), walkCost = per }
+end
+
+function M.routeLegRecovery(model, available, leg)
+  if leg.kind == "defaultrecall" and leg.recallPoint and leg.recallPoint.home then return 1, 0 end
+  local need = 0
+  if leg.kind == "walk" and model.walkCost > 0 then
+    need = math.ceil((leg.n or 0) * model.walkCost * 1.15) + 20
+  elseif leg.kind == "wild" then
+    need = M.stNeedFor(leg.cost) or 0
+  elseif leg.kind == "run" then
+    need = M.runNeed(leg.name, leg.from) or 0
+  end
+  local rest = available < model.maximum / 2 and math.max(0, math.min(need, model.maximum) - available) or 0
+  local gain = (leg.kind == "run" or leg.kind == "wild") and 0 or model.passive * leg.seconds
+  local spent = leg.kind == "walk" and model.walkCost > 0 and (leg.n or 0) * model.walkCost or leg.cost
+  return math.max(0, math.min(model.maximum, available + rest + gain - spent)), rest / model.restRate
+end
+
 -- rest until you have `need` stamina (at most your maximum), then stand and do fn
 -- short of stamina for a leg, enough to be worth resting first: under what it needs and under half your
 -- maximum (with more, you go - a run that runs out stops "Exhausted…", and Oven rests there)

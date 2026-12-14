@@ -67,12 +67,13 @@ struct Leg {
     command: String,
     cells: Vec<usize>,
     vessel: bool,
+    rest_need: Option<f64>,
     walk: Option<(Rc<WalkTree>, bool)>,
 }
 
 impl Leg {
     fn new(from: Room, to: Room, kind: Kind, steps: usize, stamina: f64, seconds: f64) -> Self {
-        Self { from, to, kind, steps, stamina, seconds, fare: 0.0, fare_delay: 0.0, verify: false, command: String::new(), cells: Vec::new(), vessel: false, walk: None }
+        Self { from, to, kind, steps, stamina, seconds, fare: 0.0, fare_delay: 0.0, verify: false, command: String::new(), cells: Vec::new(), vessel: false, rest_need: None, walk: None }
     }
 }
 
@@ -96,7 +97,7 @@ struct MapSnapshot {
     runs: Vec<(Room, String)>,
     arrivals: HashMap<String, Room>,
     local_arrivals: HashMap<(Room, String), Room>,
-    run_statistics: HashMap<(Room, String), (usize, bool)>,
+    run_statistics: HashMap<(Room, String), (usize, bool, Option<f64>)>,
 }
 
 #[derive(Clone, Default)]
@@ -132,6 +133,7 @@ struct Request {
     here: Room,
     targets: HashSet<Room>,
     stamina: Option<f64>,
+    recovery: Option<StaminaRecovery>,
     budget: Option<f64>,
     typical: f64,
     run_stamina: f64,
@@ -232,7 +234,8 @@ impl Planner {
                     let name = f.next().ok_or("missing run name")?.into();
                     let steps = number(&mut f)?;
                     let measured = number::<u8>(&mut f)? != 0;
-                    map.run_statistics.insert((from, name), (steps, measured));
+                    let need = f.next().map(str::parse::<f64>).transpose()?.filter(|x| x.is_finite() && *x > 0.0);
+                    map.run_statistics.insert((from, name), (steps, measured, need));
                 }
                 "grid" => {
                     let map_id = number(&mut f)?;
@@ -364,9 +367,10 @@ impl Planner {
             let key = (*from, name.clone());
             if let Some(&to) = map.local_arrivals.get(&key).or_else(|| map.arrivals.get(name)) {
                 if *from == to { continue; }
-                let (steps, measured) = map.run_statistics.get(&key).copied().unwrap_or((15, false));
+                let (steps, measured, need) = map.run_statistics.get(&key).copied().unwrap_or((15, false, None));
                 let mut leg = Leg::new(*from, to, Kind::Run, steps, steps as f64 * request.run_stamina, run_time(steps, measured));
                 leg.command.clone_from(name);
+                leg.rest_need = need.or_else(|| measured.then_some((leg.stamina * 1.1).ceil() + 20.0));
                 leg.verify = !measured && map.wilds.contains_key(from) && map.wilds.contains_key(&to);
                 graph.add(leg);
                 hubs.extend([*from, to]);
@@ -601,12 +605,46 @@ struct Graph {
     wild: Vec<Room>,
 }
 
+#[derive(Clone, Copy)]
+struct StaminaRecovery {
+    passive: f64,
+    maximum: f64,
+    walk_cost: f64,
+}
+
+impl StaminaRecovery {
+    fn rest_rate(self) -> f64 { self.passive.max(REST_RATE) }
+
+    fn apply(self, leg: &Leg, available: f64) -> (f64, f64) {
+        if leg.kind == Kind::Recall && leg.command == "default-home" {
+            return (1.0, 0.0);
+        }
+        let need = match leg.kind {
+            Kind::Walk if self.walk_cost > 0.0 => (leg.steps as f64 * self.walk_cost * 1.15).ceil() + 20.0,
+            Kind::Wild => (leg.stamina * 1.15).ceil() + 20.0,
+            Kind::Run => leg.rest_need.unwrap_or(0.0),
+            _ => 0.0,
+        }.min(self.maximum);
+        let shortfall = if available < self.maximum / 2.0 { (need - available).max(0.0) } else { 0.0 };
+        // Run and wilderness costs already reflect the stamina regained in motion.
+        let gain = if matches!(leg.kind, Kind::Run | Kind::Wild) { 0.0 } else { self.passive * leg.seconds };
+        let spent = if leg.kind == Kind::Walk && self.walk_cost > 0.0 {
+            leg.steps as f64 * self.walk_cost
+        } else {
+            leg.stamina
+        };
+        let left = (available + shortfall + gain - spent).clamp(0.0, self.maximum);
+        (left, shortfall / self.rest_rate())
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 struct Weight {
     stamina: f64,
     seconds: f64,
     fare: f64,
     fare_delay: f64,
+    available: f64,
 }
 
 impl Weight {
@@ -616,17 +654,31 @@ impl Weight {
             .then(self.fare.total_cmp(&other.fare))
     }
 
-    fn dominates(self, other: Self, budget: Option<f64>, stamina: Option<f64>) -> bool {
-        self.compare(other) != Ordering::Greater
-            && (budget.is_none() || self.fare <= other.fare)
-            && (stamina.is_none() || self.stamina <= other.stamina)
+    fn dominates(self, other: Self, budget: Option<f64>, request: &Request) -> bool {
+        if self.compare(other) == Ordering::Greater || (budget.is_some() && self.fare > other.fare) {
+            return false;
+        }
+        if let Some(model) = request.recovery {
+            // A slower return to this room solely to regenerate cannot beat resting in place.
+            let elapsed = (other.seconds - self.seconds).max(0.0);
+            self.available + elapsed * model.rest_rate() + 1e-9 >= other.available
+        } else {
+            request.stamina.is_none() || self.stamina <= other.stamina
+        }
     }
 
-    fn add(self, leg: &Leg, available: Option<f64>) -> Self {
+    fn add(self, leg: &Leg, request: &Request) -> Self {
         let stamina = self.stamina + leg.stamina;
-        let rest = available.map_or(0.0, |s| ((stamina - s).max(0.0) - (self.stamina - s).max(0.0)) / REST_RATE);
-        Self { stamina, seconds: self.seconds + leg.seconds + rest, fare: self.fare + leg.fare, fare_delay: self.fare_delay + leg.fare_delay }
+        let (available, rest) = if let Some(model) = request.recovery {
+            model.apply(leg, self.available)
+        } else {
+            let rest = request.stamina.map_or(0.0, |s| ((stamina - s).max(0.0) - (self.stamina - s).max(0.0)) / REST_RATE);
+            (self.available, rest)
+        };
+        Self { stamina, seconds: self.seconds + leg.seconds + rest, fare: self.fare + leg.fare,
+            fare_delay: self.fare_delay + leg.fare_delay, available }
     }
+
 }
 
 #[derive(Clone, Copy)]
@@ -681,7 +733,7 @@ impl Graph {
             previous: Option<(usize, usize)>,
             removed: bool,
         }
-        let zero = Weight::default();
+        let zero = Weight { available: request.stamina.unwrap_or(0.0), ..Weight::default() };
         let mut labels = vec![Label { room: request.here, weight: zero, previous: None, removed: false }];
         let mut pending = BinaryHeap::from([QueueEntry { id: 0, weight: zero }]);
         let mut known = HashMap::from([(request.here, vec![0])]);
@@ -702,12 +754,12 @@ impl Graph {
             for &id in self.out.get(&room).into_iter().flatten() {
                 let leg = &self.legs[id];
                 if !leg.stamina.is_finite() { continue; }
-                let weight = entry.weight.add(leg, request.stamina);
+                let weight = entry.weight.add(leg, request);
                 if budget.is_some_and(|gold| weight.fare > gold) { continue; }
                 let seen = known.entry(leg.to).or_default();
-                if seen.iter().any(|&i| labels[i].weight.dominates(weight, budget, request.stamina)) { continue; }
+                if seen.iter().any(|&i| labels[i].weight.dominates(weight, budget, request)) { continue; }
                 seen.retain(|&i| {
-                    let remove = weight.dominates(labels[i].weight, budget, request.stamina);
+                    let remove = weight.dominates(labels[i].weight, budget, request);
                     if remove { labels[i].removed = true; }
                     !remove
                 });
@@ -725,7 +777,7 @@ pub(super) fn run(file: &Path, live: bool) -> Result<(), ErrorBox> {
     let mut planner = Planner::load(file)?;
     let mut output = io::BufWriter::new(io::stdout().lock());
     if live {
-        writeln!(output, "snapshot-ready recall-hubs constraints barriers")?;
+        writeln!(output, "snapshot-ready recall-hubs constraints barriers stamina-eta")?;
     } else {
         writeln!(output, "snapshot-ready")?;
     }
@@ -781,10 +833,23 @@ pub(super) fn run(file: &Path, live: bool) -> Result<(), ErrorBox> {
         let mut dynamic = Vec::new();
         let mut excluded = Exclusions::default();
         let mut barriers = false;
+        let mut recovery = None;
         for piece in pieces {
             let mut f = piece.split_whitespace();
             let option = f.next();
             if option == Some("barriers") { barriers = true; continue; }
+            if option == Some("recovery") {
+                let passive: f64 = number(&mut f)?;
+                let maximum: f64 = number(&mut f)?;
+                let walk_cost: f64 = number(&mut f)?;
+                if ![passive, maximum, walk_cost].into_iter().all(f64::is_finite)
+                    || passive < 0.0 || maximum <= 0.0 || walk_cost < 0.0 || stamina < 0.0
+                {
+                    return Err("invalid stamina recovery model".into());
+                }
+                recovery = Some(StaminaRecovery { passive, maximum, walk_cost });
+                continue;
+            }
             if option == Some("avoid") {
                 let kind = f.next().ok_or("missing excluded leg type")?;
                 let from = number(&mut f)?;
@@ -809,7 +874,7 @@ pub(super) fn run(file: &Path, live: bool) -> Result<(), ErrorBox> {
             dynamic.push(leg_fields(&mut f, kind)?);
         }
         let request = Request { here, targets, stamina: (stamina >= 0.0).then_some(stamina),
-            budget: (budget >= 0.0).then_some(budget), typical, run_stamina, dynamic, excluded };
+            budget: (budget >= 0.0).then_some(budget), recovery, typical, run_stamina, dynamic, excluded };
         if let Some((legs, cost)) = if barriers { planner.plan_barrier(&request) } else { planner.plan(&request) } {
             write!(output, "route {:.8} {:.8} {:.8}", cost.seconds, cost.stamina, cost.fare)?;
             for leg in legs {
@@ -856,7 +921,7 @@ mod tests {
 
     fn request() -> Request {
         Request {
-            here: 1, targets: HashSet::from([3]), stamina: None, budget: None,
+            here: 1, targets: HashSet::from([3]), stamina: None, recovery: None, budget: None,
             typical: 1.0, run_stamina: 1.0, dynamic: Vec::new(), excluded: Exclusions::default(),
         }
     }
@@ -932,6 +997,39 @@ mod tests {
         req.stamina = Some(20.0);
         assert_eq!(graph.rank(&req, None).unwrap().0, [1]);
         req.stamina = Some(71.0);
+        assert_eq!(graph.rank(&req, None).unwrap().0, [0]);
+    }
+
+    #[test]
+    fn charges_rest_only_when_stamina_is_short_at_the_start_of_a_guarded_leg() {
+        let model = StaminaRecovery { passive: 18.0, maximum: 1400.0, walk_cost: 0.0 };
+        let mut req = request();
+        req.recovery = Some(model);
+        let mut recall = Leg::new(1, 2, Kind::Recall, 0, 0.0, 3.0);
+        recall.command = "default-home".into();
+        let walk = Leg::new(2, 3, Kind::Walk, 12, 30.0, 7.0);
+        let mut run = Leg::new(3, 4, Kind::Run, 84, 70.0, 9.0);
+        run.rest_need = Some(90.0);
+        let start = Weight { available: 1200.0, ..Weight::default() };
+        let landed = start.add(&recall, &req);
+        assert_eq!(landed.available, 1.0);
+        let ready = landed.add(&walk, &req);
+        assert_eq!(ready.available, 97.0);
+        assert_eq!(ready.add(&run, &req).seconds, 19.0);
+        assert!((landed.add(&run, &req).seconds - (12.0 + 89.0 / 18.0)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn faster_route_does_not_take_a_loop_to_regenerate() {
+        let mut graph = Graph::default();
+        let mut run = Leg::new(1, 3, Kind::Run, 84, 70.0, 9.0);
+        run.rest_need = Some(90.0);
+        graph.add(run);
+        graph.add(Leg::new(1, 2, Kind::Walk, 4, 4.0, 2.0));
+        graph.add(Leg::new(2, 1, Kind::Walk, 4, 4.0, 2.0));
+        let mut req = request();
+        req.stamina = Some(1.0);
+        req.recovery = Some(StaminaRecovery { passive: 18.0, maximum: 1400.0, walk_cost: 0.0 });
         assert_eq!(graph.rank(&req, None).unwrap().0, [0]);
     }
 

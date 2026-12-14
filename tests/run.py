@@ -11834,6 +11834,32 @@ def background_capture_cancel_keeps_next_reply():
 
 
 @test
+def route_eta_learns_stationary_stamina_recovery():
+    o = Oven()
+    o.lua("""
+      local t, st = 100, 1
+      getEpoch = function() return t end
+      sbo.characterName, sbo.mapRoom = "softbuns", 22180834
+      sbo.stNow = function() return st end
+      sbo.fighting = function() return false end
+      sbo.stWalkInPerRoom = function() return 2 end
+      sbo.cfg.maxes = {st = 1400}
+      sbo.stObserveRecovery()
+      t, st = 104, 73
+      sbo.stObserveRecovery()
+      local model = sbo.routeRecovery()
+      assert(model.passive == 18 and model.walkCost == 2)
+      local left, rest = sbo.routeLegRecovery(model, 1000, {kind="defaultrecall", recallPoint={home=true}})
+      assert(left == 1 and rest == 0)
+      left, rest = sbo.routeLegRecovery(model, left, {kind="walk", n=6, cost=30, seconds=4})
+      assert(left == 94 and math.abs(rest - 33/18) < 0.001)
+      sbo.runNeed = function() return 86 end
+      left, rest = sbo.routeLegRecovery(model, left, {kind="run", cost=65, seconds=9})
+      assert(left == 29 and rest == 0)
+    """)
+
+
+@test
 def go_ranks_elapsed_time_and_adds_rest():
     o = Oven()
     o.lua("""
@@ -11850,7 +11876,9 @@ def go_ranks_elapsed_time_and_adds_rest():
       sbo.stRunRooms = function() return 60, true end
       sbo.tripEdges = function() return {{from = 20, to = 9, run = "rune"}} end
       sbo.stNow = function() return ST end
-      ST = 100
+      sbo.stWalkInPerRoom = function() return 10 end
+      sbo.runNeed = function() return 34 end
+      ST = 120
       FAST = sbo.planTrip(1, {9})
       ST = 1
       REST = sbo.planTrip(1, {9})
@@ -11859,8 +11887,8 @@ def go_ranks_elapsed_time_and_adds_rest():
     eq((o.ev("FAST.cost"), o.ev("FAST.seconds")), (80, 3.2))
     eq(o.ev("REST.legs[2].kind"), "run")
     eq(o.ev("REST.cost"), 22)
-    eq(round(o.ev("REST.seconds"), 1), 11.6, "rest time is included")
-    assert "about 12s · about 22 stamina" in o.ev("select(2, sbo.planLines(REST))")
+    eq(round(o.ev("REST.seconds"), 1), 15.6, "rest time is included at the guarded legs")
+    assert "about 16s · about 22 stamina" in o.ev("select(2, sbo.planLines(REST))")
     o.lua("sbo.cfg.tripRest = false; N = sbo.planTrip(1, {9})")
     eq(o.ev("N.legs[1].kind"), "walk")
     o.lua("""sbo.TRIP_WALK_SECONDS = 1; sbo.TRIP_RUN_SECONDS = 1
