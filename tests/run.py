@@ -10833,6 +10833,43 @@ def npk_default_recall_routes_via_main_street():
 
 
 @test
+def rune_condo_recall_and_open_exit_are_plannable():
+    o = Oven()
+    o.lua("""
+      MAPSTUB({[500] = {}, [81735] = {s=81734}, [81734] = {e=10480}, [10480] = {}})
+      getRoomArea = function(id) return id == 500 and 5 or 10 end
+      getRoomAreaName = function() return "Towne of Rune" end
+      sbo.mapRoom, sbo.characterName = 500, "softbuns"
+      sbo.recallListLines({
+        "[1 ] Nearest recall point (Swashbuckler's Infirmary in Pirate's Cove)",
+        "[2 ] Player-home ( 4 Pratt Street , Visage's Player Homes - New Rigel Home, 4 rooms [801, 545])",
+        "[3 ] Player-condo ( 70265 Condominium Tower, Visage's Player Homes - Rune Home, 1 room [695, 770])",
+        "[4 ] Player-condo ( 70271 Condominium Tower, Visage's Player Homes - Decara Home, 1 room [1576, 483])",
+        [[* Your default recall point is: #3: "Visage's Player Homes - Rune Home".]]
+      })
+      local point = sbo.recallPointFor("defaultrecall", 500)
+      assert(point.home and point.name == "70265 Condominium Tower")
+      sbo.rememberRecallPoint("defaultrecall", point, 22180834)
+      assert(#sbo.recallOptions(500, {}) == 0)
+      local generation = sbo.routeSnapshotGeneration or 0
+      sbo.noteHomeExit({num=22180834, home={type="player-condo"}, exits={s="81735", door={}}},
+        {num=81735}, {room=22180834, dir="south"})
+      local out = sbo.homeExitRows()[22180834]
+      assert(out.cmd == "oven-home:open:s" and out.dest == 81735 and sbo.routeSnapshotGeneration > generation)
+      local plan = sbo.planTrip(500, {10480}, {})
+      assert(plan.legs[1].kind == "defaultrecall" and plan.legs[1].to == 22180834)
+      assert(plan.legs[2].cmd == "oven-home:open:s" and plan.legs[3].to == 10480)
+      sbo.trip, sbo.mapRoom = {used = {}}, 22180834
+      sbo.walkDirs = function(dirs) assert(#dirs == 1 and dirs[1] == "s"); WALKED = true end
+      sbo.legStart(plan.legs[2], sbo.trip)
+      assert(WALKED and not sbo.homeExitPending)
+      line = "Your default recall point has been set to 'Visage’s Player Homes - Decara Home'."
+      sbo.onLine()
+      assert(not sbo.recallReading)
+    """)
+
+
+@test
 def secure_home_exit_waits_for_close_and_lock_before_continuing():
     o = Oven()
     o.lua("""

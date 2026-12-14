@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.311"
+M.version = "1.99.312"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -16495,6 +16495,7 @@ function M.onLineWork()
     return
   end
   if line:find("cannot be used again", 1, true) then pcall(M.recallLine, line) end
+  if line:match("^Your default recall point has been set to ") then M.recallReading = nil end
   if M.rideTicket and line:find("slams into the ground", 1, true) then pcall(M.rideLine, line) end
   local mount = line:match("^%s*%(Mount:%s*(%d+)%s*st%)%s*$")
   if mount then
@@ -21994,7 +21995,7 @@ function M.routeSnapshotBuild()
     end
     for from, home in pairs(homes) do
       if not roomExists(from) then row("room", from, 0, 0, 0) end
-      row("portal", from, home.dest, typical, M.HOME_EXIT_SECONDS, 0, 0, hex(home.cmd))
+      row("portal", from, home.dest, typical, home.seconds, 0, 0, hex(home.cmd))
     end
     for _, r in ipairs(M.dbRows("SELECT room, cmd, dest FROM room_enters")) do
       local cmd = tostring(r.cmd or ""):lower()
@@ -23037,13 +23038,20 @@ function M.stepBlockLearn(room, id, cmd)
   end
 end
 M.HOME_EXIT_SECONDS = 3
+function M.homeExitCommand(cmd)
+  local open = tostring(cmd):match("^oven%-home:open:(%a+)$")
+  if open then return open, false end
+  local secured = tostring(cmd):match("^oven%-home:(%a+)$")
+  return secured, secured ~= nil
+end
+
 function M.homeExitRows()
   local exits = {}
   for _, row in ipairs(M.dbRows("SELECT room, cmd, dest FROM room_enters WHERE cmd LIKE 'oven-home:%%' ORDER BY last DESC, cmd")) do
-    local dir = tostring(row.cmd):match("^oven%-home:(%a+)$")
+    local dir, secure = M.homeExitCommand(row.cmd)
     local from, dest = tonumber(row.room), tonumber(row.dest)
     if from and dest and not exits[from] and M.DIR_OPP[dir] and roomExists(dest) then
-      exits[from] = { cmd = row.cmd, dest = dest }
+      exits[from] = { cmd = row.cmd, dest = dest, seconds = secure and M.HOME_EXIT_SECONDS or M.TRIP_WALK_SECONDS }
     end
   end
   return exits
@@ -23052,16 +23060,22 @@ end
 function M.noteHomeExit(previous, info, step)
   local home = previous and previous.home
   local from, dest = previous and tonumber(previous.num), tonumber(info.num)
-  if type(home) ~= "table" or home.type ~= "player-home" or info.home
+  if type(home) ~= "table" or (home.type ~= "player-home" and home.type ~= "player-condo") or info.home
       or not step or step.room ~= from or not dest or dest <= 0 then return end
   local dir = M.DIR_SHORT[step.dir] or step.dir
   local exits = previous.exits
   if not M.DIR_OPP[dir] or type(exits) ~= "table" or tonumber(exits[dir]) ~= dest then return end
-  local cmd = "oven-home:" .. dir
+  local door = exits.door
+  local secure = home.type == "player-home" or
+    (type(door) == "table" and type(door.door) == "string" and door.door ~= "" and door.door ~= "_empty")
+  local cmd = (secure and "oven-home:" or "oven-home:open:") .. dir
   local saved = M.dbRow("SELECT dest FROM room_enters WHERE room = %s AND cmd = %s", from, cmd)
   if saved and tonumber(saved.dest) == dest then return end
+  local old = (secure and "oven-home:open:" or "oven-home:") .. dir
+  M.dbx("DELETE FROM room_enters WHERE room = %s AND cmd = %s", from, old)
   M.dbx("INSERT OR REPLACE INTO room_enters (room, cmd, dest, last) VALUES (%s, %s, %s, %s)", from, cmd, dest, os.time())
   M.roomGraphCache = nil
+  M.routeSnapshotChanged()
 end
 
 function M.wayRoom()
@@ -24594,7 +24608,8 @@ function M.recallListLines(lines)
         local x, y = (inside or ""):match("%[(%d+), (%d+)%]")
         local parts = {}
         for part in (inside or ""):gsub("%[.-%]", ""):gmatch("[^,]+") do part = trim(part); if part ~= "" then parts[#parts + 1] = part end end
-        pts[tonumber(n)] = { name = parts[1], x = tonumber(x), y = tonumber(y), home = rest:match("^Player%-home") ~= nil }
+        pts[tonumber(n)] = { name = parts[1], x = tonumber(x), y = tonumber(y),
+          home = rest:match("^Player%-home%s") ~= nil or rest:match("^Player%-condo%s") ~= nil }
       end
     end
     local d = t:match("^%* Your default recall point is: #(%d+)")
@@ -24654,7 +24669,7 @@ function M.recallPointRoom(R, kind)
     known = tonumber((M.cfg.recallPoints or {})[R.name or ""])
   end
   if known then return known end
-  if not R.name then return nil end
+  if not R.name or R.home then return nil end
   local room, area = R.name:match("^(.-) in (.+)$")
   local okS, found = pcall(searchRoom, room or R.name)
   local best, bd
@@ -25097,7 +25112,7 @@ function M.planTrip(here, targets, used, trace, stats, memo)
   end
   for from, home in pairs(homes) do
     if from == here or recallHubs[from] then
-      edge(from, home.dest, typical, { kind = "step", cmd = home.cmd, seconds = M.HOME_EXIT_SECONDS })
+      edge(from, home.dest, typical, { kind = "step", cmd = home.cmd, seconds = home.seconds })
       recallHubs[home.dest] = true
     end
   end
@@ -25510,8 +25525,8 @@ function M.planLines(plan, separateWalks)
       -- a command that takes you somewhere (enter portal): to that place, or that map
       local q = M.worldPos(leg.to)
       local where = M.placeLabel(leg.to) or (q and string.format("%s [%d, %d]", q.map, q.x, q.y)) or name(leg.to)
-      local homeDir = leg.cmd:match("^oven%-home:(%a+)$")
-      if homeDir then line(homeDir, "your home", name(leg.to), "close and lock home")
+      local homeDir, secure = M.homeExitCommand(leg.cmd)
+      if homeDir then line(homeDir, "your home", name(leg.to), secure and "close and lock home" or nil)
       else
         local direction, prep = M.preparedCommand(leg.cmd)
         line(prep and (prep .. " → " .. direction) or leg.cmd, name(leg.from), where)
@@ -26078,8 +26093,8 @@ function M.legStart(leg, T)
     end
     return M.walkDirs({leg.cmd}, cont, leg.to, leg, open)
   elseif k == "step" then
-    local dir = leg.cmd:match("^oven%-home:(%a+)$")
-    if not dir then return M.walkDirs({ leg.cmd }, cont, leg.to) end
+    local dir, secure = M.homeExitCommand(leg.cmd)
+    if not secure then return M.walkDirs({ dir or leg.cmd }, cont, leg.to) end
     local back = M.DIR_OPP[dir]
     if not back or M.mapRoom ~= leg.from then
       M.trip = nil
