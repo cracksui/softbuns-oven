@@ -12644,6 +12644,7 @@ def buff_groups_from_mudlet_script():
           { name = "everyday", buffs = { "armor", "bless", { "goliath", needs = "outdoors" } } },
           { name = "boss", includes = "everyday", buffs = { { "raise dukes", command = "raise dukes" }, { "phalanx", needs = "shield" } } },
           { name = "optional", pickOnly = true, buffs = { "goliath", "spell shield" } },
+          { name = "cooldown", buffs = { "keen insight", "bless" } },
         },
       },
       other = { groups = { { name = "x", buffs = { "y", { "z", needs = "nonsense" } } } } },
@@ -12680,6 +12681,16 @@ def buff_groups_from_mudlet_script():
     o.feed("You are not affected by anything."); o.lua("runSoon()")
     o.lua('gmcp.char.affect_application_msg = { skill = "bless", target = "you" }; handlers["gmcp.char.affect_application_msg"]("gmcp.char.affect_application_msg"); runSoon()')
     assert "Applied 1, already active 0" in said(), said()
+    # A named cooldown reply skips that buff without waiting to re-read affects.
+    o.lua('SAYS = {}; SENT = {}; sbo.command("buff cooldown")')
+    o.feed("You are not affected by anything."); o.lua("runSoon()")
+    eq(sent(), ["affects", "cast 'keen insight'"], "starts with Keen Insight")
+    o.feed("'Word of recall' cannot be used again for another 4min 2s."); o.lua("runSoon()")
+    eq(sent()[-1], "cast 'keen insight'", "unrelated cooldown leaves this attempt in progress")
+    o.feed("'Keen insight' cannot be used again for another 9min 44s."); o.lua("runSoon()")
+    eq(sent(), ["affects", "cast 'keen insight'", "cast 'bless'"], "moves on without another affects scan")
+    o.feed("You are already affected by that."); o.lua("runSoon()")
+    assert "keen insight (cooldown 9min 44s)" in said(), said()
     # another character's bad requirement is reported for that character only
     o.feed("Player Information for: Other the tester")
     o.lua('SAYS = {}; sbo.command("buff x")')

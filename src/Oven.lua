@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.309"
+M.version = "1.99.310"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -29870,7 +29870,10 @@ function M.buffLine(text)
   end
   if run.phase ~= "buff" then return end
 
-  if lineText == "you lose your concentration." or lineText == "your spell fizzles." then
+  local cooling, remaining = lineText:match("^'(.-)' cannot be used again for another (.-)%.?$")
+  if cooling == run.name then
+    result(run, 3, "blocked", "cooldown " .. remaining)
+  elseif lineText == "you lose your concentration." or lineText == "your spell fizzles." then
     result(run, 2, "retry", "temporary failure after three attempts")
   elseif lineText:match("^you are already affected by") then
     result(run, 3, "active")
