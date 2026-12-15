@@ -9100,6 +9100,16 @@ def marks_on_quest_panel():
     for want in ["Mark", "Bravery", "60-100", "Proving Grounds", "Ogre Village", "Irda Isle", "35-50", "practices", "250,000", "while alive", "take it off"]:
         assert want in text, (want, text)
     assert "Marks" in (o.ev("WIDGETS['ovenQuestTitle'].html") or ""), o.ev("WIDGETS['ovenQuestTitle'].html")
+    checkbox = "WIDGETS['ovenQuestMark1_1'].html"
+    assert "☐" in o.ev(checkbox)
+    o.lua("sbo.characterName = 'softbuns'; sbo.questAct({mark = 'bravery', toggle = true})")
+    assert "☑" in o.ev(checkbox) and o.ev("sbo.cfg.markChecks.softbuns.bravery")
+    o.lua("sbo.markPinData(sbo.markParse(ML))")
+    assert "☑" in o.ev(checkbox), "refreshing the mark preserves the check"
+    o.lua("sbo.characterName = 'another'; sbo.drawQuestTracker()")
+    assert "☐" in o.ev(checkbox), "progress is per character"
+    o.lua("sbo.characterName = 'softbuns'; sbo.questAct({mark = 'bravery', toggle = true})")
+    assert "☐" in o.ev(checkbox) and not o.ev("sbo.markChecked('bravery')")
     # go ▸ on a place walks there; ✕ takes it off
     o.lua("sbo.questAct({ mark = 'bravery', go = 'Irda Isle' })")
     eq(o.ev("RAN"), "Irda Isle", "go ▸")

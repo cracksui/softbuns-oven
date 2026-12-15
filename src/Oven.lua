@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.313"
+M.version = "1.99.314"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -3858,6 +3858,22 @@ function M.markOffer(plain)
   end)
 end
 
+function M.markChecked(key)
+  local checks = (M.cfg.markChecks or {})[M.characterName or ""]
+  return checks and checks[key] == true
+end
+
+function M.markToggle(key)
+  if not (M.cfg.markPins or {})[key] then return end
+  M.cfg.markChecks = M.cfg.markChecks or {}
+  local character = M.characterName or ""
+  local checks = M.cfg.markChecks[character] or {}
+  checks[key] = (not checks[key]) or nil
+  M.cfg.markChecks[character] = next(checks) and checks or nil
+  M.saveSettings()
+  M.drawQuestTracker()
+end
+
 -- the ids on the panel for pinned marks ("mark:<name>"), in the order pinned
 function M.markIds()
   local out = {}
@@ -3878,7 +3894,8 @@ function M.markCardHtml(id, Mk, wrap)
   local folded = (M.cfg.questFolded or {})[id]
   local lv = (Mk.lo and Mk.hi) and string.format("%d-%d", Mk.lo, Mk.hi) or ""
   local head = span(C.slot, folded and "▸ " or "▾ ") .. "<b>" .. span(C.rare, "✦ Mark") .. "</b>&nbsp;&nbsp;"
-  add(head .. span(C.item, Mk.name or key) .. "&nbsp;&nbsp;" .. span(C.num, lv), 12 + ulen(Mk.name or key) + ulen(lv), { mark = key, fold = true })
+  add(head .. span(C.item, Mk.name or key) .. "&nbsp;&nbsp;" .. span(C.num, lv), 16 + ulen(Mk.name or key) + ulen(lv),
+    { mark = key, fold = true, markCheckbox = true })
   if folded then return html, widest, acts end
   for _, h in ipairs(Mk.hint or {}) do
     for _, l in ipairs(hudWrap(h, wrap, 3)) do add("   " .. span(C.text, l), ulen(l) + 3, { mark = key, fold = true }) end
@@ -4013,8 +4030,8 @@ function M.drawQuestTracker()
       hudCallbacks(lab, id, act)
       local lineHtml = string.format("<div style=\"white-space: pre; font-family: '%s', monospace; font-size: %dpt;\">%%s</div>", font, size)
       lab:rawEcho(lineHtml:format(h))
-      lab.questMarkWidth = act and (act.canMark or act.annwnUrl) and cw or nil
-      lab.questAnnwnLink = act and act.annwnUrl or nil
+      lab.questMarkWidth = act and (act.canMark or act.annwnUrl or act.markCheckbox) and cw or nil
+      lab.questAccessoryRight = act and (act.annwnUrl or act.markCheckbox) or nil
       if lab.questMarkWidth then
         if not lab.questMark then
           lab.questMark = Geyser.Label:new({ name = "ovenQuestMark" .. i .. "_" .. j, x = 0, y = 0, width = 32, height = 16 })
@@ -4024,8 +4041,16 @@ function M.drawQuestTracker()
         for k, v in pairs(act) do accessory[k] = v end
         local text = "mark"
         if act.annwnUrl then accessory, text = { id = id, url = act.annwnUrl }, "Annwn" end
+        if act.markCheckbox then
+          local checked = M.markChecked(act.mark)
+          accessory = { mark = act.mark, toggle = true }
+          lab.questMark:rawEcho(lineHtml:format(span(checked and C.plus or C.slot, checked and "☑" or "☐")))
+          pcall(function() lab.questMark:setToolTip(checked and "Mark as incomplete" or "Mark as complete") end)
+        else
+          lab.questMark:rawEcho(lineHtml:format("<u>" .. span(C.slot, text) .. "</u>"))
+          pcall(function() lab.questMark:setToolTip("") end)
+        end
         hudCallbacks(lab.questMark, id, accessory)
-        lab.questMark:rawEcho(lineHtml:format("<u>" .. span(C.slot, text) .. "</u>"))
       elseif lab.questMark then lab.questMark:hide() end
     end
     for j = #html + 1, #labs do M.hideQuestLine(labs[j]) end
@@ -4137,6 +4162,7 @@ function M.questAct(a)
   if a.mark then
     local id = "mark:" .. a.mark
     if a.unpin then return M.markUnpin(a.mark) end
+    if a.toggle then return M.markToggle(a.mark) end
     if a.go then
       if a.markOnly then return M.mapMarkPlace(a.go) end
       return M.mapRun(a.go)
@@ -4283,7 +4309,7 @@ function M.layoutQuestHud()
             local cw = lab.questMarkWidth
             if cw then
               local linkWidth = math.ceil(6 * cw)
-              local linkX = lab.questAnnwnLink and (x + w - 9 - linkWidth) or (x + 9 + math.floor(8 * cw))
+              local linkX = lab.questAccessoryRight and (x + w - 9 - linkWidth) or (x + 9 + math.floor(8 * cw))
               lab.questMark:move(linkX, math.floor(ly))
               lab.questMark:resize(linkWidth, math.ceil(lh))
               lab.questMark:show()
