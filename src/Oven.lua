@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.316"
+M.version = "1.99.317"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -1713,6 +1713,7 @@ function M.parseItem(raw)
   local lastKnown = i - 1
   local inRelics, inBonus, inContents = false, false, false
   local unknown = {}   -- {index, text}
+  local readingCrystalMap
   while i <= #L do
     local l = L[i]; local t = trim(l)
     local indented = l:match("^%s%s") ~= nil
@@ -1729,7 +1730,16 @@ function M.parseItem(raw)
     local rep = t:match("^%*?This item may be repaired (%d+) times?%.?$")
     local afW, afN = afT:match("^Affects (.-) by (%-?%d+)%.?$")
     local x = M.itemExtra(afT)
-    if inContents then
+    local crystalArea = t:match("^It looks like this map depicts an area closest to (.-)%.$")
+    if crystalArea then
+      it.crystalMap = { area = crystalArea, rows = {} }
+      readingCrystalMap = true
+    elseif readingCrystalMap and l:match("^[%p %uoi]+$") and t ~= "" then
+      local rows = it.crystalMap.rows
+      rows[#rows + 1] = l
+    elseif readingCrystalMap and t == "" then
+      if #it.crystalMap.rows > 0 then readingCrystalMap = false end
+    elseif inContents then
       -- container contents: rows until the "A total of ..." line
       local n2, w2 = t:match("^A total of (%d+) items? weighing (.-)%.?$")
       if n2 then
@@ -2099,6 +2109,7 @@ function M.renderItem(it, width, auction)
     for _, o in ipairs(it.other) do prose(out, { o }, width) end
   end
   paragraphs(out, it.desc or {}, width)
+  if it.crystalMap and #it.crystalMap.rows > 0 then M.renderCrystalScroll(it.crystalMap, out) end
   for _, a in ipairs(it.after or {}) do blank(out); prose(out, { a }, width) end
   for _, b in ipairs(it.bonus or {}) do
     blank(out)
@@ -18408,6 +18419,204 @@ local function usual(hex)
 end
 M.worldUsualSym = usual
 
+-- Crystal scrolls show a clipped patch of the world. Keep its original columns and
+-- use the terrain in the patch to recover the rectangular view around the clue.
+local function crystalMapRows(img)
+  if img.crystalRows then return img.crystalRows end
+  local symbols = setmetatable({}, { __index = function(t, bytes)
+    local hex = hexOf(bytes)
+    local entry = pal()[hex]
+    local symbol = (entry and top(entry.sym)) or M.worldUsualSym(hex) or "?"
+    t[bytes] = symbol
+    return symbol
+  end })
+  local rows = {}
+  for y = 1, img.h do
+    local start = img.off + (img.h - y) * img.row + 1
+    rows[y] = (img.data:sub(start, start + img.w * 3 - 1):gsub("...", symbols))
+  end
+  img.crystalRows = rows
+  return rows
+end
+
+local function crystalAnchors(rows)
+  local anchors = {}
+  for y, row in ipairs(rows) do
+    local best
+    for x = 1, #row - 9 do
+      local text = row:sub(x, x + 9)
+      if not text:find("[?X ]") then
+        local changes = 0
+        for i = 2, #text do
+          if text:byte(i) ~= text:byte(i - 1) then changes = changes + 1 end
+        end
+        if changes >= 2 and (not best or changes > best.changes) then
+          best = { x = x, y = y, text = text, changes = changes }
+        end
+      end
+    end
+    if best then anchors[#anchors + 1] = best end
+  end
+  return anchors
+end
+
+local function crystalCandidates(rows, anchors, width, height, bounds)
+  local candidates = {}
+  for _, anchor in ipairs(anchors) do
+    local hits = {}
+    for y = bounds[2], math.min(bounds[4], #rows - height + 1) do
+      local row = rows[y + anchor.y - 1]
+      local at = bounds[1] + anchor.x - 1
+      while #hits <= 96 do
+        local found = row:find(anchor.text, at, true)
+        if not found then break end
+        local x = found - anchor.x + 1
+        if x > bounds[3] or x + width - 1 > #row then break end
+        hits[#hits + 1] = { x = x, y = y }
+        at = found + 1
+      end
+      if #hits > 96 then break end
+    end
+    if #hits <= 96 then
+      for _, hit in ipairs(hits) do
+        local key = hit.y * (#rows[1] + 1) + hit.x
+        candidates[key] = candidates[key] or hit
+        local candidate = candidates[key]
+        candidate.votes = (candidate.votes or 0) + 1
+      end
+    end
+  end
+  return candidates
+end
+
+function M.matchCrystalScroll(clue)
+  local width, anchors, known = 0, crystalAnchors(clue.rows), 0
+  local mask = {}
+  for y, row in ipairs(clue.rows) do
+    width = math.max(width, #row)
+    local cells = {}
+    for x = 1, #row do
+      local b = row:byte(x)
+      if b ~= 32 and b ~= 63 and b ~= 88 then cells[#cells + 1] = x end
+    end
+    mask[y] = cells
+    known = known + #cells
+  end
+  if known < 30 or #anchors < 2 then return nil end
+
+  local hint = clue.area:lower()
+  local likely
+  if hint == "sigil" then likely = M.worldFileFor("Alyria")
+  else likely = M.worldFileFor(hint) end
+  if not likely and (hint:find("sepharia", 1, true) or hint:find("avros", 1, true)
+      or hint:find("auryn", 1, true) or hint:find("beltane", 1, true)) then
+    likely = M.worldFileFor("Alyria")
+  end
+  local regions = {}
+  for _, place in ipairs(M.dbRows("SELECT DISTINCT map, x, y FROM room_xy WHERE lower(zone) = %s", hint)) do
+    local file, x, y = M.worldFileFor(place.map), tonumber(place.x), tonumber(place.y)
+    if file and x and y then
+      local b = regions[file.file]
+      -- A named area can be represented by several wilderness entrances.
+      regions[file.file] = b and { math.min(b[1], x), math.min(b[2], y), math.max(b[3], x), math.max(b[4], y) }
+        or { x, y, x, y }
+    end
+  end
+  local function rowScore(line, y, x)
+    local score = 0
+    for _, col in ipairs(mask[y]) do
+      if clue.rows[y]:byte(col) == line:byte(x + col - 1) then score = score + 1 end
+    end
+    return score
+  end
+
+  local function search(useHint)
+    local best, runner = nil, 0
+    for _, file in ipairs(M.WORLD_FILES) do
+      local region = regions[file.file]
+      if not useHint or region or (likely and file == likely) then
+        local img = M.worldImage(file.match, true)
+        if img and img.w >= width and img.h >= #clue.rows then
+          local bounds = { 1, 1, img.w, img.h }
+          if useHint and region then
+            bounds = { math.max(1, region[1] - 130 - width), math.max(1, region[2] - 130 - #clue.rows),
+              math.min(img.w, region[3] + 130), math.min(img.h, region[4] + 130) }
+          end
+          local rows = crystalMapRows(img)
+          for _, candidate in pairs(crystalCandidates(rows, anchors, width, #clue.rows, bounds)) do
+            if candidate.votes >= 2 then
+              local x, y, score = candidate.x, candidate.y, 0
+              local shifts = {}
+              for j = 1, #clue.rows do
+                local line = rows[y + j - 1]
+                local equal = rowScore(line, j, x)
+                local most, shift = equal, 0
+                for _, dx in ipairs({ -1, 1, -2, 2 }) do
+                  if x + dx > 0 and x + dx + width - 1 <= img.w then
+                    local shifted = rowScore(line, j, x + dx) - 3
+                    if shifted > most then most, shift = shifted, dx end
+                  end
+                end
+                score, shifts[j] = score + most, shift
+              end
+              if not best or score > best.score then
+                runner = best and best.score or runner
+                best = { x = x, y = y, score = score, rows = rows, shifts = shifts, map = img.name, width = width }
+              elseif score > runner then
+                runner = score
+              end
+            end
+          end
+        end
+      end
+    end
+    if best and best.score >= known * 0.84 and best.score - runner >= math.max(6, known * 0.06) then
+      return best
+    end
+  end
+  if likely or next(regions) then return search(true) end
+  return search(false)
+end
+
+function M.renderCrystalScroll(clue, out)
+  local match = M.matchCrystalScroll(clue)
+  local x, y
+  local lines = {}
+  for j, row in ipairs(clue.rows) do
+    if match then
+      local base = match.rows[match.y + j - 1]
+      local shift = match.shifts[j]
+      local cells = {}
+      for col = 1, match.width do
+        local symbol = row:sub(col - shift, col - shift)
+        if col - shift < 1 then symbol = "" end
+        if symbol == "X" then x, y = match.x + col - 2, match.y + j - 2 end
+        cells[col] = (symbol == " " or symbol == "?" or symbol == "")
+          and base:sub(match.x + col - 1, match.x + col - 1) or symbol
+      end
+      row = table.concat(cells)
+    end
+    lines[j] = row
+  end
+  blank(out)
+  subhead(out, "Crystal map · " .. clue.area)
+  local mapNames = { sigil = "Sigil Underground", faerie = "Faerie Plane" }
+  local mapName = match and (mapNames[match.map] or match.map:gsub("^%l", string.upper))
+  local label = x and string.format("X · %s [%d, %d]", mapName, x, y)
+    or (match and "Aligned to the world map" or "Location unresolved")
+  out[#out + 1] = { { x and C.title or C.dim, label } }
+  local colors = { X = { 255, 105, 85 }, ["?"] = C.dim, ["-"] = { 213, 174, 81 }, ["o"] = { 188, 158, 107 } }
+  for _, row in ipairs(lines) do
+    local runs, last = {}, nil
+    for symbol in row:gmatch(".") do
+      local color = colors[symbol] or M.WORLD_SYM_RGB[symbol] or C.text
+      if color == last then runs[#runs][2] = runs[#runs][2] .. symbol
+      else runs[#runs + 1] = { color, symbol }; last = color end
+    end
+    out[#out + 1] = runs
+  end
+end
+
 -- the game's colour for a ~ (from its mini-map): blue is deep water, cyan the lighter sea; nil if neither
 local function waterTone(rgb)
   local r, g, b = tostring(rgb or ""):match("(%d+),(%d+),(%d+)")
@@ -18782,6 +18991,7 @@ end
 function M.worldNaturalReset()
   symColour, codeColour = nil, nil
   usualCache = {}
+  for _, img in pairs(M.worldImages) do img.crystalRows = nil end
   areaCache = {}
   ambig, regCache = {}, {}
   if M.worldStripsReset then M.worldStripsReset() end

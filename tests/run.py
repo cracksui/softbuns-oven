@@ -6503,6 +6503,45 @@ def tab_dragged_out():
 
 
 @test
+def crystal_scroll_aligns_terrain_and_preserves_an_unresolved_clue():
+    import random
+
+    o = Oven()
+    rng = random.Random(23918)
+    world = ["".join(rng.choices('~"*^-#', k=55)) for _ in range(25)]
+    rows = [row[13:38] for row in world[7:16]]
+    rows[0] = "    " + rows[0][4:-4]
+    rows[2] = " " + rows[2][:-1]
+    rows[4] = rows[4][:9] + "X" + rows[4][10:]
+    rows[6] = rows[6][:14] + "?" + rows[6][15:]
+    lines = ["Item 'a tightly-rolled scroll' is type parchment, alignment 0, made of paper.",
+             "It looks like this map depicts an area closest to Western Sepharia.", *rows]
+    it = o.sbo.parseItem(o.L.table_from(lines))
+    eq(list(it.crystalMap.rows.values()), rows, "map keeps its columns and punctuation")
+    eq(len(it.notes), 0, "a terrain row beginning with a star is not an item note")
+    o.L.globals().TERRAIN = o.L.table_from(world)
+    o.lua("""sbo.worldImage = function(name)
+      if name == "alyria" then return {name=name, w=55, h=25, crystalRows=TERRAIN} end
+    end""")
+    output, _ = o.sbo.renderItem(it, 96, None)
+    plain = ["".join(seg[2] for seg in line.values()) for line in output.values()]
+    assert "X · Alyria [22, 11]" in plain, plain
+    eq(plain[-9], world[7][13:38], "masked edges filled from the aligned map")
+    eq(plain[-7], world[9][13:38], "one-column row shift corrected")
+    assert any(seg[2] == "X" and seg[1][1] == 255 for seg in output[len(output)-4].values())
+
+    o.lua("""sbo.worldImage = function(name)
+      local doubled = {}
+      for i, row in ipairs(TERRAIN) do doubled[i] = row .. row end
+      return {name=name, w=110, h=25, crystalRows=doubled}
+    end""")
+    output, _ = o.sbo.renderItem(it, 96, None)
+    plain = ["".join(seg[2] for seg in line.values()) for line in output.values()]
+    assert "Location unresolved" in plain, plain
+    eq(plain[-9:], rows, "ambiguous clue keeps original terrain and X")
+
+
+@test
 def item_sets():
     o = Oven()
     lines = ["You focus your powers of observation on a city guard signet ring:",
