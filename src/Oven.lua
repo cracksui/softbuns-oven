@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.319"
+M.version = "1.99.320"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -1930,7 +1930,7 @@ function M.formatMob(raw, width)
   return out, name
 end
 
-function M.formatters.item(raw, width, _, hideCrystalMap)
+function M.formatters.item(raw, width, _, crystalDestination)
   local auction
   raw, auction = M.auctionLines(raw)
   local it = M.parseItem(raw)
@@ -1939,10 +1939,10 @@ function M.formatters.item(raw, width, _, hideCrystalMap)
     if out then return out, title end
     return M.formatters.generic(raw, width)
   end
-  return M.renderItem(it, width, auction, hideCrystalMap)
+  return M.renderItem(it, width, auction, crystalDestination)
 end
 
-function M.renderItem(it, width, auction, hideCrystalMap)
+function M.renderItem(it, width, auction, crystalDestination)
   local out = {}
   local cells = {}
   local function add(k, segs)
@@ -2110,9 +2110,9 @@ function M.renderItem(it, width, auction, hideCrystalMap)
   end
   paragraphs(out, it.desc or {}, width)
   if it.crystalMap and #it.crystalMap.rows > 0 then
-    if hideCrystalMap then
+    if crystalDestination then
       blank(out)
-      out[#out + 1] = { { C.dim, "Crystal map · " .. it.crystalMap.area .. " · opened in Inspector" } }
+      out[#out + 1] = { { C.dim, "Crystal map · " .. it.crystalMap.area .. " · opened in " .. crystalDestination } }
     else
       M.renderCrystalScroll(it.crystalMap, out)
     end
@@ -2123,6 +2123,7 @@ function M.renderItem(it, width, auction, hideCrystalMap)
     local text = table.concat(b, " "):gsub("%s+", " ")
     addAll(out, wrapWords(trim(text), width, 4, C.text, { { C.flag, "+++ " } }, 4))
   end
+  if it.crystalMap then return out, it.name, it.crystalMap end
   return out, it.name
 end
 
@@ -5030,16 +5031,17 @@ local function columns(win)
   return math.min(n - 1, 110)
 end
 
-function M.format(kind, target, raw, width, dechoLines, redraw, hideCrystalMap)
+function M.format(kind, target, raw, width, dechoLines, redraw, crystalDestination)
   M.curPlain, M.curDecho = raw, dechoLines
   local f = M.formatters[kind] or M.formatters.generic
-  local ok, res, title = pcall(f, raw, width, redraw, hideCrystalMap)
+  local ok, res, title, crystalMap = pcall(f, raw, width, redraw, crystalDestination)
   if not ok then
     debugc("Oven formatter error: " .. tostring(res))
     return nil
   end
   local lines = { header(kind, target, width, title) }
   addAll(lines, res)
+  if crystalMap then return lines, crystalMap end
   return lines
 end
 
@@ -5088,7 +5090,7 @@ end
 -- remove page widgets left over from an earlier version in this session
 -- (0.10.0 pages didn't know their window, and 0.10.1-0.10.2 rebuilt them full-screen)
 function M.dropPages()
-  for _, key in ipairs({ "viewPg", "helpPg", "questPg", "tripPg", "upgradePg" }) do
+  for _, key in ipairs({ "viewPg", "helpPg", "questPg", "tripPg", "upgradePg", "crystalPg" }) do
     local pg = M[key]
     if pg and pg.scroll then pcall(function() pg.scroll:delete() end) end
     M[key] = nil
@@ -5342,9 +5344,10 @@ end
 -- tab (an item, a help page, the session) brings it to the front.
 M.TABS = { { key = "view", title = "Inspector" }, { key = "char", title = "Character" }, { key = "help", title = "Help" },
            { key = "log", title = "Log" }, { key = "chat", title = "Chat" }, { key = "notes", title = "Notes" },
-           { key = "route", title = "Route" }, { key = "upgrades", title = "Upgrades" } }
+           { key = "route", title = "Route" }, { key = "upgrades", title = "Upgrades" },
+           { key = "crystal", title = "Crystal Map" } }
 local TABS_ID = "ovenTabs4"
-M.TAB_WIDTH = "12%"
+M.TAB_WIDTH = "11%"
 local tabStyle = [[
   QLabel { background-color: rgba(24,24,32,255); color: ]] .. M.hex("dim") .. [[; border: 1px solid #333; border-bottom: none;
            border-top-left-radius: 4px; border-top-right-radius: 4px; padding: 0 4px; margin-right: 2px; }
@@ -5471,6 +5474,7 @@ function M.tabShow(key, quiet)
     elseif key == "char" then M.charShow()
     elseif key == "log" and not M.logShown then M.logAdd(M.sessionLines(M.pageCols(M.logPg)), M.logLinks())
     elseif key == "chat" then M.chatSeen()
+    elseif key == "crystal" then M.showCrystalTab()
     elseif key == "route" then M.drawTripPanel(M.trip)
     elseif key == "help" and not M.helpShown then
       M.helpPage("Help", { M.drgb("dim") .. "Game help pages open here - try help classes, or sbo for Oven's commands." }, "decho")
@@ -5679,6 +5683,7 @@ function M.redrawPage(key)
       if key == "view" and M.viewShown then M.viewShow()
       elseif key == "upgrades" then M.showUpgrades()
       elseif key == "char" and M.charPg then M.charShow()
+      elseif key == "crystal" then M.showCrystalTab()
       elseif key == "route" then M.drawTripPanel(M.trip)
       elseif key == "log" and M.logPg and M.logShown then M.logAdd(M.sessionLines(M.pageCols(M.logPg)), M.logLinks())
       end
@@ -5822,6 +5827,22 @@ function M.showSegmentPage(pg, lines, links, keepScroll)
     end
   end
   M.pageShow(pg, segsToDecho(lines or {}), "decho", links, rowLinks, backgrounds, keepScroll, fixedRows)
+end
+
+function M.showCrystalTab()
+  local parent = M.tabPages.crystal
+  if not M.crystalPg then M.crystalPg = M.newPage("ovenCrystal", parent) end
+  movePage(M.crystalPg, parent)
+  local lines = M.crystalLines or { { { C.dim, "Read a crystal scroll to show its map here." } } }
+  M.showSegmentPage(M.crystalPg, lines)
+end
+
+function M.openCrystalTab(clue)
+  local lines = {}
+  M.renderCrystalScroll(clue, lines)
+  M.crystalLines = lines
+  M.tabWindowShow("crystal")
+  M.tabShow("crystal")
 end
 
 ---------------------------------------------------------------------------
@@ -16906,11 +16927,13 @@ function M.finish(reason)
       end
       return
     end
+    local crystalTab = worth and M.cfg.window and M.cfg.tabs and cap.kind == "item"
     if replace then
       moveCursorEnd("main")
       if getCurrentLine("main") ~= "" then echo("main", "\n") end
       local windowOnly = worth and M.cfg.window and M.cfg.mirror.view == false
-      local lines = worth and not windowOnly and M.format(cap.kind, cap.target, cap.plain, columns("main"), cap.decho, nil, M.cfg.window)
+      local destination = M.cfg.window and (crystalTab and "Crystal Map" or "Inspector") or nil
+      local lines = worth and not windowOnly and M.format(cap.kind, cap.target, cap.plain, columns("main"), cap.decho, nil, destination)
       if windowOnly then
         -- in the Inspector only
       elseif lines then
@@ -16922,10 +16945,12 @@ function M.finish(reason)
       if promptDecho then decho("main", promptDecho) end
       if heldPrompt then decho("main", heldPrompt) end
     end
-    local entry
+    local entry, crystalMap
     if worth and M.cfg.window then
       M.pendingLinks = nil
-      local lines = M.format(cap.kind, cap.target, cap.plain, M.viewCols(), cap.decho)
+      local lines, clue = M.format(cap.kind, cap.target, cap.plain, M.viewCols(), cap.decho, nil,
+        crystalTab and "Crystal Map" or nil)
+      if crystalTab and clue and #clue.rows > 0 then crystalMap = clue end
       if lines then entry = { lines = lines, links = M.pendingLinks or {} } end
       M.pendingLinks = nil
       -- eq, inventory, score: laid out again from the same reply when what they show changes
@@ -16958,7 +16983,11 @@ function M.finish(reason)
     end
     if cap.kind == "item" and not cap.moved then M.afterItem(cap.plain, entry) end
     if entry then
-      if M.charKind(cap.kind) then M.charAdd(cap.kind, entry) else M.viewAdd(entry) end
+      if crystalMap then
+        M.viewAdd(entry, true)
+        M.openCrystalTab(crystalMap)
+      elseif M.charKind(cap.kind) then M.charAdd(cap.kind, entry)
+      else M.viewAdd(entry) end
     end
   end)
 

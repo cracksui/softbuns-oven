@@ -6526,7 +6526,7 @@ def crystal_scroll_aligns_terrain_and_preserves_an_unresolved_clue():
     def text(output):
         return ["".join(line[i][2] for i in range(1, len(line) + 1)) for line in output.values()]
 
-    output = o.sbo.format("item", "map", o.L.table_from(lines), 96, None, False, False)
+    output, _ = o.sbo.format("item", "map", o.L.table_from(lines), 96, None, False, False)
     plain = text(output)
     assert "X · Alyria [22, 11]" in plain, plain
     eq(plain[-9], world[7][13:38], "masked edges filled from the aligned map")
@@ -6535,9 +6535,18 @@ def crystal_scroll_aligns_terrain_and_preserves_an_unresolved_clue():
 
     eq([output[i].fixedWidth for i in range(len(output) - 8, len(output) + 1)],
        [25] * 9, "Inspector keeps each terrain row on a single line")
-    transcript = o.sbo.format("item", "map", o.L.table_from(lines), 96, None, False, True)
-    assert "Crystal map · Western Sepharia · opened in Inspector" in text(transcript)
+    transcript, _ = o.sbo.format("item", "map", o.L.table_from(lines), 96, None, False, "Crystal Map")
+    assert "Crystal map · Western Sepharia · opened in Crystal Map" in text(transcript)
     assert all(line.fixedWidth is None for line in transcript.values())
+    o.L.globals().SCROLL_LINES = o.L.table_from(lines)
+    o.lua("""sbo.cfg.tabs = true; sbo.cfg.window = true
+      sbo.onSend(nil, "l map")
+      sbo.cap.plain = SCROLL_LINES; sbo.cap.decho = SCROLL_LINES
+      sbo.finish("prompt"); runTimers()""")
+    eq(o.ev("sbo.tabOn"), "crystal", "reading the scroll opens the Crystal Map tab")
+    assert o.ev("sbo.crystalPg.container == sbo.tabPages.crystal")
+    assert "X · Alyria [22, 11]" in text(o.sbo.crystalLines)
+    assert all(line.fixedWidth is None for line in o.ev("sbo.viewHist[#sbo.viewHist].lines").values())
 
     o.lua("""sbo.cfg.world = {pal = {aabbcc = {sc = {["#"] = {["31,42,53"] = 3}}}}}
       sbo.worldNaturalReset()
@@ -6546,7 +6555,7 @@ def crystal_scroll_aligns_terrain_and_preserves_an_unresolved_clue():
       for i, row in ipairs(TERRAIN) do doubled[i] = row .. row end
       return {name=name, w=110, h=25, crystalRows=doubled}
     end""")
-    output, _ = o.sbo.renderItem(it, 96, None)
+    output, _, _ = o.sbo.renderItem(it, 96, None)
     plain = text(output)
     assert "Location unresolved" in plain, plain
     eq(plain[-9:], rows, "ambiguous clue keeps original terrain and X")
