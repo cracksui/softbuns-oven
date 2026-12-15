@@ -2,7 +2,7 @@
 use super::{Grid, Search};
 use std::{
     cmp::Ordering,
-    collections::{BinaryHeap, HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, BinaryHeap, HashMap, HashSet, VecDeque},
     error::Error,
     fs,
     io::{self, BufRead, Write},
@@ -497,42 +497,43 @@ impl Planner {
     fn plan_barrier(&mut self, request: &Request) -> Option<(Vec<Leg>, Weight)> {
         let mut goals: Vec<_> = request.targets.iter().copied().collect();
         goals.sort_unstable();
-        let mut doors = HashMap::new();
+        let mut doors = BTreeMap::<usize, HashMap<Room, Leg>>::new();
         for goal in goals {
             let Some(info) = self.map.rooms.get(&goal).filter(|r| !r.wild) else { continue };
-            let area = info.area;
-            let mut visited = HashSet::from([goal]);
-            let mut pending = VecDeque::from([goal]);
-            while let Some(to) = pending.pop_front() {
-                let approaches = self.map.barriers.get(&to).into_iter().flatten().map(|arc| (arc, true))
-                    .chain(self.map.reverse.get(&to).into_iter().flatten().map(|arc| (arc, false)));
-                for ((from, command), locked) in approaches {
-                    let from = *from;
-                    if request.excluded.step(from, command) { continue; }
-                    if locked {
-                        doors.entry(from).or_insert_with(|| {
-                            let mut leg = Leg::new(from, to, Kind::Barrier, 0, 0.0, 0.0);
-                            leg.command = format!("{command}:{goal}");
-                            leg
-                        });
-                    }
-                    if self.map.rooms.get(&from).is_some_and(|room| room.area == area && !room.wild)
-                        && visited.insert(from)
+            let remaining = self.map_steps(goal, true, Some(info.area), &request.excluded);
+            let mut destinations: Vec<_> = remaining.steps.into_iter().collect();
+            destinations.sort_unstable();
+            for (to, steps) in destinations {
+                for (from, command) in self.map.barriers.get(&to).into_iter().flatten() {
+                    if remaining.parent.contains_key(from) || *from == goal
+                        || request.excluded.step(*from, command)
                     {
-                        pending.push_back(from);
+                        continue;
                     }
+                    let mut leg = Leg::new(*from, to, Kind::Barrier, 0, 0.0, 0.0);
+                    leg.command = format!("{command}:{goal}");
+                    doors.entry(steps).or_default().entry(*from).or_insert(leg);
                 }
             }
         }
-        if doors.is_empty() { return None; }
-        let approach = Request {
-            targets: doors.keys().copied().collect(), dynamic: request.dynamic.clone(),
-            excluded: request.excluded.clone(), ..*request
-        };
-        let (mut legs, weight) = self.plan(&approach)?;
-        let at = legs.last().map_or(request.here, |leg| leg.to);
-        legs.push(doors.remove(&at)?);
-        Some((legs, weight))
+
+        // Rank the verified suffix first. Within each distance, the regular planner
+        // chooses the fastest reachable approach using the available travel options.
+        let mut checked = HashSet::new();
+        for (_, mut candidates) in doors {
+            candidates.retain(|room, _| checked.insert(*room));
+            if candidates.is_empty() { continue; }
+            let approach = Request {
+                targets: candidates.keys().copied().collect(), dynamic: request.dynamic.clone(),
+                excluded: request.excluded.clone(), ..*request
+            };
+            if let Some((mut legs, weight)) = self.plan(&approach) {
+                let at = legs.last().map_or(request.here, |leg| leg.to);
+                legs.push(candidates.remove(&at)?);
+                return Some((legs, weight));
+            }
+        }
+        None
     }
 
     fn plan(&mut self, request: &Request) -> Option<(Vec<Leg>, Weight)> {
@@ -972,6 +973,33 @@ mod tests {
         req.excluded = Exclusions::default();
         req.dynamic.push(Leg::new(2, 3, Kind::Portal, 1, 1.0, WALK_SECONDS));
         assert!(planner.plan(&req).is_some());
+    }
+
+    #[test]
+    fn prefers_the_closest_verified_suffix_and_rejects_multiple_barriers() {
+        let mut planner = Planner {
+            map: MapSnapshot::default(), grids: HashMap::new(), roads: HashMap::new(),
+            terrain_flags: HashMap::new(), ranges: Vec::new(),
+        };
+        for id in 1..=9 {
+            planner.map.rooms.insert(id, RoomInfo { area: 1, locked: false, wild: false });
+        }
+        for (from, to) in [(1, 4), (4, 5), (5, 6), (8, 3)] {
+            planner.map.exits.entry(from).or_default().push((to, "6e".into()));
+            planner.map.reverse.entry(to).or_default().push((from, "6e".into()));
+        }
+        planner.map.barriers.insert(9, vec![(1, "77".into())]);
+        planner.map.barriers.insert(8, vec![(4, "77".into()), (9, "77".into())]);
+        planner.map.barriers.insert(3, vec![(6, "6e".into())]);
+
+        let mut req = request();
+        let (legs, _) = planner.plan_barrier(&req).unwrap();
+        assert_eq!((legs.last().unwrap().from, legs.last().unwrap().to), (6, 3));
+        req.excluded.steps.insert(6, HashSet::from(["6e".into()]));
+        let (legs, _) = planner.plan_barrier(&req).unwrap();
+        assert_eq!((legs.last().unwrap().from, legs.last().unwrap().to), (4, 8));
+        req.excluded.steps.insert(4, HashSet::from(["77".into()]));
+        assert!(planner.plan_barrier(&req).is_none());
     }
 
     #[test]
