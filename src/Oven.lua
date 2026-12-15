@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.317"
+M.version = "1.99.318"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -1930,7 +1930,7 @@ function M.formatMob(raw, width)
   return out, name
 end
 
-function M.formatters.item(raw, width)
+function M.formatters.item(raw, width, _, hideCrystalMap)
   local auction
   raw, auction = M.auctionLines(raw)
   local it = M.parseItem(raw)
@@ -1939,10 +1939,10 @@ function M.formatters.item(raw, width)
     if out then return out, title end
     return M.formatters.generic(raw, width)
   end
-  return M.renderItem(it, width, auction)
+  return M.renderItem(it, width, auction, hideCrystalMap)
 end
 
-function M.renderItem(it, width, auction)
+function M.renderItem(it, width, auction, hideCrystalMap)
   local out = {}
   local cells = {}
   local function add(k, segs)
@@ -2109,7 +2109,14 @@ function M.renderItem(it, width, auction)
     for _, o in ipairs(it.other) do prose(out, { o }, width) end
   end
   paragraphs(out, it.desc or {}, width)
-  if it.crystalMap and #it.crystalMap.rows > 0 then M.renderCrystalScroll(it.crystalMap, out) end
+  if it.crystalMap and #it.crystalMap.rows > 0 then
+    if hideCrystalMap then
+      blank(out)
+      out[#out + 1] = { { C.dim, "Crystal map · " .. it.crystalMap.area .. " · opened in Inspector" } }
+    else
+      M.renderCrystalScroll(it.crystalMap, out)
+    end
+  end
   for _, a in ipairs(it.after or {}) do blank(out); prose(out, { a }, width) end
   for _, b in ipairs(it.bonus or {}) do
     blank(out)
@@ -5023,10 +5030,10 @@ local function columns(win)
   return math.min(n - 1, 110)
 end
 
-function M.format(kind, target, raw, width, dechoLines, redraw)
+function M.format(kind, target, raw, width, dechoLines, redraw, hideCrystalMap)
   M.curPlain, M.curDecho = raw, dechoLines
   local f = M.formatters[kind] or M.formatters.generic
-  local ok, res, title = pcall(f, raw, width, redraw)
+  local ok, res, title = pcall(f, raw, width, redraw, hideCrystalMap)
   if not ok then
     debugc("Oven formatter error: " .. tostring(res))
     return nil
@@ -5171,19 +5178,25 @@ end
 
 -- lines: decho ("decho") or cecho ("cecho") strings; links: { {text, function}, ... }
 -- rowLinks: { { line = index into lines, fn, hint } } - those lines are clickable where they stand
-function M.pageShow(pg, lines, fmt, links, rowLinks, backgrounds, keepScroll)
+function M.pageShow(pg, lines, fmt, links, rowLinks, backgrounds, keepScroll, fixedRows)
   local font, size, cw, ch = pageFont()
   local cols = M.pageCols(pg)
   -- wrap here (keeping colours) so the page has an exact number of lines and
   -- Qt doesn't wrap on its own: then the measured height is exact too
-  local html, nLines = {}, 0
+  local html, nLines, fixedWidth = {}, 0, 0
   local rowAt, rowN = {}, {}
   local linked = {}
   for _, rl in ipairs(rowLinks or {}) do linked[rl.line] = true end
   for i, l in ipairs(lines) do
     if fmt == "cecho" then l = M.cechoToDecho(l) end
     rowAt[i] = nLines
-    local parts = M.wrapDecho(l, cols)
+    local parts
+    if fixedRows and fixedRows[i] then
+      parts = { l }
+      fixedWidth = math.max(fixedWidth, fixedRows[i])
+    else
+      parts = M.wrapDecho(l, cols)
+    end
     rowN[i] = #parts
     for _, w in ipairs(parts) do
       local h = (w == "") and "" or decho2html(w)
@@ -5218,7 +5231,8 @@ function M.pageShow(pg, lines, fmt, links, rowLinks, backgrounds, keepScroll)
   end
   local rowH = math.ceil(lineH)
   links = links or {}
-  pg.label:resize(nil, pageH)
+  local labelWidth = fixedWidth > cols and math.ceil(fixedWidth * cw + 12) or "100%"
+  pg.label:resize(labelWidth, pageH)
   -- a clickable line in the page: a see-through label over it (lit up when the mouse is on it)
   local textH = (okH and tonumber(hintH) and hintH > 12 and nLines > 0) and ((hintH - 12) / nLines) or lineH
   pg.rows = pg.rows or {}
@@ -5796,9 +5810,9 @@ function M.viewShow(background)
 end
 
 function M.showSegmentPage(pg, lines, links, keepScroll)
-  local rowLinks, backgrounds = {}, {}
+  local rowLinks, backgrounds, fixedRows = {}, {}, {}
   for i, segs in ipairs(lines or {}) do
-    backgrounds[i] = segs.bg
+    backgrounds[i], fixedRows[i] = segs.bg, segs.fixedWidth
     if type(segs.link) == "table" then rowLinks[#rowLinks + 1] = { line = i, fn = segs.link[1], hint = segs.link[2] } end
     local col = 0
     for _, seg in ipairs(segs) do
@@ -5807,7 +5821,7 @@ function M.showSegmentPage(pg, lines, links, keepScroll)
       col = col + width
     end
   end
-  M.pageShow(pg, segsToDecho(lines or {}), "decho", links, rowLinks, backgrounds, keepScroll)
+  M.pageShow(pg, segsToDecho(lines or {}), "decho", links, rowLinks, backgrounds, keepScroll, fixedRows)
 end
 
 ---------------------------------------------------------------------------
@@ -16896,7 +16910,7 @@ function M.finish(reason)
       moveCursorEnd("main")
       if getCurrentLine("main") ~= "" then echo("main", "\n") end
       local windowOnly = worth and M.cfg.window and M.cfg.mirror.view == false
-      local lines = worth and not windowOnly and M.format(cap.kind, cap.target, cap.plain, columns("main"), cap.decho)
+      local lines = worth and not windowOnly and M.format(cap.kind, cap.target, cap.plain, columns("main"), cap.decho, nil, M.cfg.window)
       if windowOnly then
         -- in the Inspector only
       elseif lines then
@@ -18613,6 +18627,7 @@ function M.renderCrystalScroll(clue, out)
       if color == last then runs[#runs][2] = runs[#runs][2] .. symbol
       else runs[#runs + 1] = { color, symbol }; last = color end
     end
+    runs.fixedWidth = #row
     out[#out + 1] = runs
   end
 end

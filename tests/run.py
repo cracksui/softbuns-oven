@@ -6523,12 +6523,21 @@ def crystal_scroll_aligns_terrain_and_preserves_an_unresolved_clue():
     o.lua("""sbo.worldImage = function(name)
       if name == "alyria" then return {name=name, w=55, h=25, crystalRows=TERRAIN} end
     end""")
-    output, _ = o.sbo.renderItem(it, 96, None)
-    plain = ["".join(seg[2] for seg in line.values()) for line in output.values()]
+    def text(output):
+        return ["".join(line[i][2] for i in range(1, len(line) + 1)) for line in output.values()]
+
+    output = o.sbo.format("item", "map", o.L.table_from(lines), 96, None, False, False)
+    plain = text(output)
     assert "X · Alyria [22, 11]" in plain, plain
     eq(plain[-9], world[7][13:38], "masked edges filled from the aligned map")
     eq(plain[-7], world[9][13:38], "one-column row shift corrected")
-    assert any(seg[2] == "X" and seg[1][1] == 255 for seg in output[len(output)-4].values())
+    assert any(seg[2] == "X" and seg[1][1] == 255 for key, seg in output[len(output)-4].items() if isinstance(key, int))
+
+    eq([output[i].fixedWidth for i in range(len(output) - 8, len(output) + 1)],
+       [25] * 9, "Inspector keeps each terrain row on a single line")
+    transcript = o.sbo.format("item", "map", o.L.table_from(lines), 96, None, False, True)
+    assert "Crystal map · Western Sepharia · opened in Inspector" in text(transcript)
+    assert all(line.fixedWidth is None for line in transcript.values())
 
     o.lua("""sbo.worldImage = function(name)
       local doubled = {}
@@ -6536,7 +6545,7 @@ def crystal_scroll_aligns_terrain_and_preserves_an_unresolved_clue():
       return {name=name, w=110, h=25, crystalRows=doubled}
     end""")
     output, _ = o.sbo.renderItem(it, 96, None)
-    plain = ["".join(seg[2] for seg in line.values()) for line in output.values()]
+    plain = text(output)
     assert "Location unresolved" in plain, plain
     eq(plain[-9:], rows, "ambiguous clue keeps original terrain and X")
 
