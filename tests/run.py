@@ -9100,16 +9100,42 @@ def marks_on_quest_panel():
     for want in ["Mark", "Bravery", "60-100", "Proving Grounds", "Ogre Village", "Irda Isle", "35-50", "practices", "250,000", "while alive", "take it off"]:
         assert want in text, (want, text)
     assert "Marks" in (o.ev("WIDGETS['ovenQuestTitle'].html") or ""), o.ev("WIDGETS['ovenQuestTitle'].html")
-    checkbox = "WIDGETS['ovenQuestMark1_1'].html"
-    assert "☐" in o.ev(checkbox)
-    o.lua("sbo.characterName = 'softbuns'; sbo.questAct({mark = 'bravery', toggle = true})")
-    assert "☑" in o.ev(checkbox) and o.ev("sbo.cfg.markChecks.softbuns.bravery")
+    o.lua("""
+      function CHECKBOX(step)
+        local _, _, actions = sbo.markCardHtml("mark:bravery", sbo.cfg.markPins.bravery)
+        for i, action in pairs(actions) do
+          if action.markStep == step then return WIDGETS["ovenQuestCheck1_" .. i].html end
+        end
+      end
+    """)
+    ogre, irda = "location:ogre village, alyria", "location:irda isle, alyria"
+    check = o.ev("CHECKBOX")
+    assert "☐" in check(ogre) and "☐" in check(irda)
+    o.lua("sbo.characterName = 'softbuns'")
+    toggle = o.ev("function(step) sbo.questAct({mark = 'bravery', toggle = step}) end")
+    toggle(irda)
+    assert "☐" in check(ogre) and "☑" in check(irda)
     o.lua("sbo.markPinData(sbo.markParse(ML))")
-    assert "☑" in o.ev(checkbox), "refreshing the mark preserves the check"
+    assert "☑" in check(irda), "refreshing the mark preserves the check"
     o.lua("sbo.characterName = 'another'; sbo.drawQuestTracker()")
-    assert "☐" in o.ev(checkbox), "progress is per character"
-    o.lua("sbo.characterName = 'softbuns'; sbo.questAct({mark = 'bravery', toggle = true})")
-    assert "☐" in o.ev(checkbox) and not o.ev("sbo.markChecked('bravery')")
+    assert "☐" in check(irda), "progress is per character"
+    o.lua("sbo.characterName = 'softbuns'")
+    toggle(irda)
+    assert "☐" in check(irda)
+    o.lua("""
+      local mark = {name="Example", quest=123, hint={"Walkthrough"}, located={{area="Rune"}}}
+      sbo.quests["123"] = {phases={
+        {n=1, text="A rather long first phase that wraps across multiple lines onto the same checkbox."},
+        {n=2, text="A second phase"}
+      }}
+      local _, _, actions = sbo.markCardHtml("mark:example", mark, 30)
+      local checks = {}
+      for _, action in pairs(actions) do
+        if action.markStep then checks[#checks+1] = action.markStep end
+      end
+      table.sort(checks)
+      assert(table.concat(checks, ",") == "phase:1,phase:2")
+    """)
     # go ▸ on a place walks there; ✕ takes it off
     o.lua("sbo.questAct({ mark = 'bravery', go = 'Irda Isle' })")
     eq(o.ev("RAN"), "Irda Isle", "go ▸")

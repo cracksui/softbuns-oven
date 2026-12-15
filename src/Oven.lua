@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.314"
+M.version = "1.99.315"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -3858,17 +3858,20 @@ function M.markOffer(plain)
   end)
 end
 
-function M.markChecked(key)
+function M.markChecked(key, step)
   local checks = (M.cfg.markChecks or {})[M.characterName or ""]
-  return checks and checks[key] == true
+  local mark = checks and checks[key]
+  return type(mark) == "table" and mark[step] == true
 end
 
-function M.markToggle(key)
-  if not (M.cfg.markPins or {})[key] then return end
+function M.markToggle(key, step)
+  if not step or not (M.cfg.markPins or {})[key] then return end
   M.cfg.markChecks = M.cfg.markChecks or {}
   local character = M.characterName or ""
   local checks = M.cfg.markChecks[character] or {}
-  checks[key] = (not checks[key]) or nil
+  local mark = type(checks[key]) == "table" and checks[key] or {}
+  mark[step] = (not mark[step]) or nil
+  checks[key] = next(mark) and mark or nil
   M.cfg.markChecks[character] = next(checks) and checks or nil
   M.saveSettings()
   M.drawQuestTracker()
@@ -3894,24 +3897,38 @@ function M.markCardHtml(id, Mk, wrap)
   local folded = (M.cfg.questFolded or {})[id]
   local lv = (Mk.lo and Mk.hi) and string.format("%d-%d", Mk.lo, Mk.hi) or ""
   local head = span(C.slot, folded and "▸ " or "▾ ") .. "<b>" .. span(C.rare, "✦ Mark") .. "</b>&nbsp;&nbsp;"
-  add(head .. span(C.item, Mk.name or key) .. "&nbsp;&nbsp;" .. span(C.num, lv), 16 + ulen(Mk.name or key) + ulen(lv),
-    { mark = key, fold = true, markCheckbox = true })
+  add(head .. span(C.item, Mk.name or key) .. "&nbsp;&nbsp;" .. span(C.num, lv), 12 + ulen(Mk.name or key) + ulen(lv),
+    { mark = key, fold = true })
   if folded then return html, widest, acts end
-  for _, h in ipairs(Mk.hint or {}) do
-    for _, l in ipairs(hudWrap(h, wrap, 3)) do add("   " .. span(C.text, l), ulen(l) + 3, { mark = key, fold = true }) end
+  local Q = Mk.quest and M.quests[tostring(Mk.quest)]
+  local phases = Q and Q.phases or {}
+  local locations = Mk.located or {}
+  local function instruction(text, step)
+    for i, l in ipairs(hudWrap(text, wrap - (step and 4 or 0), 3)) do
+      add("   " .. span(step and M.markChecked(key, step) and C.dim or C.text, l), ulen(l) + 3,
+        { mark = key, fold = true, markStep = i == 1 and step or nil })
+    end
+  end
+  if #phases == 0 and #locations == 0 then
+    instruction(table.concat(Mk.hint or {}, " "), "hint")
+  else
+    for _, h in ipairs(Mk.hint or {}) do instruction(h) end
   end
   if Mk.quest then
-    local Q = M.quests[tostring(Mk.quest)]
     local pinned = (M.cfg.questPins or {})[tostring(Mk.quest)]
     local t = "quest #" .. Mk.quest .. ((Q and Q.name) and (" " .. Q.name) or "")
     add("   " .. span(C.dim, "→ ") .. span(C.flag, t) .. (pinned and "" or ("&nbsp;&nbsp;<u>" .. span(C.slot, "pin ▸") .. "</u>")),
       ulen(t) + 10, not pinned and { mark = key, quest = tostring(Mk.quest) } or nil)
   end
-  for i, L in ipairs(Mk.located or {}) do
+  for _, ph in ipairs(phases) do
+    instruction(M.phaseLabel(ph), "phase:" .. ph.n)
+  end
+  for _, L in ipairs(locations) do
     local t = L.area .. (L.plane and (", " .. L.plane) or "")
+    local step = #phases == 0 and ("location:" .. t:lower()) or nil
     -- (go ▸ first, room left for the mark label, as on a quest's steps)
-    add("   <u>" .. span(C.slot, "go ▸") .. "</u>" .. string.rep("&nbsp;", 8) .. span(C.flag, t), ulen(t) + 15,
-      { mark = key, go = L.area, canMark = true })
+    add("   <u>" .. span(C.slot, "go ▸") .. "</u>" .. string.rep("&nbsp;", 8) .. span(step and M.markChecked(key, step) and C.dim or C.flag, t), ulen(t) + 19,
+      { mark = key, go = L.area, canMark = true, markStep = step })
   end
   if Mk.grants then
     local g = Mk.grants:gsub("^Grants%s+", ""):gsub("%s*Grants%s+", " · "):gsub("%.%s*·", " ·"):gsub("%.$", "")
@@ -3934,6 +3951,7 @@ M.questCardHtml = questCardHtml
 function M.hideQuestLine(lab)
   lab:hide()
   if lab.questMark then lab.questMark:hide() end
+  if lab.questCheck then lab.questCheck:hide() end
 end
 
 function M.drawQuestTracker()
@@ -4030,8 +4048,8 @@ function M.drawQuestTracker()
       hudCallbacks(lab, id, act)
       local lineHtml = string.format("<div style=\"white-space: pre; font-family: '%s', monospace; font-size: %dpt;\">%%s</div>", font, size)
       lab:rawEcho(lineHtml:format(h))
-      lab.questMarkWidth = act and (act.canMark or act.annwnUrl or act.markCheckbox) and cw or nil
-      lab.questAccessoryRight = act and (act.annwnUrl or act.markCheckbox) or nil
+      lab.questMarkWidth = act and (act.canMark or act.annwnUrl) and cw or nil
+      lab.questAccessoryRight = act and act.annwnUrl or nil
       if lab.questMarkWidth then
         if not lab.questMark then
           lab.questMark = Geyser.Label:new({ name = "ovenQuestMark" .. i .. "_" .. j, x = 0, y = 0, width = 32, height = 16 })
@@ -4041,17 +4059,20 @@ function M.drawQuestTracker()
         for k, v in pairs(act) do accessory[k] = v end
         local text = "mark"
         if act.annwnUrl then accessory, text = { id = id, url = act.annwnUrl }, "Annwn" end
-        if act.markCheckbox then
-          local checked = M.markChecked(act.mark)
-          accessory = { mark = act.mark, toggle = true }
-          lab.questMark:rawEcho(lineHtml:format(span(checked and C.plus or C.slot, checked and "☑" or "☐")))
-          pcall(function() lab.questMark:setToolTip(checked and "Mark as incomplete" or "Mark as complete") end)
-        else
-          lab.questMark:rawEcho(lineHtml:format("<u>" .. span(C.slot, text) .. "</u>"))
-          pcall(function() lab.questMark:setToolTip("") end)
-        end
+        lab.questMark:rawEcho(lineHtml:format("<u>" .. span(C.slot, text) .. "</u>"))
         hudCallbacks(lab.questMark, id, accessory)
       elseif lab.questMark then lab.questMark:hide() end
+      lab.questCheckWidth = act and act.markStep and math.ceil(4 * cw) or nil
+      if lab.questCheckWidth then
+        if not lab.questCheck then
+          lab.questCheck = Geyser.Label:new({ name = "ovenQuestCheck" .. i .. "_" .. j, width = 32, height = 16 })
+          lab.questCheck:setStyleSheet("background-color: transparent; qproperty-alignment: 'AlignVCenter | AlignHCenter';")
+        end
+        local checked = M.markChecked(act.mark, act.markStep)
+        hudCallbacks(lab.questCheck, id, { mark = act.mark, toggle = act.markStep })
+        lab.questCheck:rawEcho(lineHtml:format(span(checked and C.plus or C.slot, checked and "☑" or "☐")))
+        pcall(function() lab.questCheck:setToolTip(checked and "Mark step as incomplete" or "Mark step as complete") end)
+      elseif lab.questCheck then lab.questCheck:hide() end
     end
     for j = #html + 1, #labs do M.hideQuestLine(labs[j]) end
     M.questLineCount = M.questLineCount or {}
@@ -4083,6 +4104,7 @@ function M.raiseQuestHud()
       for _, lab in ipairs(labs) do
         pcall(function() lab:raise() end)
         if lab.questMark then pcall(function() lab.questMark:raise() end) end
+        if lab.questCheck then pcall(function() lab.questCheck:raise() end) end
       end
     end
     -- (by name: a missing scroll bar mustn't stop the rest - ipairs ends at the first nil)
@@ -4162,7 +4184,7 @@ function M.questAct(a)
   if a.mark then
     local id = "mark:" .. a.mark
     if a.unpin then return M.markUnpin(a.mark) end
-    if a.toggle then return M.markToggle(a.mark) end
+    if a.toggle then return M.markToggle(a.mark, a.toggle) end
     if a.go then
       if a.markOnly then return M.mapMarkPlace(a.go) end
       return M.mapRun(a.go)
@@ -4313,6 +4335,12 @@ function M.layoutQuestHud()
               lab.questMark:move(linkX, math.floor(ly))
               lab.questMark:resize(linkWidth, math.ceil(lh))
               lab.questMark:show()
+            end
+            local checkWidth = lab.questCheckWidth
+            if checkWidth then
+              lab.questCheck:move(x + w - 9 - checkWidth, math.floor(ly))
+              lab.questCheck:resize(checkWidth, math.ceil(lh))
+              lab.questCheck:show()
             end
           else M.hideQuestLine(lab) end
         end
