@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.320"
+M.version = "1.99.321"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -1734,7 +1734,7 @@ function M.parseItem(raw)
     if crystalArea then
       it.crystalMap = { area = crystalArea, rows = {} }
       readingCrystalMap = true
-    elseif readingCrystalMap and l:match("^[%p %uoi]+$") and t ~= "" then
+    elseif readingCrystalMap and l:match("^[%p %uoi0v]+$") and t ~= "" then
       local rows = it.crystalMap.rows
       rows[#rows + 1] = l
     elseif readingCrystalMap and t == "" then
@@ -5837,12 +5837,33 @@ function M.showCrystalTab()
   M.showSegmentPage(M.crystalPg, lines)
 end
 
-function M.openCrystalTab(clue)
+function M.refreshCrystalTab()
+  if not (M.cfg.window and M.cfg.tabs and M.crystalClue) then return end
   local lines = {}
-  M.renderCrystalScroll(clue, lines)
-  M.crystalLines = lines
+  local pending = M.renderCrystalScroll(M.crystalClue, lines, M.crystalMapErrors)
+  M.crystalLines, M.crystalPendingMaps = lines, pending
+  local failed
+  for name, file in pairs(pending) do
+    local ok, started, err = pcall(M.worldFetch, file)
+    if not ok or started == false or (not started and err) then
+      if M.worldFetching then M.worldFetching[name] = nil end
+      M.crystalMapErrors[name] = true
+      failed = true
+    end
+  end
+  if failed then
+    lines = {}
+    M.crystalPendingMaps = M.renderCrystalScroll(M.crystalClue, lines, M.crystalMapErrors)
+    M.crystalLines = lines
+  end
+  M.showCrystalTab()
+end
+
+function M.openCrystalTab(clue)
+  M.crystalClue, M.crystalMapErrors = clue, {}
   M.tabWindowShow("crystal")
-  M.tabShow("crystal")
+  M.tabShow("crystal", true)
+  M.refreshCrystalTab()
 end
 
 ---------------------------------------------------------------------------
@@ -18269,7 +18290,23 @@ function M.worldFetch(e)
       end
     end)
   end
-  downloadFile(dir() .. "/" .. e.file, BASE .. e.file)
+  return downloadFile(dir() .. "/" .. e.file, BASE .. e.file)
+end
+
+function M.crystalMapDownloaded(path, err)
+  for name, file in pairs(M.crystalPendingMaps or {}) do
+    if path == dir() .. "/" .. name then
+      M.crystalPendingMaps[name] = nil
+      if not err then
+        local ok, image = pcall(M.worldImage, file.match, true)
+        if not ok or not image then err = true end
+      end
+      M.crystalMapErrors[name] = err or nil
+      -- Let the shared world-map loader clear its in-flight flag before retrying.
+      tempTimer(0, M.refreshCrystalTab)
+      return
+    end
+  end
 end
 
 -- the room you're in: its map and pixel, and what the map learns from it (the wilds' numbering, the
@@ -18462,23 +18499,466 @@ local function usual(hex)
 end
 M.worldUsualSym = usual
 
+do
 -- Crystal scrolls show a clipped patch of the world. Keep its original columns and
 -- use the terrain in the patch to recover the rectangular view around the clue.
-local function crystalMapRows(img)
+-- Baseline from observed minimap tiles, grouped by bitmap color and 16-tile region.
+-- Only regional votes with at least eight observations and 80% agreement are included.
+local crystalTerrainSeed = [=[
+000000 ~
+1036af *
+10d9d6 :
+11b82a *
+12967e ^
+1374d2 -
+1417f9 /
+14f64d ~
+16b2f5 *
+183470 .
+1912c4 "
+1b7293 #
+1d2f3b I
+1e0d8f ^
+1f8f0a -
+206d5e ~
+20d558 ~
+214bb2 %
+21eed9 #
+22cd2d ^
+23ab81 ^
+24137b #
+2489d5 I
+252cfc =
+25fcf0 *
+260b50 ^
+27c7f8 o
+294973 =
+2a27c7 *
+2b061b "
+2ba942 \
+2c8796 v
+2d65ea ~
+2f2292 ~
+2fc5b9 .
+30a40d "
+318261 *
+33e230 ~
+359ed8 ^
+3641ff #
+372053 ^
+37fea7 ~
+3866a1 ~
+38dcfb *
+3a5e76 o
+3b3cca o
+3ba4c4 #
+3c1b1e .
+3cbe45 !
+3d9c99 *
+3e14a0 *
+3e7aed *
+3f5941 ^
+3ffc68 :
+40dabc .
+41b910 -
+429764 "
+433a8b =
+4418df .
+44f733 ~
+45d587 ^
+46b3db ~
+475702 ^
+483556 #
+49f1fe .
+4b7379 ~
+4bf9e0 *
+4d3021 *
+4dd348 "
+4eb19c +
+51116b :
+51efbf ^
+52ce13 .
+53ac67 =
+552de2 ~
+560c36 o
+56ea8a -
+586c05 T
+59df20 ~
+5acbd4 o
+5baa28 *
+5c4d4f /
+5c887c I
+5ee84b ^
+5fc69f *
+60a4f3 ^
+618347 =
+6304c2 ~
+63e316 I
+644b10 O
+64c16a ^
+656491 =
+6607b8 ^
+6642e5 ^
+672139 ~
+67c460 %
+67ff8d ^
+68a2b4 :
+698108 #
+6a5f5c *
+6b3db0 !
+6cbf2b ~
+6d9d7f ^
+6e0579 i
+6e7bd3 ^
+6ffd4e 0
+70dba2 ^
+71b9f6 *
+725d1d ~
+733b71 "
+7419c5 ~
+74f819 *
+767994 ^
+7757e8 *
+791490 !
+7a960b ~
+7b745f I
+7bdc59 o
+7c52b3 ^
+7cf5da ~
+7d9901 +
+7dd42e I
+7f1a7c O
+7f90d6 ^
+7fdc10 ^
+8033fd o
+811251 #
+81f0a5 ^
+82cef9 *
+845074 ~
+852ec8 -
+8596c2 =
+860d1c ~
+86b043 :
+878e97 ^
+886ceb %
+894b3f *
+8accba ^
+8bab0e ~
+8c8962 *
+8d67b6 ~
+8dc150 ~
+8e0add .
+8ee931 .
+8fc785 *
+90a5d9 ^
+922754 ^
+936da2 =
+93e3fc +
+956577 I
+97221f -
+97c546 /
+98a39a #
+9981ee o
+9a6042 #
+9be1bd .
+9d280b I
+9d9e65 ~
+9e418c :
+9f1fe0 ^
+9ffe34 %
+a0dc88 "
+a17faf *
+a25e03 ~
+a32700 I
+a33c57 ~
+a41aab *
+a59c26 -
+a67a7a ^
+a758ce *
+a83722 *
+a9b89d +
+aafeeb /
+ab7545 %
+ac186c ~
+acbb93 ~
+acf6c0 ^
+aeb368 I
+af568f I
+b034e3 ^
+b11337 *
+b1f18b #
+b37306 %
+b3be40 ^
+b4515a *
+b4b954 _
+b52fae ~
+b5d2d5 :
+b6b129 -
+b86dd1 "
+b910f8 "
+b9ef4c :
+bacda0 ~
+bbabf4 #
+bd2d6f =
+be0bc3 =
+beea17 ~
+bfc86b *
+c149e6 ^
+c1a380 -
+c29034 \
+c3068e *
+c3a9b5 ~
+c44cdc /
+c48809 -
+c5ce57 I
+c6e7d8 i
+c7c62c o
+c82320 *
+c8a480 .
+c982d4 +
+cb044f #
+cbe2a3 ^
+cc4a9d O
+ccc0f7 *
+ce4272 .
+d0a241 {
+d18095 *
+d25ee9 ~
+d33d3d ^
+d4beb8 ~
+d59d0c *
+d67b60 .
+d759b4 *
+d8db2f ^
+d9b983 ~
+da217d I
+da97d7 ^
+dbde25 \
+dcf7a6 o
+dd5fa0 I
+de7921 =
+df5775 .
+e035c9 ^
+e1141d ^
+e29598 =
+e373ec +
+e3dbe6 .
+e45240 ~
+e4f567 :
+e5d3bb ~
+e7a070 !
+e911de #
+e9f032 ~
+eace86 :
+ec5001 *
+ed2e55 *
+ee0ca9 %
+eeeafd +
+f06c78 o
+f1b2c6 +
+f22920 -
+f2cc47 I
+f36f6e I
+f488ef ^
+f585b0 *
+f60a6a O
+f6e8be =
+f8a566 ^
+fa26e1 *
+fb0535 ^
+fbe389 ^
+ff21ac *
+]=]
+local crystalRegionSeed = [=[
+alyria.bmp
+12967e 89,76:o
+25fcf0 109,31:~
+260b50 41,35:# 41,36:# 41,37:# 41,38:# 41,39:# 41,40:# 41,47:# 42,37:# 42,40:# 42,47:# 43,40:# 43,41:# 43,42:# 44,42:# 49,35:# 50,33:# 50,34:# 50,35:#
+2a27c7 88,76:^ 88,77:^ 89,76:^ 89,77:^ 90,76:^ 90,77:^
+30a40d 122,83:I 123,83:I
+33e230 43,87:% 43,88:% 43,89:% 44,87:% 45,87:% 45,88:% 45,89:% 46,87:% 47,86:% 47,87:% 48,86:% 48,87:% 49,86:% 49,87:% 69,20:^ 70,19:^ 70,20:^ 71,26:^ 71,27:^ 72,22:^ 72,26:^ 72,27:^ 73,26:^ 74,26:^
+3d9c99 51,24:# 52,34:. 77,12:# 77,13:# 77,14:# 78,12:# 78,13:# 79,12:# 79,13:# 79,14:# 80,12:# 80,13:# 80,14:#
+4d3021 13,73:- 13,74:- 14,73:- 14,74:- 18,68:- 18,76:- 18,77:- 19,68:- 19,76:- 19,77:- 20,68:- 20,69:- 21,69:- 22,69:- 22,70:- 23,69:- 23,70:- 23,71:- 23,74:- 23,75:- 24,71:- 24,72:- 24,73:- 24,74:- 24,75:- 25,72:- 25,73:-
+51efbf 106,27:I 32,88:I 37,43:I 47,19:I 48,40:I 49,27:I 54,14:I 57,14:I 58,14:I 62,19:I 63,19:I
+52ce13 101,62:^
+5c887c 38,49:~ 38,50:~ 38,51:~ 39,50:~ 39,51:~ 40,50:~ 40,51:~
+5fc69f 46,8:" 78,63:# 79,63:# 79,64:# 79,71:# 79,72:# 80,64:# 80,72:# 81,64:# 81,65:# 81,72:# 82,65:# 82,66:# 82,67:# 82,70:# 82,71:# 82,72:# 83,67:# 83,68:# 83,69:# 83,70:# 84,68:# 84,69:#
+6304c2 67,19:* 68,19:* 69,20:* 70,20:* 71,24:* 72,22:* 72,26:* 73,26:* 74,26:* 76,25:*
+644b10 110,67:=
+698108 34,61:- 35,61:- 35,62:- 36,61:- 36,62:- 37,61:- 37,62:- 38,54:- 38,55:- 38,60:- 38,61:- 39,53:- 39,54:- 39,60:- 39,61:- 40,53:- 40,59:- 40,60:- 41,53:- 41,54:- 41,55:- 41,56:- 41,57:- 41,58:- 41,59:- 42,55:- 42,56:- 42,57:- 42,58:-
+6a5f5c 100,62:^ 101,62:^ 98,68:^ 98,69:^
+6cbf2b 32,61:% 33,60:% 33,61:% 33,62:% 34,59:% 34,60:% 34,61:% 34,62:% 35,58:% 35,59:% 35,60:% 35,61:% 35,62:% 36,57:% 36,58:% 36,62:% 37,56:% 37,57:% 37,58:% 37,61:% 37,62:% 38,49:% 38,50:% 38,51:% 38,52:% 38,55:% 38,56:% 38,57:% 38,61:% 39,50:% 39,51:% 39,52:% 39,53:% 39,54:% 39,55:% 39,56:% 39,60:% 39,61:% 40,52:% 40,53:% 40,54:% 40,59:% 40,60:% 41,52:% 41,53:% 41,54:% 41,55:% 41,58:% 41,59:% 41,60:% 42,53:% 42,54:% 42,55:% 42,56:% 42,57:% 42,58:% 43,55:% 43,56:% 69,55:.
+7419c5 81,67:I 81,68:I
+7757e8 79,71:# 79,72:# 80,72:# 80,73:# 81,73:# 81,74:# 82,74:# 83,74:# 83,75:# 84,75:# 85,75:# 86,75:# 87,75:# 87,76:# 87,77:# 88,77:# 88,78:# 89,77:# 89,78:#
+7a960b 67,19:* 68,19:* 72,26:*
+7c52b3 29,86:% 29,87:% 29,88:% 29,89:% 30,87:% 30,88:% 30,89:% 30,90:% 31,88:% 31,89:% 31,90:% 32,88:% 32,89:% 32,90:% 33,89:% 33,90:% 34,89:% 34,90:% 35,89:% 35,90:% 36,87:% 36,88:% 36,89:% 36,90:% 37,87:% 37,88:% 37,89:% 37,90:% 38,85:% 38,86:% 38,88:% 38,89:% 39,85:% 39,86:% 39,88:% 39,89:% 40,88:% 41,80:% 41,81:% 41,82:% 41,84:% 41,85:% 41,86:% 42,81:% 42,82:% 42,85:% 42,86:%
+7dd42e 39,27:^ 39,28:^ 40,19:^ 40,20:^ 40,21:^ 40,22:^ 40,25:^ 40,26:^ 40,27:^ 40,28:^ 40,30:^ 41,18:^ 41,19:^ 41,20:^ 41,21:^ 41,22:^ 41,25:^ 41,27:^ 41,28:^ 41,29:^ 41,31:^ 41,32:^ 41,33:^ 41,35:^ 41,36:^ 41,37:^ 42,19:^ 42,20:^ 42,21:^ 42,28:^ 42,30:^ 42,31:^ 42,32:^ 42,33:^ 42,34:^ 42,35:^ 42,36:^ 42,37:^ 42,38:^ 43,20:^ 43,21:^ 43,22:^ 43,24:^ 43,29:^ 43,30:^ 43,31:^ 43,32:^ 43,37:^ 43,38:^ 44,21:^ 44,22:^ 44,26:^ 44,32:^ 44,33:^ 44,34:^ 44,36:^ 44,37:^ 44,38:^ 45,16:^ 45,25:^ 45,26:^ 45,27:^ 45,31:^ 45,32:^ 45,33:^ 45,34:^ 45,35:^ 45,36:^ 46,15:^ 46,16:^ 46,19:^ 46,20:^ 46,25:^ 46,26:^ 46,27:^ 46,30:^ 46,31:^ 46,34:^ 46,35:^ 46,36:^ 47,15:^ 47,16:^ 47,17:^ 47,19:^ 47,20:^ 47,24:^ 47,25:^ 47,26:^ 47,27:^ 47,30:^ 47,31:^ 48,16:^ 48,20:^ 48,21:^ 48,22:^ 48,23:^ 48,24:^ 48,26:^ 48,27:^ 49,21:^ 49,22:^ 49,23:^ 50,22:^ 50,23:^
+81f0a5 100,62:* 100,63:* 97,68:* 97,69:* 98,68:* 98,69:* 99,62:* 99,63:*
+82cef9 47,81:I
+845074 33,61:^ 34,58:^ 34,59:^ 35,58:^ 37,57:^ 38,50:^ 38,51:^ 38,56:^ 38,57:^ 39,55:^ 39,56:^ 42,53:^ 42,54:^ 42,55:^ 43,54:^ 43,55:^
+860d1c 102,12:+ 103,11:+ 103,12:+
+886ceb 95,75:#
+8ee931 78,66:# 78,67:# 79,67:# 79,68:# 79,69:# 79,70:# 79,71:#
+8fc785 68,67:~ 68,68:~ 68,69:~ 69,66:~ 69,67:~ 69,68:~ 69,69:~ 70,67:~ 70,68:~
+93e3fc 34,89:^ 34,90:^
+956577 43,15:o 45,11:o 45,15:o 46,11:o 46,12:o 47,11:o 47,12:o 47,15:o 48,12:o 48,16:o 50,14:o 51,14:o 52,15:o
+98a39a 59,21:* 59,22:* 59,23:* 60,20:* 60,21:* 61,21:* 62,19:* 62,20:* 62,21:* 63,19:* 63,20:* 63,21:* 64,19:* 64,20:* 65,18:* 65,19:* 65,20:* 65,21:* 66,18:* 66,19:* 66,20:* 66,21:* 67,19:* 67,20:* 67,21:* 67,22:* 68,20:* 68,21:* 68,22:* 69,21:* 69,22:* 69,23:* 70,23:* 70,24:* 70,25:* 71,22:* 71,23:* 71,24:* 72,23:* 72,24:* 73,11:* 73,22:* 73,23:* 73,24:* 73,25:* 74,22:* 74,23:* 74,24:* 74,25:* 75,21:* 75,22:* 75,23:* 75,24:* 75,25:* 76,21:* 76,22:* 76,24:* 76,25:* 77,20:* 77,21:* 77,22:* 77,23:* 77,24:* 78,19:* 78,20:* 78,21:* 79,19:* 79,20:* 80,19:* 81,17:* 82,13:* 82,14:* 82,15:* 82,16:* 82,17:*
+9981ee 96,76:#
+9a6042 102,34:* 103,34:* 103,35:* 104,34:* 106,36:* 106,39:* 106,40:* 106,41:* 107,35:* 107,39:* 107,40:* 108,35:* 108,36:* 108,39:* 108,41:* 109,35:* 109,38:* 109,39:* 109,40:* 109,41:* 110,36:* 110,37:* 110,41:* 111,34:* 111,35:* 111,36:* 111,37:* 112,34:* 113,32:* 113,33:* 113,34:* 114,32:* 114,33:*
+9be1bd 100,19:O 100,26:O 101,33:O 101,76:O 103,11:O 104,25:O 105,24:O 105,29:O 106,27:O 106,29:= 106,43:O 107,42:O 107,43:O 108,30:O 108,34:O 109,39:O 110,39:O 112,25:O 113,15:O 114,26:O 114,34:O 18,70:O 19,73:O 20,73:O 22,71:O 26,68:O 27,76:O 27,77:O 27,78:# 28,76:O 31,81:O 32,83:O 32,88:O 33,81:O 34,84:O 35,13:O 35,61:O 36,41:O 37,27:O 37,28:O 37,43:O 37,45:O 37,86:O 38,27:O 38,78:O 38,81:O 38,83:O 39,86:O 40,22:O 40,29:O 40,40:O 41,23:O 41,47:O 42,47:O 43,42:O 43,43:O 43,45:O 43,48:O 44,47:O 44,88:O 45,78:O 46,31:O 46,88:O 47,30:O 47,37:O 48,40:O 48,80:O 49,27:O 49,35:O 50,34:O 51,77:O 54,14:O 57,14:O 59,22:O 62,19:O 62,68:O 62,72:I 63,75:O 64,19:O 65,20:O 67,21:O 72,26:O 75,22:O 78,62:O 78,70:O 79,13:O 81,43:O 81,68:O 85,64:O 87,77:# 89,77:O 90,75:O 96,62:O 96,76:# 97,77:O 98,19:O 98,24:O
+9d9e65 103,11:^ 103,12:^ 104,11:^
+a41aab 101,33:# 101,34:# 102,34:# 102,35:# 103,35:# 103,36:# 104,36:# 104,37:# 105,37:# 105,38:# 106,38:# 106,39:# 106,40:# 107,40:# 107,41:# 107,42:# 108,42:#
+a67a7a 48,31:~ 81,68:# 82,67:# 82,68:#
+a758ce 68,67:~ 68,68:~ 69,67:~ 69,68:~ 70,67:~ 70,68:~
+acf6c0 100,19:I 100,26:I 100,78:I 104,25:I 107,38:I 107,52:I 108,30:I 108,34:I 108,52:I 109,51:I 110,21:I 110,22:I 110,23:I 110,67:I 111,67:I 112,25:I 112,26:I 114,34:I 115,34:I 12,73:= 18,70:I 22,71:I 26,67:I 26,68:I 32,83:I 33,81:I 34,86:I 37,45:I 37,86:I 38,45:I 38,83:I 39,86:I 40,29:I 40,40:I 47,29:I 47,37:* 47,38:I 47,87:I 47,88:= 48,37:* 48,38:* 48,88:= 50,81:I 52,21:I 62,72:I 62,73:I 65,72:I 70,63:I 72,76:I 75,22:I 78,62:I 78,70:I 96,62:I 97,62:I 98,18:I 98,19:I
+b034e3 34,31:# 35,30:# 35,31:# 35,32:# 35,33:# 35,34:# 36,29:# 36,30:# 36,34:# 36,35:# 36,36:# 36,37:# 36,38:# 36,39:# 36,40:# 36,41:# 36,42:# 36,43:# 37,28:# 37,29:# 38,27:# 38,28:# 38,43:# 38,44:# 39,44:#
+b11337 100,62:^ 100,63:^ 101,62:^ 97,68:^ 97,69:^ 98,68:^ 98,69:^
+b1f18b 100,22:^ 100,23:^ 101,21:^ 101,22:^ 101,23:^ 102,20:^ 102,21:^ 102,22:^ 103,21:^ 104,24:^ 105,23:^ 105,24:^ 105,26:^ 105,27:^ 106,22:^ 106,23:^ 106,24:^ 106,25:^ 106,26:^ 106,27:^ 107,26:^ 107,27:^ 108,25:^ 108,26:^ 108,27:^ 109,20:^ 109,21:^ 109,22:^ 109,25:^ 109,26:^ 110,20:^ 110,21:^ 110,22:^ 110,23:^
+b37306 100,78:O 109,16:O 109,39:O 110,21:O 110,22:O 110,39:O 110,67:O 117,28:O 18,72:O 33,78:. 41,35:O 46,24:O 47,19:O 49,75:* 50,79:O 78,66:O 80,13:O 89,77:O
+b52fae 102,11:^ 102,12:^ 103,11:^ 103,12:^
+c1a380 101,62:* 102,62:* 89,66:* 90,65:* 90,66:* 90,67:* 91,64:* 91,65:* 91,66:* 91,67:* 92,64:* 92,65:* 92,66:* 92,67:* 92,68:* 93,64:* 93,65:* 93,66:* 93,67:* 93,68:* 94,63:* 94,64:* 94,65:* 94,66:* 94,67:* 94,68:* 95,62:* 95,63:* 95,64:* 95,65:* 95,66:* 95,67:* 95,68:* 96,62:* 96,63:* 96,66:* 96,67:* 96,68:* 96,69:* 97,62:* 97,67:* 97,68:* 97,69:* 97,70:* 98,62:* 98,63:* 98,69:* 99,69:* 99,70:*
+c3068e 29,84:^ 29,85:^ 29,86:^ 29,87:^ 30,82:^ 30,83:^ 30,86:^ 30,87:^ 31,81:^ 31,82:^ 31,83:^ 31,84:^ 31,85:^ 31,86:^ 31,87:^ 32,80:^ 32,81:^ 32,82:^ 32,83:^ 32,84:^ 32,85:^ 32,86:^ 32,87:^ 32,88:^ 33,80:^ 33,81:^ 33,82:^ 33,83:^ 33,84:^ 33,86:^ 33,87:^ 33,88:^ 33,89:^ 34,79:^ 34,80:^ 34,81:^ 34,82:^ 34,83:^ 34,86:^ 34,87:^ 35,79:^ 35,80:^ 35,86:^ 35,87:^ 35,88:^ 35,89:^ 36,79:^ 36,80:^ 36,84:^ 36,85:^ 36,86:^ 36,87:^ 36,88:^ 37,79:^ 37,80:^ 37,81:^ 37,82:^ 37,83:^ 37,84:^ 37,85:^ 37,86:^ 37,87:^ 37,88:^ 38,80:^ 38,81:^ 38,82:^ 38,83:^ 38,84:^ 38,85:^ 38,86:^ 39,80:^ 39,81:^ 39,82:^ 39,83:^ 39,85:^ 39,86:^ 40,81:^ 40,82:^ 40,84:^ 40,85:^
+c7c62c 37,26:# 37,27:# 38,26:# 38,27:# 39,26:# 39,27:# 40,22:# 40,23:# 40,24:# 40,25:# 40,26:#
+c8a480 100,62:- 100,63:- 97,68:- 97,69:- 98,68:- 98,69:- 99,62:- 99,63:- 99,69:-
+c982d4 18,72:# 18,73:# 19,73:#
+cb044f 50,48:^ 50,49:^ 51,48:^ 51,49:^ 53,53:^ 54,52:^ 54,53:^ 59,56:^
+d33d3d 104,25:# 104,26:# 104,27:# 104,28:# 105,24:# 105,25:# 105,26:# 105,27:# 105,28:#
+d759b4 17,72:^ 17,73:^ 18,71:^ 18,72:^ 18,73:^ 19,71:^ 19,72:^ 19,73:^ 20,72:^
+df5775 35,61:# 35,62:# 36,62:# 37,61:# 37,62:# 38,61:# 39,61:# 40,53:# 40,60:# 40,61:# 41,53:# 41,54:# 41,58:# 41,59:# 41,60:# 42,54:# 42,55:# 42,56:# 42,57:# 42,58:#
+e1141d 50,75:= 51,75:=
+e373ec 88,77:^ 89,76:^ 89,77:^ 90,76:^ 90,77:^
+e45240 102,13:o 103,11:o 103,13:o 108,22:%
+e7a070 43,42:# 43,43:# 43,44:#
+ee0ca9 80,72:~ 80,73:~ 81,72:~ 81,73:~ 82,73:~ 82,74:~ 83,74:~ 84,72:~ 84,73:~ 84,74:~ 85,72:~ 85,73:~ 86,71:~ 86,72:~ 87,71:~ 87,72:~ 88,71:~ 88,72:~
+f22920 43,78:% 43,79:% 43,80:% 44,78:% 44,79:% 44,80:% 45,77:% 45,78:% 45,79:% 45,81:% 46,76:% 46,77:% 46,78:% 46,81:% 47,75:% 47,76:% 47,77:% 47,80:% 47,81:% 48,75:% 48,76:% 48,77:% 48,80:% 48,81:% 49,75:% 49,80:%
+f488ef 100,62:. 101,62:. 102,62:. 89,66:. 89,67:. 90,65:. 90,66:. 90,67:. 91,65:. 91,66:. 91,67:. 91,68:. 92,65:. 92,66:. 92,67:. 92,68:. 93,65:. 93,66:. 93,67:. 93,68:. 93,69:. 94,64:. 94,65:. 94,66:. 94,67:. 94,68:. 94,69:. 95,63:. 95,64:. 95,65:. 95,66:. 95,67:. 95,68:. 95,69:. 96,62:. 96,63:. 96,66:. 96,67:. 96,68:. 96,69:. 96,70:. 97,62:. 97,63:. 97,67:. 97,68:. 97,69:. 97,70:. 98,63:. 98,68:. 98,69:. 99,62:. 99,63:. 99,69:. 99,70:.
+f585b0 100,78:^ 101,76:^ 101,77:^ 101,78:^ 102,75:^ 102,76:^
+f6e8be 54,16:# 54,17:# 54,21:# 54,22:# 55,17:# 55,18:# 55,20:# 55,21:# 55,22:# 55,23:# 56,18:# 56,19:# 56,20:# 56,22:# 56,23:# 57,22:# 58,21:# 58,22:# 59,20:# 59,21:# 59,22:# 60,19:# 60,20:# 61,19:# 62,19:# 63,19:# 64,19:# 65,19:# 65,20:# 66,19:# 66,20:# 66,21:# 67,21:# 67,22:# 68,22:# 69,22:# 69,23:# 70,23:# 70,24:# 70,25:# 70,26:# 71,24:# 71,25:# 72,26:#
+fb0535 87,76:* 87,77:* 88,76:* 88,77:* 88,78:* 89,76:* 89,77:* 90,76:*
+fbe389 106,22:~ 106,23:~ 107,22:~ 107,23:~ 108,24:~
+faerieplane.bmp
+183470 10,3:~ 15,10:~ 23,14:~ 9,3:~
+2c8796 23,17:"
+2fc5b9 2,3:O 21,17:O 22,17:O 27,18:O 6,4:O
+9be1bd 19,8:O 8,4:O
+a59c26 15,10:O
+e911de 10,3:^ 11,5:^ 12,5:^ 12,6:^ 13,6:^ 14,12:^ 14,13:^ 14,14:^ 15,12:^ 15,13:^ 16,12:^ 16,13:^ 16,14:^ 16,17:^ 17,12:^ 17,13:^ 17,14:^ 17,17:^ 17,18:^ 23,14:^ 23,15:^ 24,14:^ 24,15:^ 9,3:^
+ien.bmp
+3641ff 2,1:"
+4dd348 1,1:~
+af568f 5,1:.
+underworld.bmp
+14f64d 100,63:. 101,63:. 101,64:. 101,65:. 43,17:. 43,18:. 43,19:. 44,17:. 44,19:. 45,18:. 48,17:. 50,15:. 51,14:. 51,15:. 52,12:. 52,13:. 52,14:. 52,32:. 53,12:. 53,13:. 54,12:. 55,11:. 55,12:. 56,11:. 56,12:. 57,11:. 57,12:. 58,11:. 58,12:. 59,11:. 60,11:. 61,10:. 61,11:. 62,10:. 63,10:. 64,10:. 64,11:. 65,11:. 65,12:. 66,11:. 66,12:. 67,12:. 67,18:. 67,19:. 67,20:. 68,12:. 68,17:. 68,18:. 68,20:. 68,21:. 69,12:. 69,16:. 69,17:. 69,21:. 70,13:m 70,15:. 71,12:m 71,13:m 71,14:m 71,15:. 71,16:. 72,13:m 72,14:m 72,15:m 72,17:m 72,22:. 72,23:. 73,15:m 73,16:m 73,17:m 73,21:. 73,22:. 74,21:. 74,22:. 75,20:. 75,21:. 76,19:. 76,20:. 76,21:. 77,18:. 77,19:. 78,18:. 79,18:. 80,18:. 82,22:. 82,24:. 83,24:.
+1b7293 89,65:% 90,65:%
+475702 100,32:. 100,33:. 100,52:. 100,53:. 100,54:. 101,32:. 101,33:. 101,52:. 102,32:. 102,33:. 102,34:. 102,51:. 102,52:. 103,33:. 103,34:. 103,35:. 103,50:. 103,51:. 104,34:. 104,35:. 104,36:. 104,47:. 104,49:. 104,50:. 105,35:. 105,36:. 105,37:. 105,45:. 105,46:. 105,47:. 105,48:. 105,49:. 105,50:. 106,37:. 106,38:. 106,45:. 106,46:. 106,47:. 107,37:. 107,38:. 107,39:. 107,40:. 107,41:. 107,42:. 107,43:. 107,44:. 107,45:. 107,46:. 108,44:. 108,45:. 87,64:. 88,63:. 88,64:. 89,63:. 89,64:. 90,63:. 90,64:. 91,63:. 91,64:. 92,63:. 92,64:. 93,62:. 93,63:. 94,61:. 94,62:. 95,59:. 95,60:. 95,61:. 96,58:. 96,59:. 97,56:. 97,57:. 97,58:. 98,55:. 98,56:. 98,57:. 99,54:. 99,55:.
+5baa28 81,19:: 82,19:: 82,20:: 82,21:: 83,21::
+733b71 107,59:. 107,62:#
+767994 100,53:( 100,54:( 102,51:( 102,52:( 104,36:( 104,48:( 104,49:( 105,45:( 105,46:( 105,47:( 105,48:( 106,45:( 80,18:( 83,21:( 83,22:( 88,63:( 89,63:( 90,63:( 94,30:( 95,60:( 95,61:( 96,60:( 97,57:( 97,58:( 98,32:( 98,55:( 98,56:( 99,30:( 99,31:( 99,32:( 99,33:( 99,53:( 99,54:( 99,55:(
+8accba 98,35:~ 98,36:~ 98,37:~ 98,38:~ 98,39:~ 99,35:~ 99,36:~ 99,37:~ 99,38:~ 99,39:~
+8e0add 83,22:^
+9be1bd 45,16:O 98,30:O
+a25e03 100,53:. 101,51:. 102,50:. 102,51:. 104,36:. 104,37:. 104,47:. 104,48:. 105,37:. 74,34:. 75,33:. 75,34:. 76,33:. 76,34:. 77,32:. 77,33:. 78,32:. 78,33:. 79,32:. 79,33:. 80,32:. 80,33:. 81,33:. 89,30:. 90,30:. 90,31:. 91,30:. 91,31:. 92,30:. 92,31:. 93,30:. 93,31:. 94,30:. 94,60:. 95,30:. 95,59:. 95,60:. 96,30:. 96,31:. 96,57:. 96,58:. 96,59:. 97,30:. 97,31:. 97,56:. 97,57:. 98,31:. 98,32:. 98,33:. 98,34:. 98,55:. 99,33:. 99,34:. 99,53:. 99,54:. 99,55:.
+a32700 82,22:. 82,23:. 83,22:. 83,23:. 84,22:. 84,23:.
+b9ef4c 45,16:I 89,65:I 89,66:I 97,30:I 97,31:I 98,30:I 98,31:I
+bd2d6f 77,33:~ 79,33:~ 80,33:~ 96,57:~ 96,58:~ 98,33:~ 98,34:~ 98,35:~ 99,34:~ 99,35:~
+d18095 101,64:: 102,63:: 102,64:: 103,63:: 103,64:: 104,63:: 104,64:: 105,59:: 105,60:: 105,63:: 106,58:: 106,59:: 106,62:: 106,63:: 107,62::
+ec5001 89,65:^ 90,65:^ 90,66:^
+]=]
+
+local crystalBaseSymbols, crystalBaseRegions
+local function crystalLoadSeed()
+  if crystalBaseSymbols then return end
+  crystalBaseSymbols, crystalBaseRegions = {}, {}
+  for hex, symbol in crystalTerrainSeed:gmatch("(%x%x%x%x%x%x) (%S)") do
+    crystalBaseSymbols[hex] = symbol
+  end
+  local file
+  for line in crystalRegionSeed:gmatch("[^\n]+") do
+    local hex, cells = line:match("^(%x%x%x%x%x%x) (.*)$")
+    if hex then
+      local byColor = {}
+      for cell, symbol in cells:gmatch("(%d+,%d+):(%S)") do byColor[cell] = symbol end
+      file[hex] = byColor
+    else
+      file = {}
+      crystalBaseRegions[line] = file
+    end
+  end
+end
+
+local function crystalMapRows(img, file)
   if img.crystalRows then return img.crystalRows end
-  local symbols = setmetatable({}, { __index = function(t, bytes)
-    local hex = hexOf(bytes)
-    local entry = pal()[hex]
-    local symbol = (entry and top(entry.sym)) or M.worldUsualSym(hex) or "?"
-    t[bytes] = symbol
-    return symbol
-  end })
-  local rows = {}
+  crystalLoadSeed()
+  local seeded = crystalBaseRegions[file] or {}
+  local learned = (W().reg or {})[file] or {}
+  local regions = {}
+  local function add(hex, cell, symbol)
+    local cx, cy = cell:match("^(%d+),(%d+)$")
+    if not cx then return end
+    cx, cy = tonumber(cx), tonumber(cy)
+    local strip = regions[cy] or {}
+    regions[cy] = strip
+    local palette = strip[cx] or {}
+    strip[cx] = palette
+    palette[hex] = symbol
+  end
+  for hex, cells in pairs(seeded) do
+    for cell, symbol in pairs(cells) do add(hex, cell, symbol) end
+  end
+  for hex, cells in pairs(learned) do
+    for cell, votes in pairs(cells) do
+      local symbol = top(votes)
+      local total = 0
+      for _, n in pairs(votes) do total = total + n end
+      if symbol and symbol ~= "X" and symbol ~= "?" and votes[symbol] >= 8 and votes[symbol] >= total * 0.8 then
+        add(hex, cell, symbol)
+      end
+    end
+  end
+  local function bytesPalette(regional)
+    return setmetatable({}, { __index = function(t, bytes)
+      local hex = hexOf(bytes)
+      local entry = pal()[hex]
+      local symbol = (regional and regional[hex]) or crystalBaseSymbols[hex]
+        or (entry and top(entry.sym)) or M.worldUsualSym(hex) or "?"
+      t[bytes] = symbol
+      return symbol
+    end })
+  end
+  local base = bytesPalette()
+  for cy, strip in pairs(regions) do
+    local patches = {}
+    for cx, palette in pairs(strip) do
+      if cx * 16 < img.w then patches[#patches + 1] = { first = cx * 48 + 1, colors = bytesPalette(palette) } end
+    end
+    table.sort(patches, function(a, b) return a.first < b.first end)
+    regions[cy] = patches
+  end
+  local rows, glyphs = {}, {}
   for y = 1, img.h do
     local start = img.off + (img.h - y) * img.row + 1
-    rows[y] = (img.data:sub(start, start + img.w * 3 - 1):gsub("...", symbols))
+    local raw = img.data:sub(start, start + img.w * 3 - 1)
+    local patches = regions[math.floor((y - 1) / 16)]
+    if not patches or #patches == 0 then
+      rows[y] = (raw:gsub("...", base))
+    else
+      local segments, from = {}, 1
+      for _, patch in ipairs(patches) do
+        segments[#segments + 1] = (raw:sub(from, patch.first - 1):gsub("...", base))
+        segments[#segments + 1] = (raw:sub(patch.first, patch.first + 47):gsub("...", patch.colors))
+        from = patch.first + 48
+      end
+      segments[#segments + 1] = (raw:sub(from):gsub("...", base))
+      rows[y] = table.concat(segments)
+    end
   end
-  img.crystalRows = rows
+  for _, symbol in pairs(base) do glyphs[symbol:byte()] = true end
+  for _, patches in pairs(regions) do
+    for _, patch in ipairs(patches) do
+      for _, symbol in pairs(patch.colors) do glyphs[symbol:byte()] = true end
+    end
+  end
+  img.crystalRows, img.crystalGlyphs = rows, glyphs
   return rows
 end
 
@@ -18534,18 +19014,21 @@ end
 
 function M.matchCrystalScroll(clue)
   local width, anchors, known = 0, crystalAnchors(clue.rows), 0
-  local mask = {}
+  local mask, glyphCounts = {}, {}
   for y, row in ipairs(clue.rows) do
     width = math.max(width, #row)
     local cells = {}
     for x = 1, #row do
       local b = row:byte(x)
-      if b ~= 32 and b ~= 63 and b ~= 88 then cells[#cells + 1] = x end
+      if b ~= 32 and b ~= 63 and b ~= 88 then
+        cells[#cells + 1] = x
+        glyphCounts[b] = (glyphCounts[b] or 0) + 1
+      end
     end
     mask[y] = cells
     known = known + #cells
   end
-  if known < 30 or #anchors < 2 then return nil end
+  if known < 30 or #anchors < 2 then return nil, "Not enough distinctive terrain" end
 
   local hint = clue.area:lower()
   local likely
@@ -18574,18 +19057,26 @@ function M.matchCrystalScroll(clue)
   end
 
   local function search(useHint)
-    local best, runner = nil, 0
+    local best, runner, coverage = nil, 0, 0
+    local missing = {}
     for _, file in ipairs(M.WORLD_FILES) do
       local region = regions[file.file]
       if not useHint or region or (likely and file == likely) then
         local img = M.worldImage(file.match, true)
-        if img and img.w >= width and img.h >= #clue.rows then
+        if not img then
+          missing[file.file] = file
+        elseif img.w >= width and img.h >= #clue.rows then
           local bounds = { 1, 1, img.w, img.h }
           if useHint and region then
             bounds = { math.max(1, region[1] - 130 - width), math.max(1, region[2] - 130 - #clue.rows),
               math.min(img.w, region[3] + 130), math.min(img.h, region[4] + 130) }
           end
-          local rows = crystalMapRows(img)
+          local rows = crystalMapRows(img, file.file)
+          local supported = 0
+          for glyph, n in pairs(glyphCounts) do
+            if not img.crystalGlyphs or img.crystalGlyphs[glyph] then supported = supported + n end
+          end
+          coverage = math.max(coverage, supported)
           for _, candidate in pairs(crystalCandidates(rows, anchors, width, #clue.rows, bounds)) do
             if candidate.votes >= 2 then
               local x, y, score = candidate.x, candidate.y, 0
@@ -18613,16 +19104,28 @@ function M.matchCrystalScroll(clue)
         end
       end
     end
-    if best and best.score >= known * 0.84 and best.score - runner >= math.max(6, known * 0.06) then
-      return best
+    if best and best.score >= known * 0.84 then
+      if best.score - runner >= math.max(6, known * 0.06) then return best end
+      return nil, "Multiple plausible locations", missing
     end
+    if coverage < known * 0.84 then return nil, "Insufficient terrain data", missing end
+    return nil, "No confident match", missing
   end
   if likely or next(regions) then return search(true) end
   return search(false)
 end
 
-function M.renderCrystalScroll(clue, out)
-  local match = M.matchCrystalScroll(clue)
+function M.renderCrystalScroll(clue, out, mapErrors)
+  local match, reason, missing = M.matchCrystalScroll(clue)
+  local pending = {}
+  if missing and next(missing) then
+    if mapErrors then
+      for name, file in pairs(missing) do if not mapErrors[name] then pending[name] = file end end
+      reason = next(pending) and "Loading world map…" or "World map download failed"
+    else
+      reason = "World map unavailable"
+    end
+  end
   local x, y
   local lines = {}
   for j, row in ipairs(clue.rows) do
@@ -18646,7 +19149,8 @@ function M.renderCrystalScroll(clue, out)
   local mapNames = { sigil = "Sigil Underground", faerie = "Faerie Plane" }
   local mapName = match and (mapNames[match.map] or match.map:gsub("^%l", string.upper))
   local label = x and string.format("X · %s [%d, %d]", mapName, x, y)
-    or (match and "Aligned to the world map" or "Location unresolved")
+    or (match and "Aligned to the world map"
+      or (next(pending) and reason or "Location unresolved · " .. (reason or "No confident match")))
   out[#out + 1] = { { x and C.title or C.dim, label } }
   local marker = { 255, 105, 85 }
   -- Defaults from the game's scroll for terrain that the minimap has yet to report.
@@ -18678,6 +19182,9 @@ function M.renderCrystalScroll(clue, out)
     runs.fixedWidth = #row
     out[#out + 1] = runs
   end
+  return pending
+end
+
 end
 
 -- the game's colour for a ~ (from its mini-map): blue is deep water, cyan the lighter sea; nil if neither
@@ -32401,6 +32908,7 @@ M.updateGet = (function()
   function M.onDownload(event, file, err)
     if M.annwnDownload(event, file, err) then return end
     if event == "sysDownloadError" then file, err = err, file end
+    if M.crystalPendingMaps then M.crystalMapDownloaded(file, event == "sysDownloadError" and (err or true)) end
     local R = M.updateDownload
     if not R or not R.fail or file ~= R.path then
       -- A response from a timed-out fallback can arrive during a later update.

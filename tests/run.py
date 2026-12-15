@@ -6557,11 +6557,51 @@ def crystal_scroll_aligns_terrain_and_preserves_an_unresolved_clue():
     end""")
     output, _, _ = o.sbo.renderItem(it, 96, None)
     plain = text(output)
-    assert "Location unresolved" in plain, plain
+    assert "Location unresolved · Multiple plausible locations" in plain, plain
     eq(plain[-9:], rows, "ambiguous clue keeps original terrain and X")
     colors = [tuple(seg[1].values()) for i in range(len(output) - 8, len(output) + 1)
               for key, seg in output[i].items() if isinstance(key, int) and "#" in seg[2]]
     assert colors and all(color == (31, 42, 53) for color in colors), colors
+
+
+@test
+def crystal_scroll_downloads_world_map_and_uses_the_shared_palette():
+    import random
+
+    o = Oven()
+    rng = random.Random(8237)
+    world = ["".join(rng.choices('~"*^-#', k=40)) for _ in range(20)]
+    rows = [row[8:33] for row in world[5:14]]
+    rows[4] = rows[4][:13] + "X" + rows[4][14:]
+    o.L.globals().WORLD = o.L.table_from(world)
+    o.L.globals().CLUE = o.L.table_from({"area": "Western Sepharia", "rows": o.L.table_from(rows)})
+    o.lua(r'''
+      sbo.cfg.tabs = true; sbo.cfg.window = true
+      sbo.cfg.world = {pal = {}, reg = {}, terrain = {}}
+      FETCHED, AVAILABLE = {}, false
+      sbo.worldFetch = function(file) FETCHED[#FETCHED + 1] = file.file end
+      local colors = {["~"]="000000", ['"']="1912c4", ["*"]="1036af", ["^"]="12967e", ["-"]="1374d2", ["#"]="1b7293"}
+      local pixels = {}
+      for i = #WORLD, 1, -1 do
+        pixels[#pixels + 1] = WORLD[i]:gsub(".", function(symbol)
+          local rgb = colors[symbol]
+          return string.char(tonumber(rgb:sub(5, 6), 16), tonumber(rgb:sub(3, 4), 16), tonumber(rgb:sub(1, 2), 16))
+        end)
+      end
+      local bitmap = {name="alyria", data=table.concat(pixels), off=0, w=40, h=20, row=120}
+      sbo.worldImage = function(name) if name == "alyria" and AVAILABLE then return bitmap end end
+      sbo.openCrystalTab(CLUE)
+    ''')
+    eq(list(o.ev("FETCHED").values()), ["alyria.bmp"], "only the hinted bitmap is requested")
+    eq(o.ev("sbo.crystalLines[2][1][2]"), "Loading world map…", "shows the pending download")
+    o.lua('sbo.onDownload("sysDownloadError", "offline", OVEN_TEST_HOME .. "/oven_maps/alyria.bmp"); runTimers()')
+    eq(o.ev("sbo.crystalLines[2][1][2]"), "Location unresolved · World map download failed")
+    eq(len(o.ev("FETCHED")), 1, "failed requests are not looped")
+    o.lua('sbo.openCrystalTab(CLUE); sbo.tabShow("help", true); AVAILABLE = true')
+    o.lua('sbo.onDownload("sysDownloadDone", OVEN_TEST_HOME .. "/oven_maps/alyria.bmp"); runTimers()')
+    eq(o.ev("sbo.crystalLines[2][1][2]"), "X · Alyria [21, 9]", "fresh profile aligns without exploration")
+    eq(o.ev("sbo.tabOn"), "help", "background retry keeps the current tab")
+    eq(len(o.ev("sbo.cfg.world.pal")), 0, "shared terrain never overwrites learned data")
 
 
 @test
