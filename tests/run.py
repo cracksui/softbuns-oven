@@ -6539,7 +6539,9 @@ def crystal_scroll_aligns_terrain_and_preserves_an_unresolved_clue():
     assert "Crystal map · Western Sepharia · opened in Inspector" in text(transcript)
     assert all(line.fixedWidth is None for line in transcript.values())
 
-    o.lua("""sbo.worldImage = function(name)
+    o.lua("""sbo.cfg.world = {pal = {aabbcc = {sc = {["#"] = {["31,42,53"] = 3}}}}}
+      sbo.worldNaturalReset()
+      sbo.worldImage = function(name)
       local doubled = {}
       for i, row in ipairs(TERRAIN) do doubled[i] = row .. row end
       return {name=name, w=110, h=25, crystalRows=doubled}
@@ -6548,6 +6550,9 @@ def crystal_scroll_aligns_terrain_and_preserves_an_unresolved_clue():
     plain = text(output)
     assert "Location unresolved" in plain, plain
     eq(plain[-9:], rows, "ambiguous clue keeps original terrain and X")
+    colors = [tuple(seg[1].values()) for i in range(len(output) - 8, len(output) + 1)
+              for key, seg in output[i].items() if isinstance(key, int) and "#" in seg[2]]
+    assert colors and all(color == (31, 42, 53) for color in colors), colors
 
 
 @test

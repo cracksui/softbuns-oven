@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.318"
+M.version = "1.99.319"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -18575,7 +18575,7 @@ function M.matchCrystalScroll(clue)
               end
               if not best or score > best.score then
                 runner = best and best.score or runner
-                best = { x = x, y = y, score = score, rows = rows, shifts = shifts, map = img.name, width = width }
+                best = { x = x, y = y, score = score, rows = rows, shifts = shifts, map = img.name, image = img, width = width }
               elseif score > runner then
                 runner = score
               end
@@ -18619,11 +18619,30 @@ function M.renderCrystalScroll(clue, out)
   local label = x and string.format("X · %s [%d, %d]", mapName, x, y)
     or (match and "Aligned to the world map" or "Location unresolved")
   out[#out + 1] = { { x and C.title or C.dim, label } }
-  local colors = { X = { 255, 105, 85 }, ["?"] = C.dim, ["-"] = { 213, 174, 81 }, ["o"] = { 188, 158, 107 } }
-  for _, row in ipairs(lines) do
+  local marker = { 255, 105, 85 }
+  -- Defaults from the game's scroll for terrain that the minimap has yet to report.
+  local defaults = {
+    ['"'] = { 0, 128, 0 }, ["*"] = { 128, 128, 0 }, ["-"] = { 255, 255, 0 },
+    ["o"] = { 128, 128, 0 }, ["^"] = { 192, 192, 192 }, ["#"] = { 255, 255, 255 },
+  }
+  local palette, img = {}, match and match.image
+  for j, row in ipairs(lines) do
     local runs, last = {}, nil
-    for symbol in row:gmatch(".") do
-      local color = colors[symbol] or M.WORLD_SYM_RGB[symbol] or C.text
+    local start = img and img.data and (img.off + (img.h - match.y - j + 1) * img.row + (match.x - 1) * 3 + 1)
+    for col, symbol in row:gmatch("()(.)") do
+      local color
+      if symbol == "X" then color = marker
+      elseif symbol == "?" or symbol == " " then color = C.dim
+      else
+        local offset = start and start + (col - 1) * 3
+        local hex = offset and hexOf(img.data:sub(offset, offset + 2)) or ""
+        local key = hex .. symbol
+        color = palette[key]
+        if not color then
+          color = M.worldAsciiRGB(hex, symbol, defaults[symbol])
+          palette[key] = color
+        end
+      end
       if color == last then runs[#runs][2] = runs[#runs][2] .. symbol
       else runs[#runs + 1] = { color, symbol }; last = color end
     end
@@ -18822,7 +18841,7 @@ local function learnColours()
   for s, v in pairs(lv) do symColour[s] = codeRGB(top(v)) end
   for s, v in pairs(sv) do symColour[s] = rgbOf(top(v)) end
 end
-function M.worldAsciiRGB(hex, symHere)
+function M.worldAsciiRGB(hex, symHere, fallback)
   local P = pal()[hex]
   local sym = symHere or (P and usual(hex))
   local edge = (M.worldEdges or {})[hex]
@@ -18843,7 +18862,7 @@ function M.worldAsciiRGB(hex, symHere)
     for k, n in pairs(P.sym) do if k ~= sym then others = others + n end end
     if P.rgb[best] > others then return rgbOf(best) end
   end
-  if symHere then return symColour[sym] or M.WORLD_SYM_RGB[sym] or M.worldNaturalRGB(hex) end
+  if symHere then return symColour[sym] or fallback or M.WORLD_SYM_RGB[sym] or M.worldNaturalRGB(hex) end
   return sym and symColour[sym] or M.worldNaturalRGB(hex)
 end
 
