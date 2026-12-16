@@ -353,7 +353,12 @@ impl Planner {
         }
         for leg in map.services.iter().chain(&request.dynamic) {
             if request.excluded.leg(leg) { continue; }
-            if matches!(leg.kind, Kind::Ride | Kind::Teleport) {
+            if matches!(leg.kind, Kind::Ride | Kind::Teleport)
+                || (leg.kind == Kind::Portal && !leg.command.starts_with(HOME_EXIT_PREFIX)
+                    && (leg.command.starts_with("6f76656e2d63726f73733a") // oven-cross:
+                        || map.rooms.get(&leg.from).map(|room| room.area)
+                            != map.rooms.get(&leg.to).map(|room| room.area)))
+            {
                 hubs.extend([leg.from, leg.to]);
             }
             let mut leg = leg.clone();

@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.323"
+M.version = "1.99.324"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -16509,6 +16509,10 @@ function M.onLineWork()
   end
   if line:match("^You dismount from ") or line:match("^You hitch ") or line:match("^You mount .-, and start riding") then pcall(M.mountLine, line) end
   if M.homeExitPending then pcall(M.homeExitLine, line) end
+  if M.dirWalk and M.dirWalk.barrier and M.dirWalk.barrier.crossing
+      and trim(line):match("^You try to grapple across, but ") then
+    M.routeBarrierRefused(M.dirWalk, trim(line))
+  end
   if M.wayAttempt then pcall(M.wayResponse, line) end
   if line:match("^You attempt to open the %a+ %a+, but it is locked%.") then pcall(M.doorLocked, line) end
   if M.walk and M.walk.clicked and trim(line) == "You cannot move in that direction." then
@@ -17475,7 +17479,9 @@ function M.onRoom()
   if M.dirWalk and M.dirWalk.at ~= id then
     local W = M.dirWalk
     if W.barrier and id ~= W.expected then
-      return M.stopRouteBarrier(W.barrier, "reached unexpected room #" .. id)
+      local reason = "reached unexpected room #" .. id
+      if W.barrier.crossing then return M.routeBarrierRefused(W, reason) end
+      return M.stopRouteBarrier(W.barrier, reason)
     end
     if W.prepared and W.expected and id ~= W.expected then
       return M.stopPreparedExit(W.prepared, "reached #" .. id .. ", expected #" .. W.expected)
@@ -22796,6 +22802,14 @@ function M.routeSnapshotBuild()
         and (M.wayCommand(cmd) or M.WAY_DIRS[tostring(cmd):lower()])
     end
     local homes = M.homeExitRows()
+    local crossingFlags = {}
+    for _, r in ipairs(M.dbRows("SELECT room, tags FROM room_flags WHERE tags LIKE '%%grapple-required%%' OR tags LIKE '%%tangle-vine%%'")) do
+      crossingFlags[tonumber(r.room)] = r.tags
+    end
+    local function crossingFlag(id, tag)
+      return (crossingFlags[id] or ""):find(tag, 1, true)
+        or (getRoomUserData and roomExists(id) and getRoomUserData(id, tag) == "true")
+    end
     local function mappedExit(from, cmd, to, locked)
       if to and not locked and not (homes[from] and homes[from].dest == to) then
         row("exit", from, to, hex(M.DIR_SHORT[cmd] or cmd))
@@ -22808,8 +22822,15 @@ function M.routeSnapshotBuild()
         for cmd, to in pairs(getRoomExits(id) or {}) do
           to = tonumber(to)
           local locked = hasExitLock(id, cmd)
-          if to and locked and not (homes[id] and homes[id].dest == to) then
-            row("barrier", id, to, hex(M.DIR_SHORT[cmd] or cmd))
+          local dir = M.DIR_SHORT[cmd] or cmd
+          local flags = to and crossingFlags[to]
+          local crossing = to and M.DIR_OPP[dir] and not (homes[id] and homes[id].dest == to)
+            and ((flags and flags:find("grapple-required", 1, true))
+              or (locked and (crossingFlag(to, "grapple-required") or crossingFlag(id, "tangle-vine"))))
+          if crossing then
+            row("portal", id, to, 1, 0.4, 0, 0, hex("oven-cross:" .. dir))
+          elseif to and locked and not (homes[id] and homes[id].dest == to) then
+            row("barrier", id, to, hex(dir))
           else
             mappedExit(id, cmd, to, locked)
           end
@@ -22862,6 +22883,10 @@ function M.routeSnapshotBuild()
         row("portal", from, to, typical, M.TRIP_WALK_SECONDS, 0, 0, hex(r.cmd))
       end
       slice()
+    end
+    -- The Holy Order priest admits visitors to the Catacombs of Shame from Temple Altar.
+    if roomExists(46434) and roomExists(65834) then
+      row("portal", 46434, 65834, typical, 2, 0, 0, hex("oven-prep:d sayto priest restore the order of tame"))
     end
     for _, pair in ipairs(M.routeTeleports) do
       if roomExists(pair[1]) and roomExists(pair[2]) then
@@ -23215,7 +23240,7 @@ function M.routeSnapshotDecode(reply, S, here, targets, recall, age, noSailing, 
   end
   for _, target in ipairs(targets) do
     if (blockedGoal or at) == tonumber(target) then
-      return {legs = legs, cost = cost, seconds = seconds, gold = gold, blockedGoal = blockedGoal}
+      return {legs = legs, cost = cost, seconds = seconds, gold = gold, blockedGoal = blockedGoal, mapped = true}
     end
   end
 end
@@ -23342,6 +23367,12 @@ function M.callTripPlanner(here, targets, used, trace, memo)
     end
     if native and not plan then localTime = reason or "Rust found no route" end
     say(detail .. " · " .. localTime)
+    if plan then
+      for _, leg in ipairs(plan.legs) do
+        stats.legs[#stats.legs + 1] = string.format("%s #%s → #%s · %.1fs",
+          leg.kind, tostring(leg.from), tostring(leg.to), leg.seconds or 0)
+      end
+    end
     table.insert(stats.legs, 1, localTime)
     table.insert(stats.legs, 1, detail)
     M.recordRouteFailure(here, targets, stats.legs)
@@ -25557,16 +25588,17 @@ function M.recallRefresh(fn)
   M.sendOwn("recall list", false)
   tempTimer(5, function() if M.rlWait == W then M.rlWait = nil; pcall(fn) end end)
 end
-local function recallRoomBlocked(room, kind, used)
+local function recallRoomBlocked(room, kind, used, nearby, requireKnown)
   if kind == "defaultrecall" and used["defaultrecall:" .. room] then return true end
   local flags = M.gmcpRoomFlags(room)
   if not flags then
     local known = M.roomFlagsOf(room)
+    if requireKnown and not known then return true end
     flags = known and known.tags or {}
   end
   for _, flag in ipairs(flags) do
     flag = flag:lower()
-    if flag == "no-recall" or (kind == "defaultrecall" and flag == "npk") then return true end
+    if flag == "no-recall" or (kind == "defaultrecall" and flag == "npk") or (nearby and flag == "cpk") then return true end
   end
   return false
 end
@@ -25577,21 +25609,30 @@ M.RECALL_WALK_DIRS = { "n", "s", "e", "w", "ne", "nw", "se", "sw", "u", "d" }
 local function nearbyRecallRooms(here, used)
   if not roomExists(here) or M.isWildRoom(here) then return {} end
   local area = getRoomArea(here)
+  local gates = {}
+  for _, g in ipairs(M.allGates()) do
+    if g.out and getRoomArea(g.room) == area then
+      local exits = gates[g.room] or {}
+      exits[g.out] = g.wild
+      gates[g.room] = exits
+    end
+  end
   local seen, frontier = { [here] = true }, { here }
-  for _ = 1, 3 do
+  for distance = 1, 24 do
     local nextRooms, eligible = {}, {}
     for _, from in ipairs(frontier) do
       local exits = getRoomExits(from) or {}
       for _, cmd in ipairs(M.RECALL_WALK_DIRS) do
         local dir = M.DIR_LONG[cmd]
-        local to = tonumber(exits[dir] or exits[cmd])
-        if to and not seen[to] and roomExists(to) and getRoomArea(to) == area
-            and not M.isWildRoom(to) and not (roomLocked and roomLocked(to))
-            and not (hasExitLock and hasExitLock(from, dir))
-            and not used[M.exitUseKey(from, M.DIR_SHORT[dir] or dir)] then
+        local gate = gates[from] and (gates[from][cmd] or gates[from][dir])
+        local to = tonumber(exits[dir] or exits[cmd] or gate)
+        local outside = to and to == gate
+        if to and not seen[to] and (outside or (roomExists(to) and getRoomArea(to) == area and not M.isWildRoom(to)))
+            and not (roomLocked and roomLocked(to)) and not (hasExitLock and hasExitLock(from, dir))
+            and not used[M.exitUseKey(from, cmd)] then
           seen[to] = true
-          nextRooms[#nextRooms + 1] = to
-          if not recallRoomBlocked(to, "defaultrecall", used) then
+          if not outside then nextRooms[#nextRooms + 1] = to end
+          if not recallRoomBlocked(to, "defaultrecall", used, true, distance > 3 and not outside) then
             eligible[#eligible + 1] = to
             if #eligible == 4 then return eligible end
           end
@@ -26399,7 +26440,9 @@ function M.planLines(plan, separateWalks)
       if homeDir then line(homeDir, "your home", name(leg.to), secure and "close and lock home" or nil)
       else
         local direction, prep = M.preparedCommand(leg.cmd)
-        line(prep and (prep .. " → " .. direction) or leg.cmd, name(leg.from), where)
+        local crossing = leg.cmd:match("^oven%-cross:(%a+)$")
+        line(crossing and ("cross " .. crossing) or (prep and (prep .. " → " .. direction) or leg.cmd),
+          name(leg.from), where, crossing and "conditional crossing" or nil)
       end
     elseif k == "step" then
       if M.isWildRoom(leg.to) then line(leg.cmd, name(leg.from), "the wilds outside")
@@ -26590,7 +26633,7 @@ function M.tripStart(targets, approval, preview, arrived, goalName, plan)
     arrived = arrived, started = now(), goalName = goalName, manualGoal = plan and plan.manualGoal }
   if plan then
     if plan.gateSite then M.trip.used.noGates = true end
-    M.trip.rest = { legs = plan.legs, at = plan.legs[1] and plan.legs[1].from, cost = plan.cost, gold = plan.gold }
+    M.trip.rest = { legs = plan.legs, at = plan.legs[1] and plan.legs[1].from, cost = plan.cost, gold = plan.gold, mapped = plan.mapped }
   end
   M.lastRoute = { target = M.trip.manualGoal or targets[1], route = preview or {}, done = M.trip.routeDone,
     goalName = goalName, targets = goalName and not M.trip.manualGoal and targets or nil, gateSite = plan and plan.gateSite }
@@ -26716,7 +26759,7 @@ function M.tripContinueInner()
   local function outside(r)
     return M.isWildRoom(r) or (M.wildAreas and roomExists(r) and M.wildAreas[getRoomArea(r)]) and true or false
   end
-  if not outside(here) then
+  if not plan.mapped and not outside(here) then
     local hk = M.placeKey(here)
     local leaves = false
     -- Map areas can split a single game zone. Keep following the route across those boundaries.
@@ -26788,7 +26831,7 @@ function M.tripContinueInner()
     for i = 2, #plan.legs do rest[#rest + 1] = plan.legs[i] end
     local gold = 0
     for _, L in ipairs(rest) do gold = gold + M.legFare(L) end
-    T.rest = { legs = rest, at = leg.to, cost = plan.cost, gold = gold }
+    T.rest = { legs = rest, at = leg.to, cost = plan.cost, gold = gold, mapped = plan.mapped }
   end
   M.legStart(leg, T)
 end
@@ -26876,6 +26919,13 @@ end
 
 function M.routeBarrierRefused(walk, reason)
   local leg = walk.barrier
+  if leg.crossing and M.trip then
+    local trip = M.trip
+    trip.used[M.exitUseKey(leg.from, leg.crossing)] = true
+    trip.rest, M.dirWalk = nil, nil
+    M.notifyWalk(reason .. " · trying another route")
+    return tempTimer(0, function() if M.trip == trip then M.tripContinue() end end)
+  end
   if walk.skipPreparation and M.mapRoom == leg.from and M.savedExitPreparation(leg.from, leg.cmd) then
     local trip = M.trip
     M.dirWalk = nil
@@ -26963,6 +27013,16 @@ function M.legStart(leg, T)
     end
     return M.walkDirs({leg.cmd}, cont, leg.to, leg, open)
   elseif k == "step" then
+    local crossing = leg.cmd:match("^oven%-cross:(%a+)$")
+    if crossing then
+      local check = { from = leg.from, to = leg.to, cmd = crossing, crossing = leg.cmd }
+      local info = M.gmcpGet("room.info")
+      local exits = type(info) == "table" and tonumber(info.num) == leg.from and info.exits
+      if type(exits) ~= "table" or tonumber(exits[crossing]) ~= leg.to then
+        return M.routeBarrierRefused({barrier = check}, "the local crossing is unavailable")
+      end
+      return M.walkDirs({crossing}, cont, leg.to, check, true)
+    end
     local dir, secure = M.homeExitCommand(leg.cmd)
     if not secure then return M.walkDirs({ dir or leg.cmd }, cont, leg.to) end
     local back = M.DIR_OPP[dir]

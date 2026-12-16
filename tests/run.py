@@ -9664,6 +9664,16 @@ def realty_where_is_exit_first():
     eq(o.ev("QCMD"), None, "in the town: no where is exit - out by the gate planned")
     assert "e" in list(o.ev("SENT").values())[2:], list(o.ev("SENT").values())
 
+    o.lua("""QCMD, SENT, sbo.walk, sbo.dirWalk = nil, {}, nil, nil
+      roomLocked = function() return false end
+      hasExitLock = function() return false end
+      sbo.mapRoom = 1; gmcp.room.info = {num="1", wilds="false"}
+      local plan = sbo.routeSnapshotDecode("route 0.8 0 0|Walk 1 3 2 0 0.8 0 0 - 2:65 3:73", {}, 1, {3})
+      assert(plan and plan.mapped)
+      sbo.tripStart({3}, nil, nil, nil, nil, plan)
+      assert(QCMD == nil and SENT[1] == "e")
+    """)
+
 
 def plain(text):
     # (Oven's colour tags taken out: what's read)
@@ -10979,6 +10989,47 @@ def npk_default_recall_routes_via_main_street():
       assert(resumed)
       assert(sbo.recallOptions(29940, trip.used)[1].from == 29930)
       assert(#sbo.recallOptions(29940, {defaultrecall=true}) == 0)
+    """)
+
+
+@test
+def recall_can_leave_an_npk_area_before_teleporting():
+    o = Oven()
+    o.lua("""
+      local rooms = {[500] = {s=501}, [501] = {}}
+      for room = 101, 116 do rooms[room] = {s=room+1} end
+      rooms[117] = {s=3573738}
+      MAPSTUB(rooms)
+      getRoomArea = function(id) return id >= 101 and id <= 117 and 7 or 8 end
+      sbo.allGates = function() return {{room=117, wild=3573738, out="s"}} end
+      sbo.roomFlagsOf = function(id) return {tags={id <= 117 and "NPK" or "safe"}} end
+      sbo.mapRoom, sbo.characterName = 101, "softbuns"
+      gmcp.room = {info={num="101", flags="NPK"}}
+      sbo.recallListLines({"[1 ] Nearest recall point (Maldra Keep)",
+        "[2 ] Player-home (Rune Home)", '* Your default recall point is: #2: "Rune Home".'})
+      sbo.rememberRecallPoint("defaultrecall", sbo.recallReading.default, 500)
+      sbo.noteHomeExit({num=500, home={type="player-home"}, exits={s=501}}, {num=501}, {room=500, dir="south"})
+      local options = sbo.recallOptions(101, {})
+      assert(#options == 1 and options[1].from == 3573738 and options[1].to == 500)
+      assert(#sbo.recallOptions(101, {["defaultrecall:3573738"]=true}) == 0)
+    """)
+
+
+@test
+def a_refused_conditional_crossing_is_excluded_for_the_trip():
+    o = Oven()
+    o.lua("""
+      sbo.mapRoom, sbo.trip = 62191, {used={}, targets={62036}, rest={}}
+      gmcp.room = {info={num="62191", exits={w="62406"}}}
+      sbo.sendOwn = function(command) SENT = command end
+      sbo.tripContinue = function() REPLANNED = true end
+      sbo.legStart({kind="step", cmd="oven-cross:w", from=62191, to=62406}, sbo.trip)
+      assert(SENT == "w" and sbo.dirWalk.expected == 62406)
+      line = "You try to grapple across, but lack of skill with the tool hampers your progress."
+      sbo.onLine()
+      assert(sbo.trip.used["exit:62191:oven-cross:w"] and not sbo.trip.rest and not sbo.dirWalk)
+      runTimers()
+      assert(REPLANNED)
     """)
 
 
