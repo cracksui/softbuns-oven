@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.324"
+M.version = "1.99.325"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -23388,8 +23388,13 @@ function M.goToNow(...)
   return M.runRouteJob(M.goToInner, ...)
 end
 
--- The Garden is reached by two timed teleports beyond the hidden exit at the Peak.
+-- Verified approaches to quest rooms beyond an unrecorded or manual transition.
 M.manualApproaches = {
+  [17271] = {
+    room = 17262, name = "Central Chamber of the Elements",
+    warning = "Partial route: stops in Dungeon Deceit at #17262. Wait for the teleport. "
+      .. "If it lands at #17267, go north three times, then down."
+  },
   [73313] = {
     room = 73290, name = "The Garden of Paradise",
     warning = "Partial route: stops at At the Peak (#73290). The rest crosses CPK. "
