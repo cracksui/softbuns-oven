@@ -541,6 +541,8 @@ impl Planner {
             .chain(request.dynamic.iter().flat_map(|leg| [leg.from, leg.to])));
         let mut graph = self.graph(request);
         let mut bridged = false;
+        let mut checked_final_walks = false;
+        let mut baseline = None;
         for _ in 0..32 {
             let forward = graph.reachable([request.here], false);
             if !request.targets.iter().any(|id| forward.contains(id)) && !bridged {
@@ -586,10 +588,40 @@ impl Planner {
                 }
             }
             if !changed {
+                let limit = weight.seconds + weight.fare_delay;
+                if !checked_final_walks && limit > (SHORT + 1) as f64 * WALK_SECONDS
+                    && request.targets.iter().any(|id| self.map.wilds.contains_key(id))
+                {
+                    checked_final_walks = true;
+                    let times = graph.minimum_times(request.here, limit);
+                    let mut walks = Vec::new();
+                    for &to in &request.targets {
+                        let Some(goal) = self.map.wilds.get(&to) else { continue };
+                        for &from in &graph.wild {
+                            let Some(&time) = times.get(&from) else { continue };
+                            if request.excluded.wild.contains(&(from, to)) { continue; }
+                            if let Some(n) = self.map.wilds[&from].distance(*goal).filter(|n| (SHORT + 1..=LONG).contains(n)) {
+                                let estimate = time + n as f64 * WALK_SECONDS;
+                                if estimate < limit { walks.push((estimate, from, to, n)); }
+                            }
+                        }
+                    }
+                    walks.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)).then_with(|| a.2.cmp(&b.2)));
+                    let mut added = false;
+                    for (estimate, from, to, n) in walks.into_iter().take(BRIDGES) {
+                        let mut leg = Leg::new(from, to, Kind::Wild, n, 0.0, 0.0);
+                        self.verify(&mut leg, LONG);
+                        if leg.stamina.is_finite() && estimate + leg.seconds - n as f64 * WALK_SECONDS < limit {
+                            graph.add(leg);
+                            added = true;
+                        }
+                    }
+                    if added { baseline = Some((path, weight)); continue; }
+                }
                 return Some((path.into_iter().map(|id| graph.legs[id].clone()).collect(), weight));
             }
         }
-        None
+        baseline.map(|(path, weight)| (path.into_iter().map(|id| graph.legs[id].clone()).collect(), weight))
     }
 }
 
@@ -725,6 +757,24 @@ impl Graph {
             }
         }
         seen
+    }
+
+    fn minimum_times(&self, start: Room, limit: f64) -> HashMap<Room, f64> {
+        let mut times = HashMap::from([(start, 0.0)]);
+        let mut pending = BinaryHeap::from([QueueEntry { id: start as usize, weight: Weight::default() }]);
+        while let Some(QueueEntry { id, weight }) = pending.pop() {
+            let room = id as Room;
+            if weight.seconds > times[&room] { continue; }
+            for &leg in self.out.get(&room).into_iter().flatten() {
+                let leg = &self.legs[leg];
+                if !leg.stamina.is_finite() { continue; }
+                let seconds = weight.seconds + leg.seconds + leg.fare_delay;
+                if seconds >= limit || times.get(&leg.to).is_some_and(|&time| seconds >= time) { continue; }
+                times.insert(leg.to, seconds);
+                pending.push(QueueEntry { id: leg.to as usize, weight: Weight { seconds, ..Weight::default() } });
+            }
+        }
+        times
     }
 
     fn rank(&self, request: &Request, budget: Option<f64>) -> Option<(Vec<usize>, Weight)> {
@@ -1138,6 +1188,33 @@ mod tests {
         let mut leg = Leg::new(2, 1, Kind::Wild, 7, 0.0, 0.0);
         planner.verify(&mut leg, SHORT);
         assert!(!leg.stamina.is_finite());
+    }
+
+    #[test]
+    fn checks_a_faster_long_final_walk_when_a_short_leg_already_reaches_the_goal() {
+        let grid = Grid {
+            width: 301, height: 1, costs: vec![1.0; 301],
+            blocked: vec![0; 301], palette: None,
+        };
+        let mut planner = Planner {
+            map: MapSnapshot::default(),
+            grids: HashMap::from([(1, (grid, Search::new(301)))]),
+            roads: HashMap::new(),
+            terrain_flags: HashMap::new(),
+            ranges: Vec::new(),
+        };
+        for (room, x) in [(3, 300), (4, 130), (5, 280)] {
+            planner.map.wilds.insert(room, Position { map: 1, x, y: 0 });
+        }
+        planner.map.services.push(Leg::new(1, 4, Kind::Ride, 0, 0.0, 12.0));
+        planner.map.services.push(Leg::new(1, 5, Kind::Ride, 0, 0.0, 75.0));
+        let mut req = request();
+        let (legs, weight) = planner.plan(&req).unwrap();
+        assert_eq!((legs[0].to, legs[1].steps, weight.seconds), (4, 170, 80.0));
+
+        req.excluded.wild.insert((4, 3));
+        let (legs, weight) = planner.plan(&req).unwrap();
+        assert_eq!((legs[0].to, legs[1].steps, weight.seconds), (5, 20, 83.0));
     }
 
     #[test]
