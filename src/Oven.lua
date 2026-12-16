@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.321"
+M.version = "1.99.322"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -19151,7 +19151,27 @@ function M.renderCrystalScroll(clue, out, mapErrors)
   local label = x and string.format("X · %s [%d, %d]", mapName, x, y)
     or (match and "Aligned to the world map"
       or (next(pending) and reason or "Location unresolved · " .. (reason or "No confident match")))
-  out[#out + 1] = { { x and C.title or C.dim, label } }
+  local destination = { { x and C.title or C.dim, label } }
+  if x then
+    local room = M.cellRoom(match.map, x, y)
+    if not room then
+      local file = M.worldFileFor(match.map)
+      for name in pairs(W().offsets or {}) do
+        if M.worldFileFor(name) == file then
+          local mapped = M.cellRoom(name, x, y)
+          if room and mapped ~= room then room = nil; break end
+          room = mapped or room
+        end
+      end
+    end
+    if room then
+      destination[#destination + 1] = { C.slot, "  Go ▸", hint = "Plan a route to the crystal",
+        action = function() M.command("go " .. room) end }
+    else
+      destination[#destination + 1] = { C.dim, " · Travel coordinates unavailable" }
+    end
+  end
+  out[#out + 1] = destination
   local marker = { 255, 105, 85 }
   -- Defaults from the game's scroll for terrain that the minimap has yet to report.
   local defaults = {

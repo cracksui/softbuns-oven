@@ -6528,7 +6528,7 @@ def crystal_scroll_aligns_terrain_and_preserves_an_unresolved_clue():
 
     output, _ = o.sbo.format("item", "map", o.L.table_from(lines), 96, None, False, False)
     plain = text(output)
-    assert "X · Alyria [22, 11]" in plain, plain
+    assert "X · Alyria [22, 11]  Go ▸" in plain, plain
     eq(plain[-9], world[7][13:38], "masked edges filled from the aligned map")
     eq(plain[-7], world[9][13:38], "one-column row shift corrected")
     assert any(seg[2] == "X" and seg[1][1] == 255 for key, seg in output[len(output)-4].items() if isinstance(key, int))
@@ -6545,7 +6545,18 @@ def crystal_scroll_aligns_terrain_and_preserves_an_unresolved_clue():
       sbo.finish("prompt"); runTimers()""")
     eq(o.ev("sbo.tabOn"), "crystal", "reading the scroll opens the Crystal Map tab")
     assert o.ev("sbo.crystalPg.container == sbo.tabPages.crystal")
-    assert "X · Alyria [22, 11]" in text(o.sbo.crystalLines)
+    assert "X · Alyria [22, 11]  Go ▸" in text(o.sbo.crystalLines)
+    o.lua("""sbo.command = function(command) CRYSTAL_GO = command end
+      sbo.crystalLines[2][2].action()""")
+    eq(o.ev("CRYSTAL_GO"), "go 1061461", "link routes to X from the displayed scroll")
+    second_scroll = list(lines)
+    second_scroll[6] = world[11][13:25] + "X" + world[11][26:38]
+    o.L.globals().SCROLL_LINES = o.L.table_from(second_scroll)
+    o.lua("""sbo.onSend(nil, "l map")
+      sbo.cap.plain = SCROLL_LINES; sbo.cap.decho = SCROLL_LINES
+      sbo.finish("prompt"); runTimers()
+      sbo.crystalLines[2][2].action()""")
+    eq(o.ev("CRYSTAL_GO"), "go 1061464", "new scroll replaces the old destination")
     assert all(line.fixedWidth is None for line in o.ev("sbo.viewHist[#sbo.viewHist].lines").values())
 
     o.lua("""sbo.cfg.world = {pal = {aabbcc = {sc = {["#"] = {["31,42,53"] = 3}}}}}
@@ -6558,6 +6569,7 @@ def crystal_scroll_aligns_terrain_and_preserves_an_unresolved_clue():
     output, _, _ = o.sbo.renderItem(it, 96, None)
     plain = text(output)
     assert "Location unresolved · Multiple plausible locations" in plain, plain
+    assert all("Go ▸" not in line for line in plain)
     eq(plain[-9:], rows, "ambiguous clue keeps original terrain and X")
     colors = [tuple(seg[1].values()) for i in range(len(output) - 8, len(output) + 1)
               for key, seg in output[i].items() if isinstance(key, int) and "#" in seg[2]]
