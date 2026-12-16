@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.325"
+M.version = "1.99.326"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -18979,7 +18979,7 @@ local function crystalAnchors(rows)
         for i = 2, #text do
           if text:byte(i) ~= text:byte(i - 1) then changes = changes + 1 end
         end
-        if changes >= 2 and (not best or changes > best.changes) then
+        if changes >= 1 and (not best or changes > best.changes) then
           best = { x = x, y = y, text = text, changes = changes }
         end
       end
@@ -18990,37 +18990,44 @@ local function crystalAnchors(rows)
 end
 
 local function crystalCandidates(rows, anchors, width, height, bounds)
-  local candidates = {}
+  local candidates, searched = {}, 0
+  local stride = #rows[1] + 1
+  local hitLimit = 4096
   for _, anchor in ipairs(anchors) do
     local hits = {}
     for y = bounds[2], math.min(bounds[4], #rows - height + 1) do
       local row = rows[y + anchor.y - 1]
       local at = bounds[1] + anchor.x - 1
-      while #hits <= 96 do
+      while #hits <= hitLimit do
         local found = row:find(anchor.text, at, true)
         if not found then break end
         local x = found - anchor.x + 1
         if x > bounds[3] or x + width - 1 > #row then break end
-        hits[#hits + 1] = { x = x, y = y }
+        hits[#hits + 1] = y * stride + x
         at = found + 1
       end
-      if #hits > 96 then break end
+      if #hits > hitLimit then break end
     end
-    if #hits <= 96 then
-      for _, hit in ipairs(hits) do
-        local key = hit.y * (#rows[1] + 1) + hit.x
-        candidates[key] = candidates[key] or hit
-        local candidate = candidates[key]
-        candidate.votes = (candidate.votes or 0) + 1
-      end
+    if #hits <= hitLimit then
+      searched = searched + 1
+      for _, key in ipairs(hits) do candidates[key] = (candidates[key] or 0) + 1 end
     end
   end
-  return candidates
+  local ranked = {}
+  for key, votes in pairs(candidates) do
+    if votes >= 2 then ranked[#ranked + 1] = { x = key % stride, y = math.floor(key / stride), votes = votes } end
+  end
+  table.sort(ranked, function(a, b)
+    if a.votes ~= b.votes then return a.votes > b.votes end
+    if a.y ~= b.y then return a.y < b.y end
+    return a.x < b.x
+  end)
+  return ranked, searched
 end
 
 function M.matchCrystalScroll(clue)
   local width, anchors, known = 0, crystalAnchors(clue.rows), 0
-  local mask, glyphCounts = {}, {}
+  local mask, glyphCounts, patterns = {}, {}, {}
   for y, row in ipairs(clue.rows) do
     width = math.max(width, #row)
     local cells = {}
@@ -19032,6 +19039,11 @@ function M.matchCrystalScroll(clue)
       end
     end
     mask[y] = cells
+    patterns[y] = "^" .. row:gsub(".", function(symbol)
+      if symbol == " " or symbol == "?" or symbol == "X" then return "." end
+      if symbol:match("%p") then return "%" .. symbol end
+      return symbol
+    end)
     known = known + #cells
   end
   if known < 30 or #anchors < 2 then return nil, "Not enough distinctive terrain" end
@@ -19064,6 +19076,8 @@ function M.matchCrystalScroll(clue)
 
   local function search(useHint)
     local best, runner, coverage = nil, 0, 0
+    local exact, exactMatches
+    exactMatches = 0
     local missing = {}
     for _, file in ipairs(M.WORLD_FILES) do
       local region = regions[file.file]
@@ -19083,14 +19097,30 @@ function M.matchCrystalScroll(clue)
             if not img.crystalGlyphs or img.crystalGlyphs[glyph] then supported = supported + n end
           end
           coverage = math.max(coverage, supported)
-          for _, candidate in pairs(crystalCandidates(rows, anchors, width, #clue.rows, bounds)) do
-            if candidate.votes >= 2 then
+          local candidates, searched = crystalCandidates(rows, anchors, width, #clue.rows, bounds)
+          for _, candidate in ipairs(candidates) do
+            if candidate.votes ~= searched then break end
+            local x, y = candidate.x, candidate.y
+            local shifts = {}
+            for j, pattern in ipairs(patterns) do
+              if not rows[y + j - 1]:find(pattern, x) then break end
+              shifts[j] = 0
+            end
+            if #shifts == #patterns then
+              exactMatches = exactMatches + 1
+              exact = { x = x, y = y, score = known, rows = rows, shifts = shifts, map = img.name, image = img, width = width }
+            end
+          end
+          if exactMatches == 0 then
+            local limit = 96
+            local cutoff = candidates[limit + 1] and candidates[limit + 1].votes or 0
+            for _, candidate in ipairs(candidates) do
+              if candidate.votes <= cutoff then break end
               local x, y, score = candidate.x, candidate.y, 0
               local shifts = {}
               for j = 1, #clue.rows do
                 local line = rows[y + j - 1]
-                local equal = rowScore(line, j, x)
-                local most, shift = equal, 0
+                local most, shift = rowScore(line, j, x), 0
                 for _, dx in ipairs({ -1, 1, -2, 2 }) do
                   if x + dx > 0 and x + dx + width - 1 <= img.w then
                     local shifted = rowScore(line, j, x + dx) - 3
@@ -19110,6 +19140,8 @@ function M.matchCrystalScroll(clue)
         end
       end
     end
+    if exactMatches == 1 then return exact end
+    if exactMatches > 1 then return nil, "Multiple plausible locations", missing end
     if best and best.score >= known * 0.84 then
       if best.score - runner >= math.max(6, known * 0.06) then return best end
       return nil, "Multiple plausible locations", missing

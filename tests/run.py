@@ -6577,6 +6577,30 @@ def crystal_scroll_aligns_terrain_and_preserves_an_unresolved_clue():
 
 
 @test
+def crystal_scroll_combines_coastline_rows_with_sparse_forest_tiles():
+    o = Oven()
+    shoreline = [9, 12, 10, 14, 11, 16, 13, 15, 8]
+    terrain = ['"' * edge + "~" * (32 - edge) for edge in shoreline]
+    terrain[-1] = terrain[-1][:3] + "*" + terrain[-1][4:]
+    clue = list(terrain)
+    clue[4] = clue[4][:18] + "X" + clue[4][19:]
+    clue[5] = "  " + clue[5][2:-2]
+    clue[7] = clue[7][:6] + "?" + clue[7][7:]
+    decoy = list(terrain)
+    decoy[-1] = decoy[-1].replace("*", '"')
+    world = ["^" * 40] * 2 + ["^^" + row + "^^^^^^" for row in terrain]
+    world += ["^" * 40] + ["^^" + row + "^^^^^^" for row in decoy]
+    o.L.globals().TERRAIN = o.L.table_from(world)
+    o.lua("""sbo.worldImage = function(name)
+      if name == "alyria" then return {name=name, w=40, h=#TERRAIN, crystalRows=TERRAIN} end
+    end""")
+    clue = o.L.table_from({"area": "Western Sepharia", "rows": o.L.table_from(clue)})
+    match = o.sbo.matchCrystalScroll(clue)
+    assert match, "the candidate must match the coastline and the sparse forest together"
+    eq((match.x, match.y), (3, 3))
+
+
+@test
 def crystal_scroll_downloads_world_map_and_uses_the_shared_palette():
     import random
 
