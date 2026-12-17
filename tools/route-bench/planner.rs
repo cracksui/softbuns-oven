@@ -569,10 +569,11 @@ impl Planner {
                     if leg.stamina.is_finite() { graph.add(leg); }
                 }
             }
-            let (path, weight) = graph.rank(request, request.budget)
-                .or_else(|| request.budget.and_then(|_| graph.rank(request, None)))?;
+            let mode = if baseline.is_some() { RankMode::Fastest } else { RankMode::FirstRoute };
+            let Some((path, weight)) = graph.best_route(request, mode) else { break };
             let mut changed = false;
-            for &id in &path {
+            // Start with the approach to the destination.
+            for &id in path.iter().rev() {
                 if graph.legs[id].verify {
                     let leg = &mut graph.legs[id];
                     if leg.kind == Kind::Run {
@@ -593,6 +594,10 @@ impl Planner {
                 }
             }
             if !changed {
+                if baseline.is_none() {
+                    baseline = Some((path, weight));
+                    continue;
+                }
                 let limit = weight.seconds + weight.fare_delay;
                 if !checked_final_walks && limit > (SHORT + 1) as f64 * WALK_SECONDS
                     && request.targets.iter().any(|id| self.map.wilds.contains_key(id))
@@ -626,7 +631,8 @@ impl Planner {
                 return Some((path.into_iter().map(|id| graph.legs[id].clone()).collect(), weight));
             }
         }
-        baseline.map(|(path, weight)| (path.into_iter().map(|id| graph.legs[id].clone()).collect(), weight))
+        graph.best_route(request, RankMode::Verified).or(baseline)
+            .map(|(path, weight)| (path.into_iter().map(|id| graph.legs[id].clone()).collect(), weight))
     }
 }
 
@@ -683,11 +689,13 @@ struct Weight {
     fare: f64,
     fare_delay: f64,
     available: f64,
+    unchecked_legs: usize,
 }
 
 impl Weight {
     fn compare(self, other: Self) -> Ordering {
-        (self.seconds + self.fare_delay).total_cmp(&(other.seconds + other.fare_delay))
+        self.unchecked_legs.cmp(&other.unchecked_legs)
+            .then_with(|| (self.seconds + self.fare_delay).total_cmp(&(other.seconds + other.fare_delay)))
             .then(self.stamina.total_cmp(&other.stamina))
             .then(self.fare.total_cmp(&other.fare))
     }
@@ -714,7 +722,7 @@ impl Weight {
             (self.available, rest)
         };
         Self { stamina, seconds: self.seconds + leg.seconds + rest, fare: self.fare + leg.fare,
-            fare_delay: self.fare_delay + leg.fare_delay, available }
+            fare_delay: self.fare_delay + leg.fare_delay, available, unchecked_legs: self.unchecked_legs }
     }
 
 }
@@ -737,6 +745,13 @@ impl PartialEq for QueueEntry {
     fn eq(&self, other: &Self) -> bool { self.cmp(other) == Ordering::Equal }
 }
 impl Eq for QueueEntry {}
+
+#[derive(Clone, Copy, PartialEq)]
+enum RankMode {
+    FirstRoute,
+    Fastest,
+    Verified,
+}
 
 impl Graph {
     fn add(&mut self, leg: Leg) {
@@ -782,7 +797,12 @@ impl Graph {
         times
     }
 
-    fn rank(&self, request: &Request, budget: Option<f64>) -> Option<(Vec<usize>, Weight)> {
+    fn best_route(&self, request: &Request, mode: RankMode) -> Option<(Vec<usize>, Weight)> {
+        self.rank(request, request.budget, mode)
+            .or_else(|| request.budget.and_then(|_| self.rank(request, None, mode)))
+    }
+
+    fn rank(&self, request: &Request, budget: Option<f64>, mode: RankMode) -> Option<(Vec<usize>, Weight)> {
         struct Label {
             room: Room,
             weight: Weight,
@@ -809,8 +829,9 @@ impl Graph {
             }
             for &id in self.out.get(&room).into_iter().flatten() {
                 let leg = &self.legs[id];
-                if !leg.stamina.is_finite() { continue; }
-                let weight = entry.weight.add(leg, request);
+                if !leg.stamina.is_finite() || (mode == RankMode::Verified && leg.verify) { continue; }
+                let mut weight = entry.weight.add(leg, request);
+                if mode == RankMode::FirstRoute && leg.verify { weight.unchecked_legs += 1; }
                 if budget.is_some_and(|gold| weight.fare > gold) { continue; }
                 let seen = known.entry(leg.to).or_default();
                 if seen.iter().any(|&i| labels[i].weight.dominates(weight, budget, request)) { continue; }
@@ -1067,8 +1088,8 @@ mod tests {
         graph.add(ride);
 
         let req = request();
-        assert_eq!(graph.rank(&req, Some(24.0)).unwrap().0, [0, 1]);
-        assert_eq!(graph.rank(&req, Some(25.0)).unwrap().0, [2]);
+        assert_eq!(graph.rank(&req, Some(24.0), RankMode::Fastest).unwrap().0, [0, 1]);
+        assert_eq!(graph.rank(&req, Some(25.0), RankMode::Fastest).unwrap().0, [2]);
     }
 
     #[test]
@@ -1078,9 +1099,9 @@ mod tests {
         graph.add(Leg::new(1, 3, Kind::Ride, 0, 0.0, 8.0));
         let mut req = request();
         req.stamina = Some(20.0);
-        assert_eq!(graph.rank(&req, None).unwrap().0, [1]);
+        assert_eq!(graph.rank(&req, None, RankMode::Fastest).unwrap().0, [1]);
         req.stamina = Some(71.0);
-        assert_eq!(graph.rank(&req, None).unwrap().0, [0]);
+        assert_eq!(graph.rank(&req, None, RankMode::Fastest).unwrap().0, [0]);
     }
 
     #[test]
@@ -1113,7 +1134,7 @@ mod tests {
         let mut req = request();
         req.stamina = Some(1.0);
         req.recovery = Some(StaminaRecovery { passive: 18.0, maximum: 1400.0, walk_cost: 0.0 });
-        assert_eq!(graph.rank(&req, None).unwrap().0, [0]);
+        assert_eq!(graph.rank(&req, None, RankMode::Fastest).unwrap().0, [0]);
     }
 
     #[test]
@@ -1193,6 +1214,32 @@ mod tests {
         let mut leg = Leg::new(2, 1, Kind::Wild, 7, 0.0, 0.0);
         planner.verify(&mut leg, SHORT);
         assert!(!leg.stamina.is_finite());
+    }
+
+    #[test]
+    fn keeps_a_verified_route_after_checking_many_unusable_shortcuts() {
+        let mut costs = vec![1.0; 101];
+        costs[50] = 0.0;
+        let grid = Grid {
+            width: 101, height: 1, costs, blocked: vec![0; 101], palette: None,
+        };
+        let mut planner = Planner {
+            map: MapSnapshot::default(),
+            grids: HashMap::from([(1, (grid, Search::new(101)))]),
+            roads: HashMap::new(),
+            terrain_flags: HashMap::new(),
+            ranges: Vec::new(),
+        };
+        planner.map.wilds.insert(3, Position { map: 1, x: 100, y: 0 });
+        planner.map.services.push(Leg::new(1, 3, Kind::Ride, 0, 0.0, 90.0));
+        for x in 1..=40 {
+            let room = 2000 + x as Room;
+            planner.map.wilds.insert(room, Position { map: 1, x, y: 0 });
+            planner.map.services.push(Leg::new(1, room, Kind::Ride, 0, 0.0, 1.0));
+        }
+        let (legs, weight) = planner.plan(&request()).unwrap();
+        assert_eq!((legs.len(), legs[0].kind, legs[0].to, weight.seconds), (1, Kind::Ride, 3, 90.0));
+        assert!(legs.iter().all(|leg| !leg.verify));
     }
 
     #[test]
