@@ -4950,12 +4950,17 @@ def trip_stamina():
     o.set_gmcp("char.vitals", "{ st = 10 }")
     o.lua("sbo.trip = { target = 5, used = {}, legs = 1 }; sbo.legStart({ kind = 'run', name = 'sigil', from = 9, to = 2, rooms = 200 }, sbo.trip)")
     eq(o.ev("RAN"), "sigil", "not known: goes")
+    o.lua("""RAN = nil; SENT = {}
+      sbo.trip = { target = 5, used = { afterDefaultRecall = true }, legs = 1 }
+      sbo.legStart(RUNLEG, sbo.trip)""")
+    eq((o.ev("RAN"), len(o.ev("SENT") or {})), ("sigil", 0), "after recall: run immediately at low stamina")
     # cut short by exhaustion mid-run: rest, then plan on
     o.lua("""CONT = 0; sbo.tripContinue = function() CONT = CONT + 1 end; SENT = {}
-      sbo.trip = { target = 5, used = {}, legs = 1 }; sbo.mapRoom = 3
+      sbo.trip = { target = 5, used = { afterDefaultRecall = true }, legs = 1 }; sbo.mapRoom = 3
       sbo.running = { name = 'sigil', target = 5, started = true, trip = sbo.trip, exhausted = true }
       sbo.runStopped(false)""")
     eq(list(o.ev("SENT").values()), ["rest"], "exhausted: rest")
+    assert not o.ev("sbo.trip.used.afterDefaultRecall")
     o.set_gmcp("char.vitals", "{ st = 950 }")
     o.L.execute("runTimers()")
     eq((list(o.ev("SENT").values()), o.ev("CONT")), (["rest", "stand"], 1), "rested: on from here")
@@ -12092,9 +12097,7 @@ def route_eta_learns_stationary_stamina_recovery():
       sbo.stObserveRecovery()
       local model = sbo.routeRecovery()
       assert(model.passive == 18 and model.walkCost == 2)
-      local left, rest = sbo.routeLegRecovery(model, 1000, {kind="defaultrecall", recallPoint={home=true}})
-      assert(left == 1 and rest == 0)
-      left, rest = sbo.routeLegRecovery(model, left, {kind="walk", n=6, cost=30, seconds=4})
+      local left, rest = sbo.routeLegRecovery(model, 1, {kind="walk", n=6, cost=30, seconds=4})
       assert(left == 94 and math.abs(rest - 33/18) < 0.001)
       sbo.runNeed = function() return 86 end
       left, rest = sbo.routeLegRecovery(model, left, {kind="run", cost=65, seconds=9})

@@ -660,9 +660,6 @@ impl StaminaRecovery {
     fn rest_rate(self) -> f64 { self.passive.max(REST_RATE) }
 
     fn apply(self, leg: &Leg, available: f64) -> (f64, f64) {
-        if leg.kind == Kind::Recall && leg.command == "default-home" {
-            return (1.0, 0.0);
-        }
         let need = match leg.kind {
             Kind::Walk if self.walk_cost > 0.0 => (leg.steps as f64 * self.walk_cost * 1.15).ceil() + 20.0,
             Kind::Wild => (leg.stamina * 1.15).ceil() + 20.0,
@@ -690,6 +687,7 @@ struct Weight {
     fare_delay: f64,
     available: f64,
     unchecked_legs: usize,
+    after_recall: bool,
 }
 
 impl Weight {
@@ -704,6 +702,8 @@ impl Weight {
         if self.compare(other) == Ordering::Greater || (budget.is_some() && self.fare > other.fare) {
             return false;
         }
+        if self.after_recall { return true; }
+        if other.after_recall { return false; }
         if let Some(model) = request.recovery {
             // A slower return to this room solely to regenerate cannot beat resting in place.
             let elapsed = (other.seconds - self.seconds).max(0.0);
@@ -715,14 +715,18 @@ impl Weight {
 
     fn add(self, leg: &Leg, request: &Request) -> Self {
         let stamina = self.stamina + leg.stamina;
-        let (available, rest) = if let Some(model) = request.recovery {
+        let after_recall = self.after_recall
+            || (leg.kind == Kind::Recall && matches!(leg.command.as_str(), "default" | "default-home"));
+        let (available, rest) = if after_recall {
+            (self.available, 0.0)
+        } else if let Some(model) = request.recovery {
             model.apply(leg, self.available)
         } else {
             let rest = request.stamina.map_or(0.0, |s| ((stamina - s).max(0.0) - (self.stamina - s).max(0.0)) / REST_RATE);
             (self.available, rest)
         };
         Self { stamina, seconds: self.seconds + leg.seconds + rest, fare: self.fare + leg.fare,
-            fare_delay: self.fare_delay + leg.fare_delay, available, unchecked_legs: self.unchecked_legs }
+            fare_delay: self.fare_delay + leg.fare_delay, available, unchecked_legs: self.unchecked_legs, after_recall }
     }
 
 }
@@ -1105,22 +1109,21 @@ mod tests {
     }
 
     #[test]
-    fn charges_rest_only_when_stamina_is_short_at_the_start_of_a_guarded_leg() {
-        let model = StaminaRecovery { passive: 18.0, maximum: 1400.0, walk_cost: 0.0 };
+    fn default_recall_skips_preemptive_rest_for_later_legs() {
         let mut req = request();
-        req.recovery = Some(model);
+        req.recovery = Some(StaminaRecovery { passive: 5.0, maximum: 1400.0, walk_cost: 4.0 });
         let mut recall = Leg::new(1, 2, Kind::Recall, 0, 0.0, 3.0);
-        recall.command = "default-home".into();
-        let walk = Leg::new(2, 3, Kind::Walk, 12, 30.0, 7.0);
+        let walk = Leg::new(2, 3, Kind::Walk, 12, 48.0, 7.0);
         let mut run = Leg::new(3, 4, Kind::Run, 84, 70.0, 9.0);
         run.rest_need = Some(90.0);
-        let start = Weight { available: 1200.0, ..Weight::default() };
-        let landed = start.add(&recall, &req);
-        assert_eq!(landed.available, 1.0);
-        let ready = landed.add(&walk, &req);
-        assert_eq!(ready.available, 97.0);
-        assert_eq!(ready.add(&run, &req).seconds, 19.0);
-        assert!((landed.add(&run, &req).seconds - (12.0 + 89.0 / 18.0)).abs() < 1e-9);
+        let start = Weight { available: 1.0, ..Weight::default() };
+        assert!(start.add(&walk, &req).add(&run, &req).seconds > 16.0);
+        for command in ["default", "default-home"] {
+            recall.command = command.into();
+            let landed = start.add(&recall, &req);
+            assert!(landed.after_recall);
+            assert_eq!(landed.add(&walk, &req).add(&run, &req).seconds, 19.0);
+        }
     }
 
     #[test]

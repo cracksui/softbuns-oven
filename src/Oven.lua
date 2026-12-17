@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.328"
+M.version = "1.99.329"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -17486,6 +17486,9 @@ function M.onRoom()
         end)
       end
     end
+    if P.trip and M.trip == P.trip and P.kind == "defaultrecall" then
+      P.trip.used.afterDefaultRecall = true
+    end
     if P.done then tempTimer(1, function() pcall(P.done) end) end
   end
   if M.dirWalk and M.dirWalk.at ~= id then
@@ -17899,12 +17902,14 @@ function M.dirWalkStep()
   if M.trip and W.expected and M.roomOpenOcean(W.expected) then
     return M.stopOceanWalk("sbo go", M.mapRoom, W.expected, d, M.trip.targets)
   end
-  local need = W.shore ~= W.i and M.shoreNeed(W)
+  local afterRecall = M.trip and M.trip.used and M.trip.used.afterDefaultRecall
+  local need = not afterRecall and W.shore ~= W.i and M.shoreNeed(W)
   if need and M.stNow() and M.stNow() < math.min(need, M.stMax() or need) then
     W.shore = W.i
     return M.stRest(need, function() if M.dirWalk == W then M.dirWalkStep() end end, "on the shore before the water")
   end
-  local low, inWater = M.walkStepShort(W)
+  local low, inWater
+  if not afterRecall then low, inWater = M.walkStepShort(W) end
   if low then
     return M.stRest(low, function() if M.dirWalk == W then M.dirWalkStep() end end,
       inWater and "in the water: not enough stamina for the next step" or "not enough stamina for the next step")
@@ -21965,6 +21970,7 @@ function M.runStopped(atSign)
     if R.exhausted and here ~= R.target and not reachedGate then
       -- out of stamina: rest until there's enough to go on, then plan on from here (go.rest off: just plan on)
       local T = M.trip
+      T.used.afterDefaultRecall = nil
       if M.cfg.tripRest == false then return tempTimer(0.5, function() if M.trip == T then M.tripContinue() end end) end
       return M.stRest(M.stMax() and math.floor(M.stMax() * 0.9) or nil, function() if M.trip == T then M.tripContinue() end end,
         "- out of stamina partway through the run")
@@ -23109,7 +23115,7 @@ function M.routeSnapshotPlan(here, targets, used, stats, retried)
   local typical = M.terrainTypical(a, b)
   local entry = a["@run:paved road"] or b["@run:paved road"] or a["@run"] or b["@run"]
   local runSt = math.max(M.RUN_ST_FLOOR, (entry and (entry.n or 0) >= 2) and entry.avg or typical * 0.15)
-  local recovery = M.routeRecovery()
+  local recovery = not used.afterDefaultRecall and M.routeRecovery()
   local stamina = recovery and recovery.stamina or -1
   local words = {here, stamina, M.travelFunds() or -1, string.format("%.17g", typical), string.format("%.17g", runSt)}
   for _, target in ipairs(targets) do words[#words + 1] = target end
@@ -26218,7 +26224,7 @@ function M.planTrip(here, targets, used, trace, stats, memo)
   end
   -- Verify the walks on the best candidate and rerank it with measured steps and terrain costs.
   local G, dry = {}, {}
-  local recovery = M.routeRecovery()
+  local recovery = not used.afterDefaultRecall and M.routeRecovery()
   local function search(budget)
     local started = stats and now()
     local function better(a, b)
@@ -26228,7 +26234,7 @@ function M.planTrip(here, targets, used, trace, stats, memo)
     end
     local function dominates(a, b)
       return not better(b, a) and (not budget or a.gold <= b.gold) and
-        (not recovery or a.stamina + math.max(0, b.seconds - a.seconds) * recovery.restRate + 1e-9 >= b.stamina)
+        (not recovery or a.afterRecall or (not b.afterRecall and a.stamina + math.max(0, b.seconds - a.seconds) * recovery.restRate + 1e-9 >= b.stamina))
     end
     local first = { room = here, cost = 0, gold = 0, seconds = 0, rank = 0, fareDelay = 0,
       stamina = recovery and recovery.stamina or 0 }
@@ -26248,11 +26254,12 @@ function M.planTrip(here, targets, used, trace, stats, memo)
         if leg.cost < math.huge and (not budget or gold <= budget) then
           local room, cost = leg.to, at.cost + leg.cost
           local stamina, rest = at.stamina, 0
-          if recovery then stamina, rest = M.routeLegRecovery(recovery, stamina, leg) end
+          local afterRecall = at.afterRecall or leg.kind == "defaultrecall"
+          if recovery and not afterRecall then stamina, rest = M.routeLegRecovery(recovery, stamina, leg) end
           local seconds = at.seconds + leg.seconds + rest
           local fareDelay = at.fareDelay + (leg.fareDelay or 0)
           local candidate = { room = room, cost = cost, gold = gold, seconds = seconds, fareDelay = fareDelay,
-            rank = seconds + fareDelay, stamina = stamina, leg = leg, prev = at }
+            rank = seconds + fareDelay, stamina = stamina, afterRecall = afterRecall, leg = leg, prev = at }
           local seen = labels[room] or {}
           local dominated = false
           for _, other in ipairs(seen) do
@@ -27018,7 +27025,7 @@ function M.legStart(leg, T)
     if pd and leg.from == M.mapRoom then speedWalkDir, speedWalkPath = pd, pp
     elseif not getPath(M.mapRoom, leg.to) then M.trip = nil; return M.notifyWalk("stopped: no way on the map to " .. (getRoomName(leg.to) or ("#" .. leg.to))) end
     local need = M.stNeed("walkin", #speedWalkDir)
-    if M.stShort(need) and not T.stOk then
+    if not T.used.afterDefaultRecall and M.stShort(need) and not T.stOk then
       return M.stRest(need, function() if M.trip == T then T.stOk = true; M.legStart(leg, T) end end,
         "before the walk to " .. (getRoomName(leg.to) or ("#" .. leg.to)))
     end
@@ -27029,7 +27036,7 @@ function M.legStart(leg, T)
     return M.walkStep()
   elseif k == "wild" then
     -- (short of what the planner says this path takes: rest first, as before a run)
-    if not T.stOk then
+    if not T.used.afterDefaultRecall and not T.stOk then
       local need = M.stNeedFor(leg.cost)
       if M.stShort(need) then
         return M.stRest(need, function() if M.trip == T then T.stOk = true; M.legStart(leg, T) end end,
@@ -27098,7 +27105,7 @@ function M.legStart(leg, T)
   elseif k == "recall" or k == "defaultrecall" or k == "clan" then
     T.used[k] = true
     local point = k ~= "clan" and (M.recallPointFor(k, M.mapRoom) or leg.recallPoint) or nil
-    M.recallPending = { from = M.mapRoom, kind = k, point = point, done = cont, at = os.time() }
+    M.recallPending = { from = M.mapRoom, kind = k, point = point, done = cont, trip = T, at = os.time() }
     local cmd = k == "recall" and M.RECALL_CMD or k == "defaultrecall" and "recall" or "clan gohall"
     M.traceRouteStep(cmd, leg.to)
     local P = M.recallPending
@@ -27199,7 +27206,7 @@ function M.legStart(leg, T)
       M.walkDirs(dirs, cont)
     end)
   elseif k == "run" then
-    if not T.stOk then
+    if not T.used.afterDefaultRecall and not T.stOk then
       local need = M.runNeed(leg.name, leg.from)
       if M.stShort(need) then
         return M.stRest(need, function() if M.trip == T then T.stOk = true; M.legStart(leg, T) end end, "before the run to " .. leg.name)
@@ -27430,7 +27437,6 @@ function M.routeRecovery()
 end
 
 function M.routeLegRecovery(model, available, leg)
-  if leg.kind == "defaultrecall" and leg.recallPoint and leg.recallPoint.home then return 1, 0 end
   local need = 0
   if leg.kind == "walk" and model.walkCost > 0 then
     need = math.ceil((leg.n or 0) * model.walkCost * 1.15) + 20
