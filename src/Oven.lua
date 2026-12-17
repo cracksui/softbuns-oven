@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.327"
+M.version = "1.99.328"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -13446,7 +13446,7 @@ function M.gmcpHandlersList()
     registerAnonymousEventHandler("gmcp.char.status", function() pcall(M.onFightStatus) end),
     registerAnonymousEventHandler("gmcp.room.info", function() pcall(M.onFightRoom) end),
     -- a new connection: read your aliases again at its first prompt
-    registerAnonymousEventHandler("sysConnectionEvent", function() M.aliasesRead, M.aliasesAsked = nil, nil; M.stopLimbo(); M.limboMap = nil; M.stopMobWait() end),
+    registerAnonymousEventHandler("sysConnectionEvent", function() M.aliasesRead, M.aliasesAsked = nil, nil; M.stopLimbo(); M.limboMap, M.mapInLimbo = nil, nil; M.stopMobWait() end),
     registerAnonymousEventHandler("sysDisconnectionEvent", function()
       M.affectPanelState = nil
       M.affectPanelDraw()
@@ -17129,7 +17129,8 @@ function M.tempOnRoom(info)
   local n = tonumber(info.num)
   local visible = n and n > 0 and n or nil
   local ex = type(info.exits) == "table" and info.exits or {}
-  local mixed = visible and T ~= nil
+  local limbo = info.zone == "Limbo Maze"
+  local mixed = visible and (limbo or T ~= nil)
   if visible and not T and type(info.zone) == "string" and info.zone ~= "" and info.zone ~= "_empty" then
     for d in pairs(STEP) do
       local ref = tonumber(ex[d .. "_realnum"])
@@ -17137,7 +17138,7 @@ function M.tempOnRoom(info)
     end
   end
   if not hidden(info) and not mixed then return nil end
-  if visible and roomExists(visible) then
+  if visible and not limbo and roomExists(visible) then
     if T then T.last, T.lastInfo, T.lastReal, T.pending = nil, nil, nil, nil end
     M.tempLastDir = nil
     return nil
@@ -17305,6 +17306,7 @@ function M.mapRoomId()
   if not info then return nil end
   local n = tonumber(info.num)
   local ok, id = pcall(M.tempOnRoom, info)
+  if info.zone == "Limbo Maze" then return ok and id or nil end
   return (ok and id) or (n and n > 0 and n or nil)
 end
 
@@ -17381,6 +17383,17 @@ M.addBlockReader("walk_arrival", "*", function(b, kinds)
   tempTimer(0, function() M.finishWalkArrival(check, view) end)
 end)
 
+function M.resetLimboMap()
+  M.stopLimbo()
+  local ok, err = M.tempClear("Limbo Maze")
+  if not ok then return nil, err end
+  M.limboMap = nil
+  M.mapRoom, M.mapCenter, M.mapSearchFocus = nil, nil, nil
+  M.mapInLimbo, M.mapAwaitLimboRoom, M.mapLimboClearError = true, true, nil
+  M.mapSetMode("local", true)
+  return true
+end
+
 function M.onRoom()
   local roomInfo = M.gmcpGet("room.info")
   if type(roomInfo) == "table" and roomInfo.zone == "Limbo Maze" then
@@ -17388,16 +17401,15 @@ function M.onRoom()
       M.mapRoom, M.mapCenter, M.mapSearchFocus = nil, nil, nil
       M.mapAwaitLimboRoom = true
       M.mapSetMode("local", true)
-      local ok, err = M.tempClear("Limbo Maze")
+      local ok, err = M.resetLimboMap()
       if not ok then
         if err ~= M.mapLimboClearError then M.say("couldn't clear Limbo's temporary map · " .. tostring(err)) end
         M.mapLimboClearError = err
         return
       end
-      M.mapInLimbo, M.mapLimboClearError = true, nil
     end
   elseif type(roomInfo) == "table" and roomInfo.zone and roomInfo.zone ~= "_empty" then
-    M.mapInLimbo, M.mapLimboClearError = nil, nil
+    M.mapInLimbo, M.mapLimboClearError, M.mapAwaitLimboRoom = nil, nil, nil
   end
   local id = M.mapRoomId()
   if not id then return end
@@ -18050,16 +18062,24 @@ function M.createMapPanel()
   local reset, resetTimer
   reset = button("ovenMapResetAuto", "Reset auto", "clear the current temporary automap", function()
     local label
-    if not M.tempMap then
+    local info = M.gmcpGet("room.info")
+    local limbo = type(info) == "table" and info.zone == "Limbo Maze"
+    if not limbo and not M.tempMap then
       label = "No automap"
       say("no temporary automap in your current area")
     else
-      local ok, err = M.tempClear()
+      local ok, err
+      if limbo then ok, err = M.resetLimboMap()
+      else ok, err = M.tempClear() end
       if ok then
-        M.mapRoom, M.mapCenter = M.mapRoomId(), nil
-        M.mapSetMode("local", true)
-        M.centerOn(M.mapRoom)
-        M.drawMapHeader()
+        if limbo then
+          M.onRoom()
+        else
+          M.mapRoom, M.mapCenter = M.mapRoomId(), nil
+          M.mapSetMode("local", true)
+          M.centerOn(M.mapRoom)
+          M.drawMapHeader()
+        end
         label = "Reset done"
         say("temporary automap reset · move to map more rooms")
       else

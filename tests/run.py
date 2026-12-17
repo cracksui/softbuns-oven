@@ -1860,6 +1860,10 @@ def limbo_entry_clears_only_its_old_map_and_waits_for_a_placeable_room():
       local area = sbo.tempMap.area
       sbo.onRoom()
       sbo.startLimbo()
+      local graph = assert(sbo.limboMap)
+      sbo.stopLimbo()
+      sbo.startLimbo()
+      assert(sbo.limboMap == graph)
       sbo.stopLimbo()
       assert(#deleted == 1 and sbo.tempMap.area == area and rooms[CENTER] == area)
       gmcp.room.info = {num=-99, zone="Ethereal Void", name="Ethereal Void", exits={}, wilds="false"}
@@ -1868,6 +1872,10 @@ def limbo_entry_clears_only_its_old_map_and_waits_for_a_placeable_room():
       gmcp.room.info = {num=-99, zone="Limbo Maze", name="A Maze of Twisty Passages", exits={w_realnum=10988}, wilds="false"}
       sbo.onRoom()
       assert(sbo.tempMap.area ~= area and CENTER == 2000010989 and sbo.mapWidget.shown)
+      assert(not sbo.limboMap)
+      gmcp.room.info = {num=100, zone="Limbo Maze", name="A Maze of Twisty Passages", exits={}}
+      sbo.onRoom()
+      assert(CENTER ~= 100 and rooms[CENTER] == sbo.tempMap.area and rooms[100] == 38)
     """)
 
 
@@ -6007,6 +6015,16 @@ def map_reset_current_automap():
       click()
       assert(#removed == 1 and removed[1] == 37 and reset.text == "Reset done")
       assert(sbo.tempMap.area == 38 and sbo.limboMap == limbo and areas["Oven: Other"] == 39)
+      gmcp.room = {info={num=-99, zone="Limbo Maze", name="A Maze of Twisty Passages", exits={n=-99}}}
+      sbo.tempMap = nil
+      sbo.limbo = {map = limbo}
+      sbo.onRoom = function()
+        assert(not sbo.limboMap and not sbo.limbo and sbo.mapAwaitLimboRoom)
+        assert(sbo.mapInLimbo and not sbo.mapRoom and not sbo.mapSearchFocus)
+        REDRAWN = true
+      end
+      click()
+      assert(REDRAWN and reset.text == "Reset done")
     """)
 
 
