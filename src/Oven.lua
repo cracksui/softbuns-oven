@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.331"
+M.version = "1.99.332"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -2727,9 +2727,17 @@ function M.formatters.skills(raw, width, redraw)
   if tbl then
     if not redraw then
       M.cfg.skills = M.cfg.skills or {}
+      local byChar = M.cfg.combatPlanSkills or {}
+      M.cfg.combatPlanSkills = byChar
+      local who = M.characterName
+      local captured = who and (byChar[who] or {})
       for _, r in ipairs(tbl.rows) do
-        M.cfg.skills[skillKey(r.name)] = { lrnd = r.lrnd, cmplx = r.cmplx, rec = r.rec, group = r.group }
+        local key = skillKey(r.name)
+        local entry = {lrnd = r.lrnd, cmplx = r.cmplx, rec = r.rec, group = r.group, sp = tonumber(r.sp)}
+        M.cfg.skills[key] = entry
+        if captured then captured[key] = entry end
       end
+      if captured then byChar[who] = captured end
       M.saveSettings()
       M.dataChanged()
     end
@@ -6804,6 +6812,7 @@ function M.noteCombat(raw)
     end
     M.cfg.char.combat = c
     M.cfg.char.combat.at = os.time()
+    M.combatPlanGearOwner = M.characterName
   end
 end
 
@@ -7088,9 +7097,9 @@ end
 
 -- help 2258: attacks per round from your extra-attack skills and your attack speed
 M.EXTRA_ATTACKS = { "second attack", "third attack", "fourth attack", "fifth attack" }
-function M.attacksPerRound(speed)
+function M.attacksPerRound(speed, learned)
   local left, n = math.max(0, speed or 0), 1
-  local skills = M.cfg.skills or {}
+  local skills = learned or M.cfg.skills or {}
   for _, k in ipairs(M.EXTRA_ATTACKS) do
     local have = tonumber((skills[k] or {}).lrnd) or 0
     local add = math.min(100 - have, left)
@@ -7108,7 +7117,7 @@ end
 -- reading aff: "Spell:      haste   - Level 122, modifies attack-speed by 12." (Racial lines are your race's:
 -- kept elsewhere, from GMCP)
 function M.noteAff(lines)
-  local A = { at = os.time(), mods = {}, spells = {}, saves = {} }
+  local A = { at = os.time(), character = M.characterName, mods = {}, spells = {}, saves = {} }
   local any = false
   for _, l in ipairs(lines or {}) do
     local t = trim(l)
@@ -7252,7 +7261,7 @@ local function effectiveSave(raw)
   return raw < 0 and -value or value
 end
 
-function M.combatModel(old, new, offenseOnly)
+function M.combatModel(old, new, offenseOnly, learned)
   local c = (M.cfg.char or {}).combat
   if not c or not c.damage or not c.accuracy then return nil, "type eq once: Oven starts from the numbers it shows" end
   local elsewhere = M.spellsElsewhere(old)
@@ -7373,7 +7382,7 @@ function M.combatModel(old, new, offenseOnly)
   end
   -- Attack speed raises the chance of extra swings (help 2258).
   local speed = M.wornAttackSpeed()
-  local n1, n2 = M.attacksPerRound(speed), M.attacksPerRound(speed + d("attack-speed"))
+  local n1, n2 = M.attacksPerRound(speed, learned), M.attacksPerRound(speed + d("attack-speed"), learned)
   local e1, e2 = swing(dmg, acc, crit, mult1) * n1, swing(dmg2, acc2, crit2, mult2) * n2
   if e1 > 0 then
     res.offense = { pct = (e2 / e1 - 1) * 100, now = e1, after = e2,
@@ -9940,6 +9949,10 @@ local function store()
   return M.cfg.dummy
 end
 -- this build's results (made when written to; nil to a reader when there are none)
+local function dummyLogKey(build)
+  local owner = M.characterName
+  return owner and (owner .. " · " .. build) or build
+end
 local function log(create)
   local d = store()
   -- (before 1.99.71 a backstab was measured by the melee seen when it landed, and a kick after a refused one counted
@@ -10000,8 +10013,12 @@ local function log(create)
       end
     end
   end
-  local key = M.dummyBuild()
-  if not d.builds[key] and create ~= false then d.builds[key] = { label = key, first = os.time() } end
+  local build = M.dummyBuild()
+  local owner = M.characterName
+  local key = dummyLogKey(build)
+  local previous = create == false and not d.builds[key] and d.builds[build]
+  if previous and not previous.owner then return previous end
+  if not d.builds[key] and create ~= false then d.builds[key] = { label = build, owner = owner, first = os.time() } end
   local b = d.builds[key]
   if b and create ~= false then b.last = os.time() end
   return b
@@ -10208,9 +10225,11 @@ end
 function M.dummyCommand(arg)
   arg = trim(arg or ""):lower()
   local d = store()
-  local key = M.dummyBuild()
+  local build = M.dummyBuild()
+  local key = dummyLogKey(build)
   if arg == "reset" then
     d.builds[key] = nil
+    if d.builds[build] and not d.builds[build].owner then d.builds[build] = nil end
     M.saveSettings(); M.dataChanged()
     return M.say("practice dummy: results for " .. key .. " cleared - your next tests start afresh")
   end
@@ -10232,8 +10251,9 @@ end
 
 -- what the dummy says about one attack: average damage when it lands (clean rounds first),
 -- how often it lands, its range, cost
-function M.dummyStats(name)
+function M.dummyStats(name, owner)
   local b = log(false)
+  if owner and (not b or b.owner ~= owner) then return nil end
   local r = b and b[name]
   if type(r) ~= "table" or (r.tries or 0) == 0 then return nil end
   -- mixed rounds from before a plain swing was seen: sorted out now, if one has been
@@ -10302,6 +10322,18 @@ function M.parseAbilityHelp(lines)
     local tags = t:match("^%*Tags:%s*(.+)$")
     if tags then a.tags = tags end
     a.reagents = a.reagents or t:match("^%*Consumes (.-) when cast%.$")
+    a.cooldownUses = a.cooldownUses or tonumber(t:match("^%*Cooldown:.+%((%d+) uses? triggers%)"))
+    a.duration = a.duration or tonumber(t:match("^%*Default affect duration:.-%[For you:%s*(%d+) minutes"))
+    local amount, stat, minutes = t:match("^%*When you .-, you will apply ([+%-]%d+) ([%w%-]+) for (%d+) minutes")
+    if amount then
+      a.mods = a.mods or {}
+      a.mods[stat] = tonumber(amount)
+      a.duration = a.duration or tonumber(minutes)
+    end
+    a.target = a.target or t:match("^%*Character %((.-)%) target")
+    a.drain = a.drain or t:match("^%*Drains (.-),? while active%.")
+    a.outdoors = a.outdoors or t == "*This spell cannot be used indoors."
+    a.preFight = a.preFight or t:find("cannot be used during combat", 1, true) ~= nil
   end
   if not a.name or not (a.types or a.practice or a.fullEfficacy or a.trainCap) then return nil end
   -- "PRESSURE POINTS" / "SITTING, RESTING…": the skill's name as you'd type it
@@ -10323,19 +10355,23 @@ function M.abilitiesFromHelpFile()
   local f = io.open(M.helpFile or (getMudletHomeDir() .. "/oven_help.txt"), "r")
   if not f then return end
   local page = {}
+  M.cfg.abilities = M.cfg.abilities or {}
   for l in f:lines() do
     if l:match("^===== help ") then page = {}
-    elseif l:match("^===== end") then pcall(M.noteAbilityHelp, page)
+    elseif l:match("^===== end") then
+      local a = M.parseAbilityHelp(page)
+      if a then M.cfg.abilities[a.name] = a end
     else page[#page + 1] = l end
   end
   f:close()
 end
 
 function M.loadAbilityHelp()
-  local READER = 4
+  local READER = 5
   if M.cfg.abilitiesRead ~= READER then
     M.cfg.abilitiesRead = READER
     pcall(M.abilitiesFromHelpFile)
+    M.saveSettings()
   end
 end
 
@@ -11608,6 +11644,12 @@ function M.updateMaxes(raw)
     M.sess.gainedAfterScore = 0
     M.cfg.char = M.cfg.char or {}
     local c = M.cfg.char
+    local who = sc.title and sc.title:match("^%s*(%S+)")
+    if who then
+      M.combatPlanScoreOwner = who:lower()
+      local align = sc.info["Alignment"]
+      c.planAlignment = align and align:lower() or nil
+    end
     if sc.info["Class Level"] then c.level = tonumber(sc.info["Class Level"]) end
     if sc.info["Total Level"] then
       c.total = tonumber(sc.info["Total Level"])
@@ -31384,7 +31426,480 @@ function M.questTimes(args)
   M.viewOut(out)
 end
 
+---------------------------------------------------------------------------
+-- Advisory combat plans. Keep observed HP amounts separate from help factors.
+---------------------------------------------------------------------------
+do
+local profiles = { general = "General buffs", boss = "Boss buffs", combat = "Combat sequence" }
+local context = {
+  armor = {"buff", "Physical protection"},
+  levitation = {"buff", "Movement and terrain"},
+  glacierskin = {"buff", "Raises the regeneration cap"},
+  ["physical reinforcement"] = {"buff", "More HP, with ongoing stamina drain", "physical"},
+  ["raise dukes"] = {"buff", "Short-range weapon or fist skill power", "short-range"},
+  ["raise bar"] = {"buff", "Burst defense", "physical"},
+  ["raise black flag"] = {"buff", "Slash damage and Slit Throat setup", "slash"},
+  ["rites of bloodshed"] = {"buff", "Combat recovery", "bloodshed"},
+  ["combat blink"] = {"buff", "Situational defensive magic", "physical"},
+  goliath = {"buff", "Height and charge, bash or grapple damage", "outdoors"},
+  ["spell shield"] = {"buff", "Spell absorption with ongoing SP drain", "spells"},
+  ["protection from evil"] = {"buff", "Protection against evil sources", "evil"},
+  ["protection from good"] = {"buff", "Protection against good sources", "good"},
+  ["cover of darkness"] = {"buff", "Stealth setup", "stealth"},
+  ["cure light"] = {"heal", "Self-heal"},
+  ["regenerate cartilage"] = {"heal", "Self-heal"},
+  ["cure blindness"] = {"react", "Use when blinded", "blindness"},
+  ["cure poison"] = {"react", "Use when poisoned", "poison"},
+  ["cure disease"] = {"react", "Use when diseased", "disease"},
+  ["remove curse"] = {"react", "Use when cursed", "curse"},
+  ["finality of the ender"] = {"react", "Use against healing", "heals"},
+  ["dispel magic"] = {"react", "Use against dispellable defenses", "dispel"},
+  ["lift malison"] = {"react", "Use against a removable malison", "curse"},
+  ["slit armor"] = {"react", "Test early against armored targets", "armor"},
+  ["slit throat"] = {"react", "Finisher. Help gives a 9% base threshold, increased by skill power"},
+  ["faerie fire"] = {"react", "Use when its defense reduction or reveal is useful", "armor"},
+  slow = {"react", "Consider against fast targets if the reagent cost is worthwhile", "speed"},
+  ["transcendent gaze"] = {"react", "Consider before resisted spells if the reagent cost is worthwhile", "saves"},
+  hide = {"setup", "Prepare a hidden Backstab where the terrain allows it"},
+}
+local scenarioKeys = { seconds = {10, 600}, incoming = {0, 10000}, regen = {0, 10000},
+  targethp = {0, 10000000}, melee = {0, 100000}, sp = {0, 100000}, st = {0, 100000} }
+
+local function settings(who, profile, create)
+  local all = M.cfg.combatPlans or {}
+  local person = all[who] or {}
+  local plan = person[profile] or {}
+  if create then M.cfg.combatPlans, all[who], person[profile] = all, person, plan end
+  return plan
+end
+
+local function hasTag(ability, tag)
+  return (ability.tags or ""):find("%f[%a]" .. tag .. "%f[%A]") ~= nil
+end
+
+local function learned(who)
+  local known = {}
+  local captured = (M.cfg.combatPlanSkills or {})[who]
+  for name, row in pairs(captured or {}) do known[name] = row end
+  local gear, granted = {}, {}
+  for _, name in ipairs(M.combatPlanGearOwner == who and (M.eqNames or {}) or {}) do
+    local item = M.items[name]
+    if item then
+      for key, value in pairs(M.itemEffects(item)) do
+        local spell = key:match("^spell:(.+)")
+        if spell and value > 0 then gear[spell] = true end
+      end
+      for _, grant in ipairs(item.grants or {}) do
+        local skill = skillKey(grant[1] or "")
+        local pct = tonumber(tostring(grant[2]):match("%d+"))
+        if pct and not tostring(grant[3]):find("Requires", 1, true)
+            and pct > (tonumber((known[skill] or {}).lrnd) or 0) then
+          known[skill], granted[skill] = {lrnd = pct}, true
+        end
+      end
+    end
+  end
+  return known, gear, granted
+end
+
+local function candidates(who, profile, plan)
+  local known, gear, grants = learned(who)
+  local c = M.cfg.char or {}
+  local cb = M.combatPlanGearOwner == who and c.combat or {}
+  local alignment = M.combatPlanScoreOwner == who and c.planAlignment
+  local weapon = (M.items or {})[cb.weapon] or (cb.weapon == "fists" and M.FISTS)
+    or (cb.dmgType and {weapon = {dmgType = cb.dmgType}})
+  local room = M.gmcpGet("room.info") or {}
+  local flags = tostring(room.flags or "")
+  local rows = {}
+  local aff = M.affNow()
+  local observed = aff and aff.character == who and aff.byspell or {}
+  local function addHerbs()
+    local herbalism = tonumber((known.herbalism or {}).lrnd) or 0
+    if herbalism <= 0 then return end
+    local carried = M.carriedItems() or {}
+    for _, herb in ipairs({
+      {"refresh", "a warm brown herbal mixture", "Restore stamina between fights"},
+      {"cure light", "a glimmering white herbal mixture", "Emergency heal"},
+      {"calm", "a faint yellow herbal mixture", "Situational combat interruption"},
+    }) do
+      local name = "herb " .. herb[1]
+      rows[#rows + 1] = {name = name, pct = herbalism, kind = "react", help = {}, mods = {}, sp = 0, st = 0,
+        note = herb[3] .. (carried[herb[2]] and " (carried)" or " (mix and stock first)"),
+        disabled = (plan.off or {})[name] == true}
+      known[name] = {lrnd = herbalism}
+    end
+  end
+  for name, skill in pairs(known) do
+    local pct = tonumber(skill.lrnd) or 0
+    local a, hint = (M.cfg.abilities or {})[name] or {}, context[name]
+    local kind = hint and hint[1] or (hasTag(a, "Heal") and "heal")
+      or (hasTag(a, "Buff") and (not a.target or a.target ~= "Offensive") and "buff")
+      or ((a.types or a.base) and "attack") or (hasTag(a, "Debuff") and "react")
+    if name == "backstab" then kind = "opener" end
+    if pct > 0 and kind and (profile == "combat" or kind == "buff" or (profile == "boss" and kind == "react")) then
+      local active = M.affectPanelState and M.affectPanelState.effects and M.affectPanelState.effects[name]
+      local timed = active and active.deadline and active.deadline > os.time() and active
+      local duration = timed and timed.span or (a.duration and a.duration > 0 and 15 * a.duration)
+      if not duration and name == "raise dukes" and M.combatPlanScoreOwner == who then
+        local personality = tonumber((((c.stats or {}).personality) or {}).cur)
+        if personality then duration = 15 * math.min(25, personality) end
+      end
+      local mods = observed[name] or a.mods or (M.cfg.spellAffects or {})[name] or M.SPELL_AFFECTS[name] or {}
+      local row = {name = name, pct = pct, kind = kind, help = a, granted = grants[name],
+        note = hint and hint[2], threat = hint and hint[3], time = a.time, cooldown = a.cooldown,
+        uses = a.cooldownUses or 1, sp = skill.sp or a.sp or 0, st = a.st or 0,
+        duration = duration, mods = mods, active = timed and true, covered = gear[name],
+        disabled = (plan.off or {})[name] == true}
+      if name == "backstab" then
+        local compatible = M.backstabCompatible(weapon)
+        if compatible ~= true then row.blocked = compatible == false and "needs a backstab weapon" or "weapon compatibility unknown" end
+      elseif name == "raise dukes" and tonumber(cb.range) and tonumber(cb.range) > 2 then
+        row.blocked = "needs short range or fists"
+      elseif (a.outdoors or name == "goliath") and flags:find("indoors", 1, true) then
+        row.blocked = "outdoors only"
+      elseif name == "protection from evil" and alignment
+          and alignment:find("%f[%a]evil%f[%A]") then
+        row.blocked = "requires compatible alignment"
+      elseif name == "protection from good" and alignment
+          and alignment:find("%f[%a]good%f[%A]") then
+        row.blocked = "requires compatible alignment"
+      end
+      local measured = (plan.measurements or {})[name]
+      if measured then row.amount, row.source = measured.amount, "your measurement"
+      elseif kind == "attack" or kind == "opener" then
+        local d = M.combatPlanGearOwner == who and M.dummyStats(name, who)
+        if d and d.tries >= 3 and d.per and d.per > 0 then
+          row.amount, row.source = d.per, "dummy, " .. d.tries .. " uses"
+        end
+      end
+      if kind == "opener" and not row.amount and not row.blocked and M.combatPlanScoreOwner == who then
+        local b = M.backstabDamage({skill = pct, hide = 0})
+        if b then row.note = ("~%.0f on a healthy target before defenses, if it lands"):format(b.healthy) end
+      end
+      if not row.amount and a.base then row.factor = a.base * pct / 100 end
+      rows[#rows + 1] = row
+    end
+  end
+  addHerbs()
+  return rows, known
+end
+
+local function applicable(row, plan)
+  return not row.disabled and not row.blocked and not (plan.noreagents and row.help.reagents)
+end
+
+local function buffRank(row, profile, plan)
+  if not applicable(row, plan) or row.covered or row.kind ~= "buff" then return 0 end
+  if row.threat then
+    if profile == "general" or not (plan.threats or {})[row.threat] then return 0 end
+  end
+  local score = 0
+  for stat, v in pairs(row.mods) do
+    if stat == "ar" or stat:match("^ar%-") then score = score + v * 4
+    elseif stat == "hp" then score = score + v / 25
+    elseif stat == "hp-regen" or stat == "attack-speed" then score = score + v
+    elseif stat:match("^saving%-") or stat == "accuracy" then score = score + v * 2 end
+  end
+  if row.name == "levitation" and profile == "general" then score = score + 6 end
+  if row.threat then score = score + 5 end
+  if score <= 0 then return 0 end
+  local horizon = profile == "general" and 900 or (plan.seconds or 60)
+  local uptime = row.duration and math.min(1, row.duration / (profile == "general" and math.max(horizon, row.cooldown or 0) or horizon)) or 0.5
+  local burden = 1 + (row.time or 0) / horizon
+  if row.help.reagents then burden = burden + (profile == "general" and 0.25 or 0.05) end
+  if row.help.drain then burden = burden + (profile == "general" and 1 or 0.25) end
+  return score * uptime * row.pct / 100 / burden
+end
+
+-- Compare complete bounded timelines for each measured opener and a melee start.
+-- The scenario uses damage already through armor. A cast occupies attack time.
+local function rotation(rows, plan, who, known)
+  local equipped = M.combatPlanGearOwner == who
+  local c = equipped and M.combatModel(nil, nil, true, known)
+  local melee = plan.melee or (c and c.offense and c.offense.now / 3)
+  if not melee then return nil end
+  local horizon = plan.seconds or 60
+  local pools = M.combatPlanScoreOwner == who and (M.cfg.maxes or {}) or {}
+  local maxhp = tonumber(pools.hp)
+  local incoming = plan.incoming
+  if incoming and incoming > 0 and not maxhp then return nil end
+  local baseLoss = (incoming or 0) - (plan.regen or 0)
+  local offense = c and c.offense and c.offense.parts
+  local speed = equipped and M.wornAttackSpeed() or 0
+  local function effects(mods)
+    local dps, loss = melee, baseLoss
+    if offense then
+      local accuracy = math.max(1, math.min(98, offense.accuracy[1]))
+      local after = math.max(1, math.min(98, offense.accuracy[1] + (mods.accuracy or 0)))
+      dps = dps * after / accuracy * M.attacksPerRound(speed + (mods["attack-speed"] or 0), known) / offense.attacks[1]
+    end
+    if incoming and equipped then
+      local before, after = M.armorImpact(M.cfg.arLoc or {}, function(loc)
+        return (mods.ar or 0) + (mods["ar-" .. loc] or 0)
+      end)
+      if before and before > 0 then loss = loss - incoming * (1 - after / before) end
+    end
+    return dps, loss
+  end
+  local target = plan.targethp or 0
+  local starts, actions = {false}, {}
+  for _, row in ipairs(rows) do
+    if applicable(row, plan) and row.time and row.time > 0 then
+      if row.kind == "buff" and row.duration and not row.covered and not row.active and not row.help.drain
+          and (not row.threat or (plan.threats or {})[row.threat]) then
+        local dps, loss = effects(row.mods)
+        if dps > melee or loss < baseLoss then actions[#actions + 1] = row end
+      elseif row.amount then
+        if row.kind == "opener" then starts[#starts + 1] = row
+        elseif row.kind == "attack" or (row.kind == "heal" and incoming and baseLoss > 0) then
+          actions[#actions + 1] = row
+          if row.kind == "attack" then starts[#starts + 1] = row end
+        end
+      end
+    end
+  end
+  table.sort(actions, function(a, b) return a.name < b.name end)
+  table.sort(starts, function(a, b)
+    if a == false then return b ~= false end
+    return b ~= false and a.name < b.name
+  end)
+  local best
+  for _, opener in ipairs(starts) do
+    local t, damage, hp, dead = 0, 0, maxhp or 1, false
+    local sp = plan.sp or tonumber(pools.sp) or math.huge
+    local st = plan.st or tonumber(pools.st) or math.huge
+    local ready, uses, sequence, counts, buffs = {}, {}, {}, {}, {}
+    local function available(a)
+      return a and not a.help.preFight and a.sp <= sp and a.st <= st and a.time <= horizon - t
+        and (ready[a.name] or 0) <= t
+    end
+    while t < horizon and not dead and (target == 0 or damage < target) do
+      local mods = {}
+      for name, buff in pairs(buffs) do
+        if buff.untilTime <= t then buffs[name] = nil
+        else for stat, n in pairs(buff.mods) do mods[stat] = (mods[stat] or 0) + n end end
+      end
+      local dps, loss = effects(mods)
+      local pick, value
+      if t == 0 and available(opener) then pick = opener end
+      if not pick then
+        for _, a in ipairs(actions) do
+          if available(a) then
+            local gain = a.amount and a.amount / a.time - dps or -1
+            if a.kind == "buff" and not buffs[a.name] then
+              local combined = {}
+              for stat, n in pairs(mods) do combined[stat] = n end
+              for stat, n in pairs(a.mods) do combined[stat] = (combined[stat] or 0) + n end
+              local afterDps, afterLoss = effects(combined)
+              local uptime = math.min(a.duration, horizon - t - a.time)
+              gain = (afterDps - dps + math.max(0, loss - afterLoss)) * uptime / a.time - dps
+            elseif a.kind == "heal" then
+              local missing = maxhp - hp
+              gain = missing >= math.min(maxhp * 0.35, a.amount) and hp > loss * a.time
+                and 1e6 + math.min(missing, a.amount) / a.time or -1
+            elseif loss > 0 and hp <= loss * a.time then gain = -1 end
+            if gain > 0 and (not value or gain > value) then pick, value = a, gain end
+          end
+        end
+      end
+      local dt = pick and pick.time or math.min(1, horizon - t)
+      local name = pick and pick.name or "melee"
+      if not pick and target > 0 and dps > 0 then dt = math.min(dt, (target - damage) / dps) end
+      if #sequence == 0 or sequence[#sequence].name ~= name then
+        sequence[#sequence + 1] = {name = name, seconds = t}
+      end
+      if maxhp and loss > 0 and hp <= loss * dt then
+        t, dead = t + hp / loss, true
+        if not pick then damage = damage + dps * hp / loss end
+      else
+        t = t + dt
+        if maxhp then hp = math.min(maxhp, hp - loss * dt) end
+        if pick then
+          sp, st = sp - pick.sp, st - pick.st
+          counts[name] = (counts[name] or 0) + 1
+          uses[name] = (uses[name] or 0) + 1
+          if pick.cooldown and uses[name] >= pick.uses then
+            uses[name], ready[name] = 0, t + pick.cooldown
+          end
+          if pick.kind == "heal" then hp = math.min(maxhp, hp + pick.amount)
+          elseif pick.kind == "buff" then buffs[name] = {mods = pick.mods, untilTime = t + pick.duration}
+          else damage = damage + pick.amount end
+        else damage = damage + dt * dps end
+      end
+    end
+    local won = target > 0 and damage >= target
+    local survived = won or not dead
+    local rating = won and 2 or survived and 1 or 0
+    if not best or rating > best.rating or (rating == best.rating
+        and (won and t < best.seconds or not won and damage > best.damage)) then
+      best = {seconds = t, damage = damage, hp = hp, rating = rating, won = won,
+        dead = dead, sequence = sequence, counts = counts, melee = melee}
+    end
+  end
+  return best
+end
+
+function M.combatPlanLines(who, profile, plan, width)
+  local rows, known = candidates(who, profile, plan)
+  local out = {header("gear", "", width, profiles[profile] .. " · " .. who)}
+  local function row(color, text) out[#out + 1] = {{color, text}} end
+  local links = {}
+  for _, name in ipairs({"general", "boss", "combat"}) do
+    local tab = name
+    links[#links + 1] = {tab == profile and C.title or C.slot, " [" .. tab .. "] ",
+      action = function() M.combatPlanCommand(tab) end, hint = "Show " .. profiles[tab]}
+  end
+  out[#out + 1] = links
+  if not next(known) then row(C.flag, "Read skill prof and skill spells to capture your abilities."); return out end
+  if M.combatPlanGearOwner ~= who then row(C.dim, "Run eq to include this character’s equipped gear.") end
+  if profile == "combat" then
+    local result = rotation(rows, plan, who, known)
+    if result then
+      local mode = result.won and "target defeated" or result.dead and "unable to survive" or "time window"
+      row(C.title, ("~%.0f damage in %.1fs · %s"):format(result.damage, result.seconds, mode))
+      row(C.dim, ("Melee ~%.0f DPS · %s · casts occupy attack time"):format(result.melee,
+        plan.incoming and ("incoming " .. plan.incoming .. " HP/s after defenses") or "incoming damage unset"))
+      for i = 1, math.min(8, #result.sequence) do
+        local x = result.sequence[i]
+        row(C.text, ("  %5.1fs  %s"):format(x.seconds, x.name))
+      end
+      local used = {}
+      for name, count in pairs(result.counts) do used[#used + 1] = name .. " ×" .. count end
+      table.sort(used)
+      if #used > 0 then row(C.dim, "Uses · " .. table.concat(used, ", ")) end
+    else row(C.flag, "Read eq and score, or set melee DPS and supply max HP for an incoming-damage scenario.") end
+    row(C.dim, "Measured attacks use dummy or user-entered HP. Help power is listed separately.")
+    row(C.dim, "Scenario controls · set incoming, targethp, seconds, melee, regen, sp or st")
+  else
+    local picked = {}
+    for _, x in ipairs(rows) do
+      x.rank = buffRank(x, profile, plan)
+      if x.rank > 0 and not x.active then picked[#picked + 1] = x end
+    end
+    if profile == "general" then
+      table.sort(picked, function(a, b)
+        if a.rank ~= b.rank then return a.rank > b.rank end
+        return a.name < b.name
+      end)
+      for i = #picked, 4, -1 do picked[i] = nil end
+    end
+    table.sort(picked, function(a, b)
+      local x, y = a.duration or 0, b.duration or 0
+      if x ~= y then return x > y end
+      if a.rank ~= b.rank then return a.rank > b.rank end
+      return a.name < b.name
+    end)
+    local names = {}
+    for _, x in ipairs(picked) do names[#names + 1] = x.name end
+    row(C.title, #names > 0 and ("Apply in order · " .. table.concat(names, " → ")) or "No pre-cast recommendation with these inputs")
+    if profile == "boss" then
+      local responses = {}
+      for _, x in ipairs(rows) do
+        if x.kind == "react" and x.threat and (plan.threats or {})[x.threat] and applicable(x, plan) then
+          responses[#responses + 1] = x.name
+        end
+      end
+      table.sort(responses)
+      if #responses > 0 then row(C.slot, "Situational responses · " .. table.concat(responses, ", ")) end
+      local traits = {}
+      for name in pairs(plan.threats or {}) do traits[#traits + 1] = name end
+      table.sort(traits)
+      row(C.dim, "Boss traits · " .. (#traits > 0 and table.concat(traits, ", ") or "unset · use sbo combat plan boss traits <list>"))
+    end
+  end
+  table.sort(rows, function(a, b)
+    if a.disabled ~= b.disabled then return not a.disabled end
+    if (a.rank or 0) ~= (b.rank or 0) then return (a.rank or 0) > (b.rank or 0) end
+    return a.name < b.name
+  end)
+  row(C.key, "Abilities · click a checkbox to recalculate")
+  for _, x in ipairs(rows) do
+    local facts = {}
+    if x.disabled then facts[#facts + 1] = "disabled"
+    elseif x.covered then facts[#facts + 1] = "covered by equipped gear"
+    elseif x.active then facts[#facts + 1] = "active" end
+    if x.blocked then facts[#facts + 1] = x.blocked end
+    if x.granted then facts[#facts + 1] = "gear-granted" end
+    if x.note then facts[#facts + 1] = x.note end
+    local mods = {}
+    for stat, v in pairs(x.mods) do mods[#mods + 1] = ("%+d %s"):format(v, stat) end
+    table.sort(mods)
+    if #mods > 0 then facts[#facts + 1] = table.concat(mods, ", ") end
+    if x.time then facts[#facts + 1] = x.time .. "s" end
+    if x.duration then facts[#facts + 1] = "lasts " .. M.shortDur(x.duration) end
+    if x.cooldown then facts[#facts + 1] = "CD " .. M.shortDur(x.cooldown) .. (x.uses > 1 and (" after " .. x.uses) or "") end
+    if x.sp > 0 then facts[#facts + 1] = x.sp .. " SP" end
+    if x.st > 0 then facts[#facts + 1] = x.st .. " ST" end
+    if x.help.reagents then facts[#facts + 1] = x.help.reagents .. (plan.noreagents and " (excluded)" or " (stock unchecked)") end
+    if x.help.drain then facts[#facts + 1] = "drains " .. x.help.drain end
+    if x.amount then facts[#facts + 1] = ("~%.0f HP/use (%s)"):format(x.amount, x.source)
+    elseif x.factor then facts[#facts + 1] = ("%.2f help power"):format(x.factor)
+    elseif x.kind == "heal" then facts[#facts + 1] = "healing amount unmeasured" end
+    local name, disabled = x.name, x.disabled
+    out[#out + 1] = {
+      {disabled and C.dim or C.plus, disabled and " ☐ " or " ✓ ",
+        action = function() M.combatPlanCommand(profile .. (disabled and " on " or " off ") .. name) end,
+        hint = "Toggle " .. name .. " for " .. profile},
+      {C.key, name .. " "}, {C.num, x.pct .. "%"},
+      {C.dim, #facts > 0 and (" · " .. table.concat(facts, " · ")) or " · effect or timing unmeasured"}
+    }
+  end
+  return out
+end
+
+function M.combatPlanCommand(argument)
+  local who = M.characterName
+  if not who then return say("type score so Oven can identify your character") end
+  local profile, rest = trim(argument or ""):lower():match("^(%S+)%s*(.*)$")
+  profile, rest = profile or "general", rest or ""
+  if not profiles[profile] or rest == "help" then
+    return say("sbo combat plan general|boss|combat [on|off <ability>] · [traits <list>] · [reagents on|off] · [set <seconds|incoming|regen|targethp|melee|sp|st> <number>] · [measure <HP/use> <ability>]")
+  end
+  M.loadAbilityHelp()
+  local plan = settings(who, profile, true)
+  if rest ~= "" then
+    local verb, value = rest:match("^(%S+)%s*(.*)$")
+    if verb == "on" or verb == "off" then
+      local _, list = candidates(who, profile, plan)
+      if not list[value] then return say("unknown learned ability · " .. value) end
+      plan.off = plan.off or {}
+      plan.off[value] = verb == "off" or nil
+    elseif verb == "traits" then
+      plan.threats = {}
+      for word in value:gmatch("[%w%-]+") do if word ~= "none" then plan.threats[word] = true end end
+    elseif verb == "reagents" and (value == "on" or value == "off") then
+      plan.noreagents = value == "off" or nil
+    elseif verb == "set" then
+      local key, number = value:match("^(%a+)%s+(%S+)$")
+      local range, n = scenarioKeys[key], tonumber(number)
+      if not range or (number ~= "auto" and (not n or n < range[1] or n > range[2])) then
+        return say("invalid scenario value · sbo combat plan combat help")
+      end
+      plan[key] = n
+    elseif verb == "measure" then
+      local amount, name = value:match("^(%S+)%s+(.+)$")
+      local n = tonumber(amount)
+      local _, list = candidates(who, profile, plan)
+      if not name or not list[name] or (amount ~= "auto" and (not n or n <= 0 or n > 1000000)) then
+        return say("use measure <positive HP per use|auto> <learned ability>")
+      end
+      plan.measurements = plan.measurements or {}
+      plan.measurements[name] = n and {amount = n} or nil
+    else
+      return say("sbo combat plan " .. profile .. " help")
+    end
+    M.saveSettings()
+  end
+  return M.viewLive(function(width) return M.combatPlanLines(who, profile, plan, width) end)
+end
+end
+
 M.CMDS = {
+  { name = "combat", min = 3, desc = "plan buffs and combat with your current abilities", subs = {
+    { name = "plan", args = "[general|boss|combat]", desc = "calculate an adjustable combat plan",
+      run = M.combatPlanCommand },
+  } },
   { name = "affects", args = "[sync|hide|action]", desc = "show buffs, debuffs and their timers",
     run = function(r) return M.affectPanelCommand(r) end },
   { name = "status", min = 3, desc = "show storage sizes, SQLite row counts and planner status", run = function() return M.showStatus() end },

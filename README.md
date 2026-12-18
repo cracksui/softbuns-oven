@@ -137,6 +137,27 @@ The Sigil Underground world view uses [Annwn’s Ogle Alyria tiles](https://annw
 version 1792777045, assembled at one pixel per room. The world view falls back to the original
 bitmap while the display file is unavailable. Travel planning still uses the original terrain data.
 
+## Combat planner
+
+Read `score`, `eq`, `skill prof`, and `skill spells` on the character you want to plan. Use
+`sbo combat plan general` for routine buffs, `sbo combat plan boss` for a pre-pull buff order
+and situational responses, or `sbo combat plan combat` for a simulated combat sequence.
+The checkboxes recalculate the selected plan. You can also type
+`sbo combat plan boss off spell shield` and use `on` to restore it.
+Settings are saved separately for each character and plan.
+
+Set the boss’s traits with, for example, `sbo combat plan boss traits physical spells poison`.
+Use `sbo combat plan boss reagents off` to exclude abilities that consume reagents.
+The combat scenario accepts `set seconds`, `set targethp`, `set incoming` (HP/s after armor),
+`set regen` (HP/s), `set melee` (DPS), `set sp`, and `set st`. Use `auto` in place of a
+number to remove an override. With no incoming damage estimate, the timeline only models output.
+
+Use `sbo combat plan combat measure 200 cure light` to supply observed HP per use.
+Use `measure auto cure light` to remove it. The timeline compares measured damage and healing,
+with ordinary attacks estimated from equipment or your melee override. Relative help factors
+and situational abilities appear in the report even when they lack enough data for the timeline.
+Results are advisory. The planner does not send any combat commands.
+
 ## Bosses (`sbo boss`)
 
 - `sbo boss tiers` shows the seven tiers from `help boss`. Search results and next-boss suggestions include the matching tier description.

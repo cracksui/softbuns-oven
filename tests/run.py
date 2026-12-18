@@ -6067,6 +6067,80 @@ def map_reset_current_automap():
 
 
 @test
+def combat_plan_toggles_are_independent_by_plan_and_character():
+    o = Oven()
+    o.lua(r"""
+      sbo.characterName = "first"
+      sbo.cfg.abilitiesRead = 5
+      sbo.cfg.abilities = {armor={kind="spell",tags="Buff",duration=60,time=2,mods={ar=3}},
+        ["spell shield"]={kind="spell",tags="Buff",duration=20,time=4,reagents="1 earth reagent"}}
+      sbo.formatters.skills({"[ # ] [ Spell Name ]", "1 armor  AIR 20 10% 80%",
+        "2 spell shield  NEG 100 50% 75%"}, 100)
+      function PLAN(who, profile, plan)
+        local lines = {}
+        for _, row in ipairs(sbo.combatPlanLines(who, profile, plan or {}, 100)) do
+          for _, segment in ipairs(row) do lines[#lines + 1] = segment[2] end
+          lines[#lines + 1] = "\n"
+        end
+        return table.concat(lines)
+      end
+      assert(PLAN("first", "general"):find("Apply in order · armor", 1, true))
+      sbo.command("combat plan general off armor")
+      assert(sbo.cfg.combatPlans.first.general.off.armor)
+      assert(not PLAN("first", "general", sbo.cfg.combatPlans.first.general):find("Apply in order · armor", 1, true))
+      sbo.command("combat plan boss traits spells")
+      assert(PLAN("first", "boss", sbo.cfg.combatPlans.first.boss):find("armor → spell shield", 1, true))
+      sbo.command("combat plan boss reagents off")
+      assert(PLAN("first", "boss", sbo.cfg.combatPlans.first.boss):find("Apply in order · armor\n", 1, true))
+      sbo.characterName = "second"
+      assert(not PLAN("second", "general"):find("armor", 1, true))
+      sbo.formatters.skills({"[ # ] [ Spell Name ]", "1 armor  AIR 20 10% 62%"}, 100)
+      sbo.command("combat plan general")
+      assert(not sbo.cfg.combatPlans.second.general.off)
+      assert(PLAN("second", "general"):find("62%", 1, true))
+      assert(not PLAN("second", "boss"):find("spell shield", 1, true))
+      sbo.characterName = "first"
+      sbo.command("combat plan general on armor")
+      assert(not sbo.cfg.combatPlans.first.general.off.armor)
+      assert(PLAN("first", "general"):find("80%", 1, true))
+    """)
+
+
+@test
+def combat_plan_uses_measured_amounts_and_recalculates_the_survival_scenario():
+    o = Oven()
+    o.lua(r"""
+      sbo.characterName, sbo.combatPlanScoreOwner, sbo.combatPlanGearOwner = "first", "first", "first"
+      sbo.cfg.maxes = {hp=1000, sp=1000, st=1000}
+      sbo.cfg.char = {combat={dmgType="pierce"}}
+      sbo.cfg.abilitiesRead = 5
+      sbo.cfg.abilities = {
+        kick={kind="skill",types="bash",base=999,time=1},
+        backstab={kind="skill",types="pierce",time=2},
+        ["cure light"]={kind="spell",tags="Heal",time=2,sp=40},
+      }
+      sbo.cfg.combatPlanSkills = {first={kick={lrnd=70},backstab={lrnd=75},["cure light"]={lrnd=80}}}
+      local plan = {seconds=20, melee=10, incoming=60,
+        measurements={backstab={amount=500}, ["cure light"]={amount=400}}}
+      function REPORT(p)
+        local out = {}
+        for _, row in ipairs(sbo.combatPlanLines("first","combat",p,100)) do
+          for _, segment in ipairs(row) do out[#out + 1] = segment[2] end
+          out[#out + 1] = "\n"
+        end
+        return table.concat(out)
+      end
+      local active = REPORT(plan)
+      assert(active:find("0.0s  backstab",1,true))
+      assert(active:match("Uses[^\n]*cure light"))
+      assert(not active:match("Uses[^\n]*kick"))
+      plan.off = {["cure light"]=true,backstab=true}
+      assert(REPORT(plan):find("unable to survive",1,true))
+      assert(not REPORT(plan):find("Uses · backstab",1,true))
+    """)
+
+
+@test
 def map_town_by_name():
     # "sbo map vir": the town Vir, not the shop selling "virga pastoris" nor New Kolvir
     o = Oven()
