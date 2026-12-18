@@ -133,6 +133,10 @@ hasn't found yet, it asks the game (walking to the right area first, if another 
 you're idle it also learns each area's features by itself, one question at a time
 (`sbo config map.wherelearn off` to stop).
 
+The Sigil Underground world view uses [Annwn’s Ogle Alyria tiles](https://annwn.info/tools/map/?plane=8),
+version 1792777045, assembled at one pixel per room. The world view falls back to the original
+bitmap while the display file is unavailable. Travel planning still uses the original terrain data.
+
 ## Bosses (`sbo boss`)
 
 - `sbo boss tiers` shows the seven tiers from `help boss`. Search results and next-boss suggestions include the matching tier description.

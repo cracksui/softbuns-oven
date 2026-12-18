@@ -1880,6 +1880,39 @@ def limbo_entry_clears_only_its_old_map_and_waits_for_a_placeable_room():
 
 
 @test
+def world_map_sigil_display_uses_new_tiles_without_replacing_routing_bitmap():
+    o = Oven()
+    folder = Path(o.home) / "oven_maps"
+    folder.mkdir(exist_ok=True)
+    asset = "sigilug-annwn-20261023.bmp"
+    o.lua("""
+      local map = "Sigil Underground"
+      BASE_MAP = {}
+      sbo.worldImage = function(name) assert(name == map); return BASE_MAP end
+      sbo.worldFetch = function(entry) FETCH = entry; REQUESTS = (REQUESTS or 0) + 1 end
+      assert(sbo.worldDisplayImage(map) == BASE_MAP)
+      assert(sbo.worldDisplayImage(map) == BASE_MAP and REQUESTS == 1)
+      assert(FETCH.url == "https://raw.githubusercontent.com/x/y/main/maps/sigilug-annwn-20261023.bmp")
+    """)
+    shutil.copyfile(Path(ROOT) / "maps" / asset, folder / asset)
+    o.lua("""
+      local map = "Sigil Underground"
+      local img = sbo.worldDisplayImage(map)
+      assert(img ~= BASE_MAP and img.w == 2300 and img.h == 1500)
+      local function pixel(x, y)
+        local offset = img.off + (img.h - 1 - y) * img.row + x * 3
+        return img.data:byte(offset + 1, offset + 3)
+      end
+      local b, g, r = pixel(1342, 1063)
+      assert(b == 128 and g == 128 and r == 128)
+      b, g, r = pixel(1319, 1144)
+      assert(b == 255 and g == 0 and r == 255)
+      assert(sbo.worldDisplayImage(map) == img and sbo.worldImage(map) == BASE_MAP)
+      assert(not sbo.worldImages["sigilug-annwn-20261023.bmp"])
+    """)
+
+
+@test
 def world_map_follows_through_a_portal():
     o = Oven()
     o.lua("""DL = {}; downloadFile = function(path, url) DL[#DL+1] = url end

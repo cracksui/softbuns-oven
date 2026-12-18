@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.329"
+M.version = "1.99.330"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -18321,7 +18321,36 @@ function M.worldFetch(e)
       end
     end)
   end
-  return downloadFile(dir() .. "/" .. e.file, BASE .. e.file)
+  return downloadFile(dir() .. "/" .. e.file, e.url or BASE .. e.file)
+end
+
+-- Annwn's newer Sigil Underground artwork is for the world-map panel.
+-- Keep it out of the terrain palette and the worker's navigable map.
+function M.worldDisplayImage(mapName)
+  local base, why = M.worldImage(mapName)
+  local layer = M.worldFileFor(mapName)
+  if not layer or layer.file ~= "sigilug.bmp" then return base, why end
+  if M.worldSigilDisplay then return M.worldSigilDisplay end
+  local file = "sigilug-annwn-20261023.bmp"
+  if M.worldSigilDisplayInvalid then return base, why end
+  local f = io.open(dir() .. "/" .. file, "rb")
+  if f then
+    local data = f:read("*a")
+    f:close()
+    local w, h = 2300, 1500
+    local row, off = w * 3, 54
+    if #data == off + row * h and data:sub(1, 2) == "BM" and le(data, 11, 4) == off
+        and le(data, 19, 4) == w and le(data, 23, 4) == h and le(data, 29, 2) == 24
+        and le(data, 31, 4) == 0 then
+      M.worldSigilDisplay = { data = data, w = w, h = h, row = row, off = off }
+      return M.worldSigilDisplay
+    end
+    M.worldSigilDisplayInvalid = true
+  elseif not M.worldSigilDisplayRequested then
+    M.worldSigilDisplayRequested = true
+    M.worldFetch({ file = file, url = "https://raw.githubusercontent.com/" .. M.REPO .. "/main/maps/" .. file })
+  end
+  return base, why
 end
 
 function M.crystalMapDownloaded(path, err)
@@ -20133,7 +20162,7 @@ function M.worldDrawNow()
   local here = M.worldHere
   -- following you: the map you're on (through a portal to the Faerie Plane, that one); else the one you chose (⇅)
   local mapName = (v.follow ~= false and here and here.map) or v.map or (here and here.map) or "Alyria"
-  local img, why = M.worldImage(mapName)
+  local img, why = M.worldDisplayImage(mapName)
   if not img then lab:setStyleSheet("background-color: rgba(10,10,14,255); color: " .. M.hex("dim") .. "; qproperty-alignment: 'AlignCenter';"); lab:echo(why or "") return end
   local okW, lw = pcall(function() return lab:get_width() end)
   local okH, lh = pcall(function() return lab:get_height() end)
