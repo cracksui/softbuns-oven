@@ -541,12 +541,54 @@ impl Planner {
         None
     }
 
+    fn add_final_walks(&self, graph: &mut Graph, request: &Request, limit: f64) {
+        if limit <= (SHORT + 1) as f64 * WALK_SECONDS { return; }
+        let mut approaches = HashMap::new();
+        for &goal in &request.targets {
+            if self.map.wilds.contains_key(&goal) {
+                approaches.insert(goal, 0.0_f64);
+            }
+            let local_walks = graph.incoming.get(&goal).into_iter().flatten()
+                .map(|&id| &graph.legs[id]).filter(|leg| leg.kind == Kind::Walk)
+                .map(|leg| (leg.from, leg.seconds));
+            for (room, walk_seconds) in std::iter::once((goal, 0.0)).chain(local_walks) {
+                for &id in graph.incoming.get(&room).into_iter().flatten() {
+                    let leg = &graph.legs[id];
+                    if leg.kind != Kind::Step || !self.map.wilds.contains_key(&leg.from) { continue; }
+                    let seconds = walk_seconds + leg.seconds;
+                    let best = approaches.entry(leg.from).or_insert(seconds);
+                    *best = best.min(seconds);
+                }
+            }
+        }
+        if approaches.is_empty() { return; }
+        let times = graph.minimum_times(request.here, limit);
+        let existing: HashSet<_> = graph.legs.iter().filter(|leg| leg.kind == Kind::Wild)
+            .map(|leg| (leg.from, leg.to)).collect();
+        let mut walks = Vec::new();
+        for (to, suffix) in approaches {
+            let goal = self.map.wilds[&to];
+            for &from in &graph.wild {
+                let Some(&prefix) = times.get(&from) else { continue };
+                if existing.contains(&(from, to)) || request.excluded.wild.contains(&(from, to)) { continue; }
+                let Some(n) = self.map.wilds[&from].distance(goal)
+                    .filter(|n| (SHORT + 1..=LONG).contains(n)) else { continue };
+                if prefix + n as f64 * WALK_SECONDS + suffix <= limit {
+                    let mut leg = Leg::new(from, to, Kind::Wild, n, 0.0, n as f64 * WALK_SECONDS);
+                    leg.verify = true;
+                    walks.push(leg);
+                }
+            }
+        }
+        walks.sort_unstable_by_key(|leg| (leg.from, leg.to));
+        for leg in walks { graph.add(leg); }
+    }
+
     fn plan(&mut self, request: &Request) -> Option<(Vec<Leg>, Weight)> {
         self.add_positions(std::iter::once(request.here).chain(request.targets.iter().copied())
             .chain(request.dynamic.iter().flat_map(|leg| [leg.from, leg.to])));
         let mut graph = self.graph(request);
         let mut bridged = false;
-        let mut checked_final_walks = false;
         let mut baseline = None;
         for _ in 0..32 {
             let forward = graph.reachable([request.here], false);
@@ -588,45 +630,19 @@ impl Planner {
                         }
                         leg.verify = false;
                     } else {
-                        self.verify(leg, SHORT);
+                        let limit = if leg.steps > SHORT { LONG } else { SHORT };
+                        self.verify(leg, limit);
                     }
                     changed = true;
                 }
             }
             if !changed {
                 if baseline.is_none() {
+                    // A recall or ride can make the target reachable without finding a
+                    // competitive walk to its entrance. Rank both against this first route.
+                    self.add_final_walks(&mut graph, request, weight.seconds + weight.fare_delay);
                     baseline = Some((path, weight));
                     continue;
-                }
-                let limit = weight.seconds + weight.fare_delay;
-                if !checked_final_walks && limit > (SHORT + 1) as f64 * WALK_SECONDS
-                    && request.targets.iter().any(|id| self.map.wilds.contains_key(id))
-                {
-                    checked_final_walks = true;
-                    let times = graph.minimum_times(request.here, limit);
-                    let mut walks = Vec::new();
-                    for &to in &request.targets {
-                        let Some(goal) = self.map.wilds.get(&to) else { continue };
-                        for &from in &graph.wild {
-                            let Some(&time) = times.get(&from) else { continue };
-                            if request.excluded.wild.contains(&(from, to)) { continue; }
-                            if let Some(n) = self.map.wilds[&from].distance(*goal).filter(|n| (SHORT + 1..=LONG).contains(n)) {
-                                let estimate = time + n as f64 * WALK_SECONDS;
-                                if estimate < limit { walks.push((estimate, from, to, n)); }
-                            }
-                        }
-                    }
-                    walks.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)).then_with(|| a.2.cmp(&b.2)));
-                    let mut added = false;
-                    for (estimate, from, to, n) in walks.into_iter().take(BRIDGES) {
-                        let mut leg = Leg::new(from, to, Kind::Wild, n, 0.0, 0.0);
-                        self.verify(&mut leg, LONG);
-                        if leg.stamina.is_finite() && estimate + leg.seconds - n as f64 * WALK_SECONDS < limit {
-                            graph.add(leg);
-                            added = true;
-                        }
-                    }
-                    if added { baseline = Some((path, weight)); continue; }
                 }
                 return Some((path.into_iter().map(|id| graph.legs[id].clone()).collect(), weight));
             }
@@ -1273,7 +1289,7 @@ mod tests {
     }
 
     #[test]
-    fn builds_and_verifies_a_long_connector_from_snapshot_facts() {
+    fn compares_a_long_approach_to_an_area_entrance_with_recall() {
         let mut req = request();
         req.here = 100;
         let grid = Grid {
@@ -1289,13 +1305,30 @@ mod tests {
         };
         planner.map.wilds.insert(100, Position { map: 1, x: 0, y: 0 });
         planner.map.wilds.insert(250, Position { map: 1, x: 150, y: 0 });
-        planner.map.gates.push((250, 3, "73".into(), String::new()));
-        let (legs, _) = planner.plan(&req).unwrap();
-        assert_eq!(legs[0].kind, Kind::Wild);
-        assert_eq!(legs[0].steps, 150);
-        assert_eq!(legs[1].kind, Kind::Step);
+        for id in [3, 4] {
+            planner.map.rooms.insert(id, RoomInfo { area: 1, locked: false, wild: false });
+        }
+        planner.map.reverse.insert(3, vec![(4, "65".into())]);
+        planner.map.gates.push((250, 4, "73".into(), String::new()));
+        let mut recall = Leg::new(100, 20, Kind::Recall, 0, 0.0, 3.0);
+        recall.command = "default-home".into();
+        planner.map.services.push(Leg::new(20, 250, Kind::Ride, 0, 0.0, 80.0));
+        for options in [vec![], vec![recall.clone()]] {
+            req.dynamic = options;
+            let (legs, weight) = planner.plan(&req).unwrap();
+            assert_eq!(legs.iter().map(|leg| leg.kind).collect::<Vec<_>>(),
+                [Kind::Wild, Kind::Step, Kind::Walk]);
+            assert_eq!(legs[0].steps, 150);
+            assert!((weight.seconds - 60.8).abs() < 1e-9);
+        }
 
+        planner.map.services[0].seconds = 30.0;
+        assert_eq!(planner.plan(&req).unwrap().0[0].kind, Kind::Recall);
+
+        planner.map.services[0].seconds = 80.0;
         planner.grids.get_mut(&1).unwrap().0.costs[75] = 0.0;
+        assert_eq!(planner.plan(&req).unwrap().0[0].kind, Kind::Recall);
+        req.dynamic.clear();
         assert!(planner.plan(&req).is_none());
     }
 }
