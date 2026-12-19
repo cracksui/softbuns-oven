@@ -6790,6 +6790,37 @@ def crystal_scroll_aligns_terrain_and_preserves_an_unresolved_clue():
 
 
 @test
+def crystal_scroll_matches_the_confirmed_auryn_pass():
+    import json
+
+    data = json.loads(Path(fixture("crystal-auryn.json")).read_text())
+    o = Oven()
+    palette = {tag: bytes.fromhex(pixel) for tag, pixel in data["palette"].items()}
+    x, y = data["x"], data["y"]
+    width = x + len(data["bitmap"][0])
+    height = y + len(data["bitmap"])
+    stride = (width * 3 + 3) // 4 * 4
+    pixels = bytearray(stride * height)
+    for offset, line in enumerate(data["bitmap"]):
+        start = (height - 1 - y - offset) * stride + x * 3
+        pixels[start:start + len(line) * 3] = b"".join(palette[code] for code in line)
+
+    o.L.globals().IMAGE = o.L.table_from({
+        "name": "Alyria", "data": bytes(pixels), "w": width, "h": height,
+        "row": stride, "off": 0,
+    })
+    o.lua("""sbo.worldImage = function(name)
+      if name == "alyria" then return IMAGE end
+    end""")
+    lines = ["Item 'a tightly-rolled scroll' is type parchment, alignment 0, made of paper.",
+             "It looks like this map depicts an area closest to Auryn.", *data["scroll"]]
+    output, _ = o.sbo.format("item", "map", o.L.table_from(lines), 96, None, False, False)
+    plain = ["".join(segment[2] for segment in row.values()
+                     if hasattr(segment, "items")) for row in output.values()]
+    assert "X · Alyria [257, 1124]  Go ▸" in plain, plain
+
+
+@test
 def crystal_scroll_combines_coastline_rows_with_sparse_forest_tiles():
     o = Oven()
     shoreline = [9, 12, 10, 14, 11, 16, 13, 15, 8]
