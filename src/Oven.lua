@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.338"
+M.version = "1.99.339"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -2591,8 +2591,9 @@ function M.parseTrain(raw)
   local rows, prac, started = {}, nil, false
   for idx, l in ipairs(raw) do
     local t = trim(l)
-    local p = t:match("^You have (%d+) practice sessions?")
-    if p then prac = tonumber(p) end
+    local p = t:match("^You have (%d[%d,]*) practice sessions?")
+      or t:match("^You have %[(%d[%d,]*)%] practice sessions?")
+    if p then prac = tonumber((p:gsub(",", ""))) end
     if t:match("^Attribute Name") then started = true
     elseif started then
       local name, cur, mx, cost = t:match("^(%a[%a ]-)%s+(%d+)/(%d+)%s+(%d+)$")
@@ -2681,17 +2682,20 @@ end
 function M.formatters.skills(raw, width, redraw)
   local tr = M.parseTrain(raw)
   if tr then
-    local out, prac = {}, tr.prac or 0
+    local out, prac = {}, tr.prac
+    if prac == nil then prac = tonumber((M.gmcpGet("char.worth") or {}).pracs) end
     local total, estimated, amounts = 0, false, {}
     local nameW = 0
     for _, r in ipairs(tr.rows) do nameW = math.max(nameW, ulen(r.name)) end
     local gw = width >= 80 and 10 or 6
-    out[#out + 1] = { { C.key, pad("", nameW) .. "     current" .. string.rep(" ", gw + 1) .. "   cost" } }
+    local heading = pad("", nameW) .. "     current" .. string.rep(" ", gw + 1) .. "   cost"
+    out[#out + 1] = {}
     local vitals = { hp = true, sp = true, st = true }
     for i, r in ipairs(tr.rows) do
       if vitals[r.name] and i > 1 and not vitals[tr.rows[i - 1].name] then blank(out) end
       local full = r.cur >= r.max
-      local afford = (not full and r.cost > 0) and math.floor(prac / r.cost) or 0
+      local canTrain = prac ~= nil and r.cost > 0
+      local afford = canTrain and math.floor(prac / r.cost) or 0
       local row = { { full and C.dim or C.item, pad(r.name, nameW) } }
       row[#row + 1] = { C.num, string.format("%12s ", r.cur .. "/" .. r.max) }
       addAll(row, M.gauge(r.cur, r.max, gw, vitals[r.name] and C.slot or nil))
@@ -2706,21 +2710,30 @@ function M.formatters.skills(raw, width, redraw)
         local estimate = remaining ~= gain
         total, estimated = total + cost, estimated or estimate
         row[#row + 1] = { C.dim, "   to max " }
-        amounts[row] = (estimate and "~" or "") .. commaNum(cost)
+        local bought = math.min(afford, sessions)
+        local increase = math.min(remaining, bought * gain)
+        amounts[row] = {
+          cost = (estimate and "~" or "") .. commaNum(cost),
+          gain = canTrain and ((bought > 1 and "~" or "") .. "+" .. commaNum(increase)) or "?",
+          color = increase > 0 and C.plus or C.dim,
+        }
       end
       out[#out + 1] = row
     end
     local totalText = (estimated and "~" or "") .. commaNum(total)
     local formatAmount = "%" .. #totalText .. "s"
-    for row, amount in pairs(amounts) do
-      row[#row + 1] = { C.num, formatAmount:format(amount) }
-      row[#row + 1] = { C.dim, " pr" }
-    end
     local amountStart = nameW + 13 + gw + 7 + #"   to max "
-    out[#out + 1] = { { C.rule, string.rep("─", math.min(width, amountStart + #totalText + #" pr")) } }
+    local gainStart = amountStart + #totalText + #" pr  "
+    out[1] = { { C.key, pad(heading, gainStart) .. "Affordable" } }
+    for row, amount in pairs(amounts) do
+      row[#row + 1] = { C.num, formatAmount:format(amount.cost) }
+      row[#row + 1] = { C.dim, " pr  " }
+      row[#row + 1] = { amount.color, amount.gain }
+    end
+    out[#out + 1] = { { C.rule, string.rep("─", math.min(width, gainStart + #"Affordable")) } }
     out[#out + 1] = { { C.key, pad("Total to max", amountStart) }, { C.num, totalText }, { C.dim, " pr" } }
-    out[#out + 1] = { { C.dim, "Cost per session · ~ estimate at current rate · HP/SP/ST gain 10 per session" } }
-    return out, "Train  (" .. prac .. " practices)"
+    out[#out + 1] = { { C.dim, "Affordable uses your full balance per row · ~ estimate at current rate" } }
+    return out, prac and ("Train  (" .. commaNum(prac) .. " practices)") or "Train"
   end
 
   local tbl = M.parseSkillTable(raw)

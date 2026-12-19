@@ -3675,7 +3675,7 @@ def training_cost_breakdowns():
       assert(utf8.len(text) <= 57 and not text:find("ABJ", 1, true), text)
       local base, mastery, grandmastery = sbo.skillTrainingCosts(70, {practice = 2, trainCap = 75})
       assert(base == 10 and mastery == "–" and grandmastery == "–")
-      local rawTrain = {"You have 100 practice sessions.", "Attribute Name Current Stat Practice Cost",
+      local rawTrain = {"You have [100] practice sessions.", "Attribute Name Current Stat Practice Cost",
         "personality 8/10 80", "luck 9/10 80", "hp 1646/2000 30", "sp 1833/2000 27", "st 1990/2000 20"}
       local train = TEXT(rawTrain)
       assert(train:find("to max ~160 pr", 1, true) and train:find("to max 80 pr", 1, true)
@@ -3685,7 +3685,7 @@ def training_cost_breakdowns():
       for _, row in ipairs(sbo.formatters.skills(rawTrain, 78)) do
         local line = ""
         for _, seg in ipairs(row) do line = line .. seg[2] end
-        local beforeUnits = line:match("^(.*%d) pr$")
+        local beforeUnits = line:match("^(.*%d) pr")
         if beforeUnits then
           unitsColumn = unitsColumn or utf8.len(beforeUnits)
           assert(utf8.len(beforeUnits) == unitsColumn, line)
@@ -3693,6 +3693,12 @@ def training_cost_breakdowns():
         end
       end
       assert(count == 6)
+      assert(train:find("~160 pr +1", 1, true) and train:find("~1,080 pr ~+30", 1, true)
+        and train:find("20 pr +10", 1, true), train)
+      local edge = TEXT({"You have [1,000] practice sessions.", "Attribute Name Current Stat Practice Cost",
+        "personality 8/10 80", "hp 1996/2000 30", "sp 1900/2000 1200"})
+      assert(edge:find("160 pr ~+2", 1, true) and edge:find("30 pr +4", 1, true)
+        and edge:find("12,000 pr +0", 1, true), edge)
     """)
 
 
