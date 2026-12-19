@@ -161,6 +161,19 @@ multipliers and scenario conversions (`damageunit` and `healunit`), since a help
 does not specify HP. Use `sbo combat plan combat measure 200 cure light` to override an estimate
 with observed HP per use. Use `measure auto cure light` to remove it. Use `traits aggressive`
 for an aggressive NPC and set known immunities with traits such as `immune-bash`.
+Use `resist bash 20` for a scenario where bash loses 20% of its damage. The planner averages
+mitigation across listed damage types and applies `resist spell` as an additional spell reduction.
+Use `resist bash auto` to clear the override.
+
+The combat abilities view lists inputs for effects whose magnitudes depend on the matchup or
+are absent from help. `kickland` and `kicklocation` are percentages. A value of 120 for
+`kicklocation` models 20% more Kick damage from Martial Arts hit locations. `maextra` supplies
+average extra damage per round for a compatible melee weapon. With the `blood-kicks` trait,
+`freekicks` adds expected kicks per round alongside normal attacks. `layoutloss` adds incoming
+HP/s for one round after Lay Out, and `curecombat` sets the percentage of Cure Light healing
+retained in combat. `flagthroat` adds threshold points when Raise Black Flag appears in your
+current affects. Use `traits panicked` for Feeding’s skill-power bonus or `feed-bane` for a
+target that wards Feeding off.
 Results are advisory. The planner does not send any combat commands.
 
 ## Bosses (`sbo boss`)

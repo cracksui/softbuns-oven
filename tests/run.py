@@ -6174,6 +6174,18 @@ def combat_plan_ranks_build_formulas_without_dummy_data_and_keeps_auto_attacks()
       assert(report():find("kick ×2",1,true) and report():find("~360 damage",1,true))
       plan.threats = {["immune-bash"]=true}
       assert(report():find("~120 damage",1,true) and report():find("target immune",1,true))
+      plan.threats = {["blood-kicks"]=true, headless=true}
+      plan.freekicks, plan.kicklocation = 0.5, 150
+      sbo.cfg.combatPlanSkills.first["martial arts"] = {lrnd=75}
+      sbo.affNow = function()
+        return {character="first", mods={}, spells={}, byspell={concealment={["damage-kick"]=20}}}
+      end
+      local modified = report()
+      assert(modified:find("~960 damage",1,true) and modified:find("target has no head",1,true), modified)
+      plan.off["martial arts"] = true
+      assert(report():find("~680 damage",1,true), report())
+      plan.resists = {bash=50}
+      assert(report():find("~400 damage",1,true), report())
     """)
 
 
