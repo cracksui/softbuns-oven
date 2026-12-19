@@ -6186,6 +6186,18 @@ def combat_plan_ranks_build_formulas_without_dummy_data_and_keeps_auto_attacks()
       assert(report():find("~680 damage",1,true), report())
       plan.resists = {bash=50}
       assert(report():find("~400 damage",1,true), report())
+      plan.resists, plan.threats, plan.freekicks = nil, nil, nil
+      plan.kickstumble = 100
+      plan.seconds = 15
+      assert(report():find("recover balance",1,true), report())
+      plan.kickstumble, plan.targethp, plan.throatland = nil, 160, 50
+      plan.melee, plan.seconds = 0, 12
+      sbo.cfg.abilities.kick.time = 1
+      plan.measurements = {kick={amount=150}}
+      sbo.cfg.abilities.kick.st, plan.st = 5, 5
+      assert(report():find("target defeated if Slit Throat lands",1,true), report())
+      plan.threats = {headless=true}
+      assert(not report():find("slit throat ×",1,true), report())
     """)
 
 

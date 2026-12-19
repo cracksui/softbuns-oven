@@ -173,7 +173,13 @@ average extra damage per round for a compatible melee weapon. With the `blood-ki
 HP/s for one round after Lay Out, and `curecombat` sets the percentage of Cure Light healing
 retained in combat. `flagthroat` adds threshold points when Raise Black Flag appears in your
 current affects. Use `traits panicked` for Feeding’s skill-power bonus or `feed-bane` for a
-target that wards Feeding off.
+target that wards Feeding off. Model successful Feeding paralysis in full rounds with
+`feedparalyze` and supply the bonus from an active Hemophage with `hemophage`. The
+`kickstumble` percentage estimates lost rounds after a failed Kick. Lay Out can consume
+axes from the `axes` budget based on skill power, with the bonus set by `layoutaxe`.
+Set `targethp` and `throatland` to include a conditional Slit Throat finish. The timeline
+explicitly marks a projected win that depends on the finisher landing. Open **Abilities**
+to see captured skills and spells missing a model or a help page.
 Results are advisory. The planner does not send any combat commands.
 
 ## Bosses (`sbo boss`)

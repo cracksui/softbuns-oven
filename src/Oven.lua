@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.336"
+M.version = "1.99.337"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -31545,7 +31545,9 @@ local scenarioKeys = { seconds = {10, 600}, incoming = {0, 10000}, regen = {0, 1
   targethp = {0, 10000000}, melee = {0, 100000}, sp = {0, 100000}, st = {0, 100000},
   round = {1, 20}, damageunit = {1, 10000}, healunit = {1, 10000}, castmelee = {0, 100},
   kickland = {0, 100}, kicklocation = {0, 300}, maextra = {0, 10000}, freekicks = {0, 10},
-  layoutloss = {0, 10000}, curecombat = {0, 100}, flagthroat = {0, 90} }
+  layoutloss = {0, 10000}, curecombat = {0, 100}, flagthroat = {0, 90}, throatland = {0, 100},
+  kickstumble = {0, 100}, feedparalyze = {0, 20}, hemophage = {0, 10000},
+  layoutaxe = {0, 10000}, axes = {0, 1000} }
 
 local DEFAULT_ROUND, DAMAGE_UNIT, HEAL_UNIT = 3, 60, 100
 
@@ -31631,6 +31633,8 @@ local function estimate(row, plan, analysis, gear, hp, hide)
     row.amount = math.max(0, (factor * (plan.damageunit or DAMAGE_UNIT) * (1 + percent / 100) + modifier) * proficiency)
     if types > 0 then row.amount = row.amount * retained / types end
     if a.kind == "spell" then row.amount = row.amount * (1 - ((plan.resists or {}).spell or 0) / 100) end
+    if name == "feeding" and traits.hemophage then row.amount = row.amount + (plan.hemophage or 0) end
+    if name == "lay out" then row.axeChance = math.min(1, power * 0.03) end
     row.source, row.benchmark = "help damage scale", true
   elseif row.kind == "heal" and a.multiplier and a.multiplier > 0 then
     local base = a.multiplier * (plan.healunit or HEAL_UNIT)
@@ -31690,7 +31694,8 @@ local function candidates(who, profile, plan)
       or (hasTag(a, "Buff") and (not a.target or a.target ~= "Offensive") and "buff")
       or ((a.types or a.base) and "attack") or (hasTag(a, "Debuff") and "react")
     if name == "backstab" then kind = "opener" end
-    if pct > 0 and kind and (profile == "combat" or kind == "buff" or (profile == "boss" and kind == "react")) then
+    if pct > 0 and (profile == "combat" or kind == "buff" or (profile == "boss" and kind == "react")) then
+      kind = kind or "unmodeled"
       local active = M.affectPanelState and M.affectPanelState.effects and M.affectPanelState.effects[name]
       local timed = active and active.deadline and active.deadline > os.time() and active
       local duration = timed and timed.span or (a.duration and a.duration > 0 and 15 * a.duration)
@@ -31837,9 +31842,12 @@ local function rotation(rows, plan, who, known)
   end
   local target = plan.targethp or 0
   local starts, actions = {false}, {}
+  local finisher
   for _, row in ipairs(rows) do
     if applicable(row, plan) and row.time and row.time > 0 then
-      if row.kind == "buff" and row.duration and not row.covered and not row.active and not row.help.drain
+      if row.threshold and target > 0 and (plan.throatland or 0) > 0 then
+        finisher = row
+      elseif row.kind == "buff" and row.duration and not row.covered and not row.active and not row.help.drain
           and (not row.threat or (plan.threats or {})[row.threat]) then
         local dps, loss = effects(row.mods)
         if dps > melee or loss < baseLoss then actions[#actions + 1] = row end
@@ -31859,11 +31867,16 @@ local function rotation(rows, plan, who, known)
   end)
   local best
   for _, opener in ipairs(starts) do
-    local t, damage, hp, dead = 0, 0, maxhp or 1, false
+    local t, damage, hp, dead, conditional = 0, 0, maxhp or 1, false, false
     local sp = plan.sp or tonumber(pools.sp) or math.huge
     local st = plan.st or tonumber(pools.st) or math.huge
     local ready, uses, sequence, counts, buffs = {}, {}, {}, {}, {}
-    local imbalanceUntil = 0
+    local imbalanceUntil, paralyzedUntil, stumble = 0, 0, 0
+    local axes = plan.axes or 0
+    local function axeBonus(action)
+      local chance = math.min(axes, action.axeChance or 0)
+      return chance * (plan.layoutaxe or 0), chance
+    end
     local function available(a)
       return a and not a.help.preFight and a.sp <= sp and a.st <= st and actionSeconds(a, round) <= horizon - t
         and (ready[a.name] or 0) <= t
@@ -31875,13 +31888,20 @@ local function rotation(rows, plan, who, known)
         else for stat, n in pairs(buff.mods) do mods[stat] = (mods[stat] or 0) + n end end
       end
       local dps, loss = effects(mods)
-      if t < imbalanceUntil then loss = loss + (plan.layoutloss or 0) end
+      if t < paralyzedUntil then loss = -math.max(0, plan.regen or 0) end
+      if t < imbalanceUntil and t >= paralyzedUntil then loss = loss + (plan.layoutloss or 0) end
       if martial and martialWeapon then
         dps = dps + (plan.maextra or 0) / round
       end
       local pick, value
+      local recovery = stumble >= 1
+      if recovery then stumble = stumble - 1 end
       if t == 0 and available(opener) then pick = opener end
-      if not pick then
+      if not pick and not recovery then
+        if available(finisher) and (target - damage) / target <= finisher.threshold / 100
+            and hp > loss * actionSeconds(finisher, round) then
+          pick, value = finisher, (target - damage) * plan.throatland / 100 / actionSeconds(finisher, round)
+        end
         for _, a in ipairs(actions) do
           if available(a) then
             local seconds = actionSeconds(a, round)
@@ -31899,7 +31919,10 @@ local function rotation(rows, plan, who, known)
               gain = missing >= math.min(maxhp * 0.35, a.amount) and hp > loss * seconds
                 and 1e6 + math.min(missing, a.amount) / seconds - displaced or -1
             end
-            if a.name == "lay out" then
+            if a.name == "kick" then
+              gain = gain - (plan.kickstumble or 0) / 100 * (dps + gain)
+            elseif a.name == "lay out" then
+              gain = gain + axeBonus(a) / seconds
               local extraLoss = (plan.layoutloss or 0) * math.min(round, horizon - t - seconds)
               gain = gain - extraLoss / seconds
             end
@@ -31909,8 +31932,8 @@ local function rotation(rows, plan, who, known)
         end
       end
       local dt = pick and actionSeconds(pick, round) or math.min(round, horizon - t)
-      local name = pick and pick.name or "melee"
-      local auto = dps * meleeShare(pick) + (freeKicks or 0)
+      local name = pick and pick.name or recovery and "recover balance" or "melee"
+      local auto = recovery and 0 or dps * meleeShare(pick) + (freeKicks or 0)
       if target > 0 and auto > 0 and (target - damage) / auto < dt then
         dt, pick = (target - damage) / auto, nil
       end
@@ -31933,9 +31956,20 @@ local function rotation(rows, plan, who, known)
           end
           if pick.kind == "heal" then hp = math.min(maxhp, hp + pick.amount)
           elseif pick.kind == "buff" then buffs[name] = {mods = pick.mods, untilTime = t + pick.duration}
+          elseif pick == finisher then
+            conditional = plan.throatland < 100
+            damage = math.max(damage, target)
           else
             damage = damage + pick.amount
-            if pick.name == "lay out" then imbalanceUntil = t + round end
+            if pick.name == "kick" then stumble = stumble + (plan.kickstumble or 0) / 100 end
+            if pick.name == "feeding" and not traits["immune-paralysis"] then
+              paralyzedUntil = t + math.floor((plan.feedparalyze or 0) / round) * round
+            end
+            if pick.name == "lay out" then
+              imbalanceUntil = t + round
+              local bonus, spent = axeBonus(pick)
+              damage, axes = damage + bonus, axes - spent
+            end
             if pick.name == "backstab" and pick.setup then
               buffs["cunning strike"] = {mods = {accuracy = 2}, untilTime = t + 15}
             end
@@ -31949,7 +31983,7 @@ local function rotation(rows, plan, who, known)
     if not best or rating > best.rating or (rating == best.rating
         and (won and t < best.seconds or not won and damage > best.damage)) then
       best = {seconds = t, damage = damage, hp = hp, rating = rating, won = won,
-        dead = dead, sequence = sequence, counts = counts, melee = melee, round = round, castMelee = castMelee}
+        dead = dead, conditional = conditional, sequence = sequence, counts = counts, melee = melee, round = round, castMelee = castMelee}
     end
   end
   return best
@@ -31981,7 +32015,8 @@ function M.combatPlanLines(who, profile, plan, width, details)
   if profile == "combat" then
     local result = rotation(rows, plan, who, known)
     if result then
-      local mode = result.won and "target defeated" or result.dead and "unable to survive" or "projected output"
+      local mode = result.won and (result.conditional and "target defeated if Slit Throat lands" or "target defeated")
+        or result.dead and "unable to survive" or "projected output"
       row(C.title, ("~%.0f damage in %.1fs · %s"):format(result.damage, result.seconds, mode))
       local shown = math.min(details and 12 or 4, #result.sequence)
       for i = 1, shown do
@@ -32002,7 +32037,10 @@ function M.combatPlanLines(who, profile, plan, width, details)
       if opener and opener.setup then row(C.dim, "Opener assumes you can hide before the pull.") end
       if result.counts["lay out"] then
         row(C.dim, plan.layoutloss and ("Lay Out · +%g incoming HP/s for the next round"):format(plan.layoutloss)
-          or "Lay Out vulnerability and bonus axe damage are unquantified.")
+          or "Lay Out vulnerability is unquantified. Set layoutloss if known.")
+        if not plan.axes or not plan.layoutaxe then
+          row(C.dim, "Lay Out’s optional axe proc uses axes carried and layoutaxe HP per landed axe.")
+        end
       end
       local kick, cause = byName.kick, byName["cause light"]
       if kick and cause and kick.amount and cause.amount and applicable(kick, plan) and applicable(cause, plan) then
@@ -32015,7 +32053,7 @@ function M.combatPlanLines(who, profile, plan, width, details)
         end
       end
       if byName.feeding and result.counts.feeding then
-        row(C.dim, "Feeding paralysis and Hemophage are unquantified. Set panicked or feed-bane if applicable.")
+        row(C.dim, "Feeding · panicked, feed-bane, hemophage and immune-paralysis traits · set feedparalyze if observed.")
       end
       if not next(result.counts) then row(C.dim, "Normal attacks fill rounds without an eligible action.") end
       local finisher = byName["slit throat"]
@@ -32052,6 +32090,16 @@ function M.combatPlanLines(who, profile, plan, width, details)
         row(C.dim, ("Scenario scale · %g damage / %g healing HP per help multiplier"):format(
           plan.damageunit or DAMAGE_UNIT, plan.healunit or HEAL_UNIT))
       end
+      local unmodeled, missing = 0, 0
+      for _, ability in ipairs(rows) do
+        if applicable(ability, plan) and ability.kind == "unmodeled" then
+          unmodeled = unmodeled + 1
+          if not next(ability.help) then missing = missing + 1 end
+        end
+      end
+      if unmodeled > 0 then
+        row(C.dim, ("Ability coverage · %d unscored (%d missing help) · see Abilities"):format(unmodeled, missing))
+      end
       if not plan.incoming then row(C.dim, "Set incoming damage to assess survival.") end
     else row(C.flag, "Read eq for melee damage, and score if you set incoming damage.") end
     if details then
@@ -32059,6 +32107,7 @@ function M.combatPlanLines(who, profile, plan, width, details)
       row(C.dim, "Scenario controls · incoming, targethp, seconds, melee, regen, round, castmelee, damageunit, healunit, sp, st")
       row(C.dim, "Interaction controls · kickland % · kicklocation % · maextra HP/round · freekicks uses/round (blood-kicks trait)")
       row(C.dim, "Target mitigation · resist <damage type|spell> <percent|auto>")
+      row(C.dim, "Procs · kickstumble % · feedparalyze seconds · hemophage HP/use · layoutaxe HP/hit · axes carried · throatland %")
       row(C.dim, "Survival controls · layoutloss incoming HP/s · curecombat % retained · flagthroat extra HP threshold points")
     end
   else
@@ -32125,6 +32174,9 @@ function M.combatPlanLines(who, profile, plan, width, details)
     if x.blocked then facts[#facts + 1] = x.blocked end
     if x.granted then facts[#facts + 1] = "gear-granted" end
     if x.note then facts[#facts + 1] = x.note end
+    if x.kind == "unmodeled" then
+      facts[#facts + 1] = next(x.help) and "help captured · effect not scored" or "help not captured"
+    end
     local mods = {}
     for stat, v in pairs(x.mods) do mods[#mods + 1] = ("%+d %s"):format(v, stat) end
     table.sort(mods)
@@ -32154,7 +32206,7 @@ function M.combatPlanCommand(argument, details)
   local profile, rest = trim(argument or ""):lower():match("^(%S+)%s*(.*)$")
   profile, rest = profile or "general", rest or ""
   if not profiles[profile] or rest == "help" then
-    return say("sbo combat plan general|boss|combat [abilities] · [on|off <ability>] · [traits <list>] · [resist <damage type|spell> <percent|auto>] · [reagents on|off] · [set <seconds|incoming|regen|targethp|melee|round|castmelee|damageunit|healunit|sp|st|kickland|kicklocation|maextra|freekicks|layoutloss|curecombat|flagthroat> <number>] · [measure <HP/use> <ability>]")
+    return say("sbo combat plan general|boss|combat [abilities] · [on|off <ability>] · [traits <list>] · [resist <damage type|spell> <percent|auto>] · [reagents on|off] · [set <scenario key> <number|auto>] · [measure <HP/use> <ability>]")
   end
   if rest == "abilities" then details, rest = true, "" end
   M.loadAbilityHelp()
