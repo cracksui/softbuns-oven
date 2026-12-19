@@ -142,7 +142,8 @@ bitmap while the display file is unavailable. Travel planning still uses the ori
 Read `score`, `eq`, `skill prof`, and `skill spells` on the character you want to plan. Use
 `sbo combat plan general` for routine buffs, `sbo combat plan boss` for a pre-pull buff order
 and situational responses, or `sbo combat plan combat` for a simulated combat sequence.
-The checkboxes recalculate the selected plan. You can also type
+The summary puts recommended actions first. Click **Abilities** for the complete list and
+checkboxes, then **Summary** to return. You can also type
 `sbo combat plan boss off spell shield` and use `on` to restore it.
 Settings are saved separately for each character and plan.
 

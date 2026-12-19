@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.332"
+M.version = "1.99.333"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -31435,14 +31435,14 @@ local context = {
   armor = {"buff", "Physical protection"},
   levitation = {"buff", "Movement and terrain"},
   glacierskin = {"buff", "Raises the regeneration cap"},
-  ["physical reinforcement"] = {"buff", "More HP, with ongoing stamina drain", "physical"},
+  ["physical reinforcement"] = {"buff", "More HP", "physical"},
   ["raise dukes"] = {"buff", "Short-range weapon or fist skill power", "short-range"},
   ["raise bar"] = {"buff", "Burst defense", "physical"},
   ["raise black flag"] = {"buff", "Slash damage and Slit Throat setup", "slash"},
   ["rites of bloodshed"] = {"buff", "Combat recovery", "bloodshed"},
   ["combat blink"] = {"buff", "Situational defensive magic", "physical"},
   goliath = {"buff", "Height and charge, bash or grapple damage", "outdoors"},
-  ["spell shield"] = {"buff", "Spell absorption with ongoing SP drain", "spells"},
+  ["spell shield"] = {"buff", "Spell absorption", "spells"},
   ["protection from evil"] = {"buff", "Protection against evil sources", "evil"},
   ["protection from good"] = {"buff", "Protection against good sources", "good"},
   ["cover of darkness"] = {"buff", "Stealth setup", "stealth"},
@@ -31740,37 +31740,56 @@ local function rotation(rows, plan, who, known)
   return best
 end
 
-function M.combatPlanLines(who, profile, plan, width)
+function M.combatPlanLines(who, profile, plan, width, details)
   local rows, known = candidates(who, profile, plan)
   local out = {header("gear", "", width, profiles[profile] .. " · " .. who)}
   local function row(color, text) out[#out + 1] = {{color, text}} end
-  local links = {}
+  local links, byName = {}, {}
+  for _, ability in ipairs(rows) do byName[ability.name] = ability end
+  local function toggle(ability)
+    local name, disabled = ability.name, ability.disabled
+    return {disabled and C.dim or C.plus, disabled and " ☐ " or " ✓ ",
+      action = function() M.combatPlanCommand(profile .. (disabled and " on " or " off ") .. name, details) end,
+      hint = "Toggle " .. name .. " for " .. profile}
+  end
   for _, name in ipairs({"general", "boss", "combat"}) do
     local tab = name
     links[#links + 1] = {tab == profile and C.title or C.slot, " [" .. tab .. "] ",
       action = function() M.combatPlanCommand(tab) end, hint = "Show " .. profiles[tab]}
   end
+  links[#links + 1] = {C.slot, details and " [Summary] " or (" [Abilities · " .. #rows .. "] "),
+    action = function() M.combatPlanCommand(profile, not details) end,
+    hint = details and "Show only the recommendations" or "See and toggle every ability"}
   out[#out + 1] = links
   if not next(known) then row(C.flag, "Read skill prof and skill spells to capture your abilities."); return out end
   if M.combatPlanGearOwner ~= who then row(C.dim, "Run eq to include this character’s equipped gear.") end
   if profile == "combat" then
     local result = rotation(rows, plan, who, known)
     if result then
-      local mode = result.won and "target defeated" or result.dead and "unable to survive" or "time window"
+      local mode = result.won and "target defeated" or result.dead and "unable to survive" or "projected output"
       row(C.title, ("~%.0f damage in %.1fs · %s"):format(result.damage, result.seconds, mode))
-      row(C.dim, ("Melee ~%.0f DPS · %s · casts occupy attack time"):format(result.melee,
-        plan.incoming and ("incoming " .. plan.incoming .. " HP/s after defenses") or "incoming damage unset"))
-      for i = 1, math.min(8, #result.sequence) do
+      local shown = math.min(details and 12 or 4, #result.sequence)
+      for i = 1, shown do
         local x = result.sequence[i]
-        row(C.text, ("  %5.1fs  %s"):format(x.seconds, x.name))
+        local ability = byName[x.name]
+        local label = i == 1 and "Open with" or "Then"
+        local action = x.name == "melee" and "normal attacks" or x.name
+        local line = { {C.dim, ("  %5.1fs  %-9s "):format(x.seconds, label)}, {C.key, action} }
+        if ability then line[#line + 1] = toggle(ability) end
+        out[#out + 1] = line
       end
+      if shown < #result.sequence then row(C.dim, "+" .. (#result.sequence - shown) .. " more action changes") end
       local used = {}
       for name, count in pairs(result.counts) do used[#used + 1] = name .. " ×" .. count end
       table.sort(used)
       if #used > 0 then row(C.dim, "Uses · " .. table.concat(used, ", ")) end
-    else row(C.flag, "Read eq and score, or set melee DPS and supply max HP for an incoming-damage scenario.") end
-    row(C.dim, "Measured attacks use dummy or user-entered HP. Help power is listed separately.")
-    row(C.dim, "Scenario controls · set incoming, targethp, seconds, melee, regen, sp or st")
+      if not next(result.counts) then row(C.dim, "No measured ability improved on normal attacks in this scenario.") end
+      if not plan.incoming then row(C.dim, "Damage estimate only. Set incoming damage to assess survival.") end
+    else row(C.flag, "Read eq for melee damage, and score if you set incoming damage.") end
+    if details then
+      row(C.dim, "Measured attacks use dummy or user-entered HP. Help power is listed separately.")
+      row(C.dim, "Scenario controls · set incoming, targethp, seconds, melee, regen, sp or st")
+    end
   else
     local picked = {}
     for _, x in ipairs(rows) do
@@ -31790,9 +31809,21 @@ function M.combatPlanLines(who, profile, plan, width)
       if a.rank ~= b.rank then return a.rank > b.rank end
       return a.name < b.name
     end)
-    local names = {}
-    for _, x in ipairs(picked) do names[#names + 1] = x.name end
-    row(C.title, #names > 0 and ("Apply in order · " .. table.concat(names, " → ")) or "No pre-cast recommendation with these inputs")
+    if #picked == 0 then
+      row(C.title, "No pre-cast recommendation with these inputs")
+    else
+      row(C.title, profile == "boss" and "Before the pull" or "Keep these up")
+      for i, x in ipairs(picked) do
+        local facts = {}
+        for stat, v in pairs(x.mods) do facts[#facts + 1] = ("%+d %s"):format(v, stat) end
+        table.sort(facts)
+        local reason = facts[1] or x.note
+        if #facts > 1 then reason = reason .. ", " .. facts[2] end
+        if x.help.drain then reason = (reason and (reason .. " · ") or "") .. "drains " .. x.help.drain end
+        out[#out + 1] = {{C.key, ("%2d. %s"):format(i, x.name)}, toggle(x),
+          {C.dim, reason and (" · " .. reason) or ""}}
+      end
+    end
     if profile == "boss" then
       local responses = {}
       for _, x in ipairs(rows) do
@@ -31808,6 +31839,7 @@ function M.combatPlanLines(who, profile, plan, width)
       row(C.dim, "Boss traits · " .. (#traits > 0 and table.concat(traits, ", ") or "unset · use sbo combat plan boss traits <list>"))
     end
   end
+  if not details then return out end
   table.sort(rows, function(a, b)
     if a.disabled ~= b.disabled then return not a.disabled end
     if (a.rank or 0) ~= (b.rank or 0) then return (a.rank or 0) > (b.rank or 0) end
@@ -31836,26 +31868,24 @@ function M.combatPlanLines(who, profile, plan, width)
     if x.amount then facts[#facts + 1] = ("~%.0f HP/use (%s)"):format(x.amount, x.source)
     elseif x.factor then facts[#facts + 1] = ("%.2f help power"):format(x.factor)
     elseif x.kind == "heal" then facts[#facts + 1] = "healing amount unmeasured" end
-    local name, disabled = x.name, x.disabled
     out[#out + 1] = {
-      {disabled and C.dim or C.plus, disabled and " ☐ " or " ✓ ",
-        action = function() M.combatPlanCommand(profile .. (disabled and " on " or " off ") .. name) end,
-        hint = "Toggle " .. name .. " for " .. profile},
-      {C.key, name .. " "}, {C.num, x.pct .. "%"},
+      toggle(x),
+      {C.key, x.name .. " "}, {C.num, x.pct .. "%"},
       {C.dim, #facts > 0 and (" · " .. table.concat(facts, " · ")) or " · effect or timing unmeasured"}
     }
   end
   return out
 end
 
-function M.combatPlanCommand(argument)
+function M.combatPlanCommand(argument, details)
   local who = M.characterName
   if not who then return say("type score so Oven can identify your character") end
   local profile, rest = trim(argument or ""):lower():match("^(%S+)%s*(.*)$")
   profile, rest = profile or "general", rest or ""
   if not profiles[profile] or rest == "help" then
-    return say("sbo combat plan general|boss|combat [on|off <ability>] · [traits <list>] · [reagents on|off] · [set <seconds|incoming|regen|targethp|melee|sp|st> <number>] · [measure <HP/use> <ability>]")
+    return say("sbo combat plan general|boss|combat [abilities] · [on|off <ability>] · [traits <list>] · [reagents on|off] · [set <seconds|incoming|regen|targethp|melee|sp|st> <number>] · [measure <HP/use> <ability>]")
   end
+  if rest == "abilities" then details, rest = true, "" end
   M.loadAbilityHelp()
   local plan = settings(who, profile, true)
   if rest ~= "" then
@@ -31891,7 +31921,7 @@ function M.combatPlanCommand(argument)
     end
     M.saveSettings()
   end
-  return M.viewLive(function(width) return M.combatPlanLines(who, profile, plan, width) end)
+  return M.viewLive(function(width) return M.combatPlanLines(who, profile, plan, width, details) end)
 end
 end
 

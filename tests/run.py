@@ -6076,33 +6076,36 @@ def combat_plan_toggles_are_independent_by_plan_and_character():
         ["spell shield"]={kind="spell",tags="Buff",duration=20,time=4,reagents="1 earth reagent"}}
       sbo.formatters.skills({"[ # ] [ Spell Name ]", "1 armor  AIR 20 10% 80%",
         "2 spell shield  NEG 100 50% 75%"}, 100)
-      function PLAN(who, profile, plan)
+      function PLAN(who, profile, plan, details)
         local lines = {}
-        for _, row in ipairs(sbo.combatPlanLines(who, profile, plan or {}, 100)) do
+        for _, row in ipairs(sbo.combatPlanLines(who, profile, plan or {}, 100, details)) do
           for _, segment in ipairs(row) do lines[#lines + 1] = segment[2] end
           lines[#lines + 1] = "\n"
         end
         return table.concat(lines)
       end
-      assert(PLAN("first", "general"):find("Apply in order · armor", 1, true))
+      assert(PLAN("first", "general"):find("1. armor", 1, true))
       sbo.command("combat plan general off armor")
       assert(sbo.cfg.combatPlans.first.general.off.armor)
-      assert(not PLAN("first", "general", sbo.cfg.combatPlans.first.general):find("Apply in order · armor", 1, true))
+      assert(not PLAN("first", "general", sbo.cfg.combatPlans.first.general):find("1. armor", 1, true))
       sbo.command("combat plan boss traits spells")
-      assert(PLAN("first", "boss", sbo.cfg.combatPlans.first.boss):find("armor → spell shield", 1, true))
+      local boss = PLAN("first", "boss", sbo.cfg.combatPlans.first.boss)
+      assert(boss:find("1. armor", 1, true) < boss:find("2. spell shield", 1, true))
       sbo.command("combat plan boss reagents off")
-      assert(PLAN("first", "boss", sbo.cfg.combatPlans.first.boss):find("Apply in order · armor\n", 1, true))
+      assert(PLAN("first", "boss", sbo.cfg.combatPlans.first.boss):find("1. armor", 1, true))
+      assert(not PLAN("first", "boss", sbo.cfg.combatPlans.first.boss):find("spell shield", 1, true))
+      assert(PLAN("first", "boss", sbo.cfg.combatPlans.first.boss, true):find("spell shield", 1, true))
       sbo.characterName = "second"
       assert(not PLAN("second", "general"):find("armor", 1, true))
       sbo.formatters.skills({"[ # ] [ Spell Name ]", "1 armor  AIR 20 10% 62%"}, 100)
       sbo.command("combat plan general")
       assert(not sbo.cfg.combatPlans.second.general.off)
-      assert(PLAN("second", "general"):find("62%", 1, true))
+      assert(PLAN("second", "general", nil, true):find("62%", 1, true))
       assert(not PLAN("second", "boss"):find("spell shield", 1, true))
       sbo.characterName = "first"
       sbo.command("combat plan general on armor")
       assert(not sbo.cfg.combatPlans.first.general.off.armor)
-      assert(PLAN("first", "general"):find("80%", 1, true))
+      assert(PLAN("first", "general", nil, true):find("80%", 1, true))
     """)
 
 
@@ -6131,7 +6134,7 @@ def combat_plan_uses_measured_amounts_and_recalculates_the_survival_scenario():
         return table.concat(out)
       end
       local active = REPORT(plan)
-      assert(active:find("0.0s  backstab",1,true))
+      assert(active:find("Open with backstab",1,true))
       assert(active:match("Uses[^\n]*cure light"))
       assert(not active:match("Uses[^\n]*kick"))
       plan.off = {["cure light"]=true,backstab=true}
