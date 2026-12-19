@@ -6198,6 +6198,22 @@ def combat_plan_ranks_build_formulas_without_dummy_data_and_keeps_auto_attacks()
       assert(report():find("target defeated if Slit Throat lands",1,true), report())
       plan.threats = {headless=true}
       assert(not report():find("slit throat ×",1,true), report())
+      plan.throatland, plan.targethp, plan.measurements, plan.threats = nil, nil, nil, nil
+      plan.off.backstab, plan.st = nil, 4
+      sbo.cfg.abilities.kick = {kind="skill",types="bash",base=4,time=1,st=4,cooldown=30}
+      sbo.cfg.abilities["cheap strike"] = {kind="skill",types="bash",base=2.4,time=1,st=2}
+      sbo.cfg.combatPlanSkills.first["cheap strike"] = {lrnd=100}
+      local search = report()
+      assert(search:match("Open with%s+backstab") and search:find("cheap strike ×2",1,true), search)
+      plan.off.backstab, plan.off["cheap strike"], plan.st = true, true, nil
+      sbo.affNow = function() return nil end
+      sbo.cfg.abilities.kick = {kind="skill",types="bash",base=2,time=1}
+      sbo.cfg.abilities.concealment = {kind="spell",tags="Buff",time=1,duration=1,mods={["damage-kick"]=100}}
+      sbo.cfg.combatPlanSkills.first.concealment = {lrnd=100}
+      local setup = report()
+      assert(setup:match("Open with%s+concealment") and setup:find("~660 damage",1,true), setup)
+      plan.off.concealment = true
+      assert(report():find("~480 damage",1,true), report())
     """)
 
 

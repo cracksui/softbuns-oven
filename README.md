@@ -156,6 +156,10 @@ number to remove an override. With no incoming damage estimate, the timeline onl
 The timeline allows one chosen action per round plus auto-attacks. Its default round is three
 seconds, and an action that takes longer occupies multiple rounds. Set `round` to change the
 round length or `castmelee` (a percentage) to adjust auto-attack output during casting.
+The sequence search compares cooldown, resource, and buff states through the full scenario.
+It keeps up to 48 distinct states per round and uses a smaller cap for longer scenarios or
+larger action sets. The Abilities view reports when that cap pruned sequences. With a target HP estimate, it prefers a surviving kill and compares time to kill.
+Without a target HP estimate it compares the damage of surviving sequences at the horizon.
 Backstab uses the weapon formula. Other HP estimates use proficiency, documented help
 multipliers and scenario conversions (`damageunit` and `healunit`), since a help multiplier
 does not specify HP. Use `sbo combat plan combat measure 200 cure light` to override an estimate

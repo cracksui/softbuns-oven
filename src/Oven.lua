@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.337"
+M.version = "1.99.338"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -31617,10 +31617,13 @@ local function estimate(row, plan, analysis, gear, hp, hide)
     local modifier = a.kind == "spell" and (gear["spell-damage"] or 0) or 0
     local percent = a.kind == "spell" and (gear["spell-damage-prcnt"] or 0) or 0
     local typeBonus, retained, seen, types, immune = 0, 0, {}, 0, 0
+    local scalingStats = {}
     for damageType in (a.types or ""):gmatch("[%a%-]+") do
       if not seen[damageType] then
         seen[damageType], types = true, types + 1
-        typeBonus = typeBonus + (gear[(M.ABILITY_TYPE_STAT or {})[damageType]] or 0)
+        local stat = (M.ABILITY_TYPE_STAT or {})[damageType]
+        typeBonus = typeBonus + (gear[stat] or 0)
+        if stat then scalingStats[stat] = (scalingStats[stat] or 0) + 1 end
         if traits["immune-" .. damageType] then immune = immune + 1
         else retained = retained + 1 - ((plan.resists or {})[damageType] or 0) / 100 end
       end
@@ -31631,8 +31634,17 @@ local function estimate(row, plan, analysis, gear, hp, hide)
     modifier = modifier + (gear[skillStat] or 0)
     row.factor = factor * proficiency
     row.amount = math.max(0, (factor * (plan.damageunit or DAMAGE_UNIT) * (1 + percent / 100) + modifier) * proficiency)
-    if types > 0 then row.amount = row.amount * retained / types end
-    if a.kind == "spell" then row.amount = row.amount * (1 - ((plan.resists or {}).spell or 0) / 100) end
+    local mitigation = types > 0 and retained / types or 1
+    if a.kind == "spell" then
+      mitigation = mitigation * (1 - ((plan.resists or {}).spell or 0) / 100)
+      scalingStats["spell-damage"] = types > 0 and types or 1
+    end
+    row.amount = row.amount * mitigation
+    row.scalingStats = {}
+    for stat, weight in pairs(scalingStats) do
+      row.scalingStats[stat] = weight / math.max(types, 1) * proficiency * mitigation
+    end
+    row.scalingStats[skillStat] = proficiency * mitigation
     if name == "feeding" and traits.hemophage then row.amount = row.amount + (plan.hemophage or 0) end
     if name == "lay out" then row.axeChance = math.min(1, power * 0.03) end
     row.source, row.benchmark = "help damage scale", true
@@ -31740,10 +31752,12 @@ local function candidates(who, profile, plan)
         end
       end
       if name == "kick" and row.benchmark then
-        row.amount = row.amount * (plan.kickland or 100) / 100
+        local factor = (plan.kickland or 100) / 100
         if (tonumber((known["martial arts"] or {}).lrnd) or 0) > 0 and not (plan.off or {})["martial arts"] then
-          row.amount = row.amount * (plan.kicklocation or 100) / 100
+          factor = factor * (plan.kicklocation or 100) / 100
         end
+        row.amount = row.amount * factor
+        for stat, weight in pairs(row.scalingStats) do row.scalingStats[stat] = weight * factor end
       elseif name == "slit throat" then
         if (plan.threats or {}).headless then row.blocked = "target has no head" end
         if aff and aff.spells and aff.spells["raise black flag"] then
@@ -31820,8 +31834,12 @@ local function rotation(rows, plan, who, known)
   local offense = c and c.offense and c.offense.parts
   local speed = equipped and M.wornAttackSpeed() or 0
   local function effects(mods)
-    local dps, loss = melee, baseLoss
+    local dps, loss = melee, baseLoss - (incoming and (mods["hp-regen"] or 0) / 15 or 0)
     if offense then
+      local weaponType = ((M.cfg.char or {}).combat or {}).dmgType
+      local typeStat = (M.ABILITY_TYPE_STAT or {})[weaponType]
+      local perHit = offense.damage[1]
+      if perHit > 0 then dps = dps * math.max(0, perHit + (mods.damage or 0) + (mods[typeStat] or 0)) / perHit end
       local accuracy = math.max(1, math.min(98, offense.accuracy[1]))
       local after = math.max(1, math.min(98, offense.accuracy[1] + (mods.accuracy or 0)))
       dps = dps * after / accuracy * M.attacksPerRound(speed + (mods["attack-speed"] or 0), known) / offense.attacks[1]
@@ -31841,151 +31859,247 @@ local function rotation(rows, plan, who, known)
     freeKicks = kick.amount * (plan.freekicks or 0) / round
   end
   local target = plan.targethp or 0
-  local starts, actions = {false}, {}
-  local finisher
+  local finisher, actions, relevantStats = nil, {}, {}
   for _, row in ipairs(rows) do
-    if applicable(row, plan) and row.time and row.time > 0 then
+    if applicable(row, plan) and row.benchmark then
+      for stat in pairs(row.scalingStats or {}) do relevantStats[stat] = true end
+    end
+  end
+  for _, row in ipairs(rows) do
+    if applicable(row, plan) and row.time and row.time > 0 and not row.help.preFight then
       if row.threshold and target > 0 and (plan.throatland or 0) > 0 then
         finisher = row
       elseif row.kind == "buff" and row.duration and not row.covered and not row.active and not row.help.drain
-          and (not row.threat or (plan.threats or {})[row.threat]) then
+          and (not row.threat or traits[row.threat]) then
         local dps, loss = effects(row.mods)
-        if dps > melee or loss < baseLoss then actions[#actions + 1] = row end
-      elseif row.amount then
-        if row.kind == "opener" then starts[#starts + 1] = row
-        elseif row.kind == "attack" or (row.kind == "heal" and incoming and baseLoss > 0) then
-          actions[#actions + 1] = row
-          if row.kind == "attack" then starts[#starts + 1] = row end
+        local improves = dps > melee or loss < baseLoss
+        for stat, value in pairs(row.mods) do
+          if value > 0 and relevantStats[stat] then improves = true end
         end
+        if improves then actions[#actions + 1] = row end
+      elseif row.amount and (row.kind == "opener" or row.kind == "attack"
+          or (row.kind == "heal" and incoming and baseLoss > 0)) then
+        actions[#actions + 1] = row
       end
     end
   end
   table.sort(actions, function(a, b) return a.name < b.name end)
-  table.sort(starts, function(a, b)
-    if a == false then return b ~= false end
-    return b ~= false and a.name < b.name
-  end)
-  local best
-  for _, opener in ipairs(starts) do
-    local t, damage, hp, dead, conditional = 0, 0, maxhp or 1, false, false
-    local sp = plan.sp or tonumber(pools.sp) or math.huge
-    local st = plan.st or tonumber(pools.st) or math.huge
-    local ready, uses, sequence, counts, buffs = {}, {}, {}, {}, {}
-    local imbalanceUntil, paralyzedUntil, stumble = 0, 0, 0
-    local axes = plan.axes or 0
-    local function axeBonus(action)
-      local chance = math.min(axes, action.axeChance or 0)
-      return chance * (plan.layoutaxe or 0), chance
+
+  local initial = {t = 0, damage = 0, hp = maxhp or 1,
+    sp = plan.sp or tonumber(pools.sp) or math.huge, st = plan.st or tonumber(pools.st) or math.huge,
+    axes = plan.axes or 0, imbalance = 0, paralysis = 0, stumble = 0,
+    ready = {}, uses = {}, buffs = {}}
+  local best, buckets = nil, {[0] = {initial}}
+  local turns = math.ceil(horizon / round)
+  local beamWidth = math.max(2, math.min(48, math.floor(30000 / (turns * (#actions + 2)))))
+
+  local function roundEffects(state, t)
+    if t == state.t and state.roundDps then return state.roundDps, state.roundLoss end
+    local mods = {}
+    for _, buff in pairs(state.buffs) do
+      if buff.untilTime > t then
+        for stat, n in pairs(buff.mods) do mods[stat] = (mods[stat] or 0) + n end
+      end
     end
-    local function available(a)
-      return a and not a.help.preFight and a.sp <= sp and a.st <= st and actionSeconds(a, round) <= horizon - t
-        and (ready[a.name] or 0) <= t
+    local dps, loss = effects(mods)
+    if t < state.paralysis then loss = -math.max(0, plan.regen or 0)
+    elseif t < state.imbalance then loss = loss + (plan.layoutloss or 0) end
+    if martial and martialWeapon then dps = dps + (plan.maextra or 0) / round end
+    if t == state.t then state.roundDps, state.roundLoss = dps, loss end
+    return dps, loss
+  end
+
+  local function available(state, action)
+    return action and action.sp <= state.sp and action.st <= state.st
+      and actionSeconds(action, round) <= horizon - state.t
+      and (state.ready[action.name] or 0) <= state.t
+  end
+
+  local function copy(fields)
+    local result = {}
+    for name, value in pairs(fields) do result[name] = value end
+    return result
+  end
+
+  local function advance(state, action)
+    local t, damage, hp = state.t, state.damage, state.hp
+    local recovery = state.stumble >= 1
+    local name = action and action.name or recovery and "recover balance" or "melee"
+    local finish = math.min(horizon, t + (action and actionSeconds(action, round) or round))
+    local dead, completed = false, true
+    while t < finish do
+      local dps, loss = roundEffects(state, t)
+      local auto = recovery and 0 or dps * meleeShare(action) + (freeKicks or 0)
+      local dt = math.min(round, finish - t)
+      local kill = target > 0 and auto > 0 and (target - damage) / auto or math.huge
+      local die = maxhp and loss > 0 and hp / loss or math.huge
+      if kill <= dt and kill < die then
+        dt, completed = kill, false
+      elseif die <= dt then
+        dt, dead, completed = die, true, false
+      end
+      damage = damage + auto * dt
+      if maxhp then hp = math.min(maxhp, hp - loss * dt) end
+      t = t + dt
+      if not completed then break end
     end
-    while t < horizon and not dead and (target == 0 or damage < target) do
-      local mods = {}
-      for name, buff in pairs(buffs) do
-        if buff.untilTime <= t then buffs[name] = nil
-        else for stat, n in pairs(buff.mods) do mods[stat] = (mods[stat] or 0) + n end end
+    local nextState = {t = t, damage = damage, hp = hp, dead = dead,
+      sp = state.sp, st = state.st, axes = state.axes, imbalance = state.imbalance,
+      paralysis = state.paralysis, stumble = state.stumble - (recovery and 1 or 0),
+      ready = state.ready, uses = state.uses, buffs = state.buffs,
+      history = {previous = state.history, name = name, seconds = state.t, used = completed and action ~= nil}}
+    if not completed then
+      if not dead then nextState.damage = math.max(damage, target) end
+      return nextState
+    end
+    if not action then return nextState end
+    nextState.sp, nextState.st = state.sp - action.sp, state.st - action.st
+    if action.cooldown then
+      nextState.uses = copy(state.uses)
+      local count = (state.uses[name] or 0) + 1
+      if count >= action.uses then
+        nextState.ready = copy(state.ready)
+        nextState.ready[name], count = t + action.cooldown, 0
       end
-      local dps, loss = effects(mods)
-      if t < paralyzedUntil then loss = -math.max(0, plan.regen or 0) end
-      if t < imbalanceUntil and t >= paralyzedUntil then loss = loss + (plan.layoutloss or 0) end
-      if martial and martialWeapon then
-        dps = dps + (plan.maextra or 0) / round
-      end
-      local pick, value
-      local recovery = stumble >= 1
-      if recovery then stumble = stumble - 1 end
-      if t == 0 and available(opener) then pick = opener end
-      if not pick and not recovery then
-        if available(finisher) and (target - damage) / target <= finisher.threshold / 100
-            and hp > loss * actionSeconds(finisher, round) then
-          pick, value = finisher, (target - damage) * plan.throatland / 100 / actionSeconds(finisher, round)
-        end
-        for _, a in ipairs(actions) do
-          if available(a) then
-            local seconds = actionSeconds(a, round)
-            local displaced = dps * (1 - meleeShare(a))
-            local gain = a.amount and a.amount / seconds - displaced or -1
-            if a.kind == "buff" and not buffs[a.name] then
-              local combined = {}
-              for stat, n in pairs(mods) do combined[stat] = n end
-              for stat, n in pairs(a.mods) do combined[stat] = (combined[stat] or 0) + n end
-              local afterDps, afterLoss = effects(combined)
-              local uptime = math.min(a.duration, horizon - t - seconds)
-              gain = (afterDps - dps + math.max(0, loss - afterLoss)) * uptime / seconds - displaced
-            elseif a.kind == "heal" then
-              local missing = maxhp - hp
-              gain = missing >= math.min(maxhp * 0.35, a.amount) and hp > loss * seconds
-                and 1e6 + math.min(missing, a.amount) / seconds - displaced or -1
-            end
-            if a.name == "kick" then
-              gain = gain - (plan.kickstumble or 0) / 100 * (dps + gain)
-            elseif a.name == "lay out" then
-              gain = gain + axeBonus(a) / seconds
-              local extraLoss = (plan.layoutloss or 0) * math.min(round, horizon - t - seconds)
-              gain = gain - extraLoss / seconds
-            end
-            if loss > 0 and hp <= loss * seconds then gain = -1 end
-            if gain > 0 and (not value or gain > value) then pick, value = a, gain end
-          end
-        end
-      end
-      local dt = pick and actionSeconds(pick, round) or math.min(round, horizon - t)
-      local name = pick and pick.name or recovery and "recover balance" or "melee"
-      local auto = recovery and 0 or dps * meleeShare(pick) + (freeKicks or 0)
-      if target > 0 and auto > 0 and (target - damage) / auto < dt then
-        dt, pick = (target - damage) / auto, nil
-      end
-      if #sequence == 0 or sequence[#sequence].name ~= name then
-        sequence[#sequence + 1] = {name = name, seconds = t}
-      end
-      if maxhp and loss > 0 and hp <= loss * dt then
-        t, dead = t + hp / loss, true
-        damage = damage + auto * hp / loss
-      else
-        t = t + dt
-        damage = damage + dt * auto
-        if maxhp then hp = math.min(maxhp, hp - loss * dt) end
-        if pick then
-          sp, st = sp - pick.sp, st - pick.st
-          counts[name] = (counts[name] or 0) + 1
-          uses[name] = (uses[name] or 0) + 1
-          if pick.cooldown and uses[name] >= pick.uses then
-            uses[name], ready[name] = 0, t + pick.cooldown
-          end
-          if pick.kind == "heal" then hp = math.min(maxhp, hp + pick.amount)
-          elseif pick.kind == "buff" then buffs[name] = {mods = pick.mods, untilTime = t + pick.duration}
-          elseif pick == finisher then
-            conditional = plan.throatland < 100
-            damage = math.max(damage, target)
-          else
-            damage = damage + pick.amount
-            if pick.name == "kick" then stumble = stumble + (plan.kickstumble or 0) / 100 end
-            if pick.name == "feeding" and not traits["immune-paralysis"] then
-              paralyzedUntil = t + math.floor((plan.feedparalyze or 0) / round) * round
-            end
-            if pick.name == "lay out" then
-              imbalanceUntil = t + round
-              local bonus, spent = axeBonus(pick)
-              damage, axes = damage + bonus, axes - spent
-            end
-            if pick.name == "backstab" and pick.setup then
-              buffs["cunning strike"] = {mods = {accuracy = 2}, untilTime = t + 15}
+      nextState.uses[name] = count
+    end
+    if action.kind == "heal" then
+      nextState.hp = math.min(maxhp, hp + action.amount)
+    elseif action.kind == "buff" then
+      nextState.buffs = copy(state.buffs)
+      nextState.buffs[name] = {mods = action.mods, untilTime = t + action.duration}
+    elseif action == finisher then
+      nextState.conditional = plan.throatland < 100
+      nextState.damage = math.max(damage, target)
+    else
+      local amount = action.amount
+      if action.benchmark and action.scalingStats then
+        for _, buff in pairs(state.buffs) do
+          if buff.untilTime > state.t then
+            for stat, weight in pairs(action.scalingStats) do
+              amount = amount + (buff.mods[stat] or 0) * weight
             end
           end
         end
       end
+      nextState.damage = damage + math.max(0, amount)
+      if name == "kick" then nextState.stumble = nextState.stumble + (plan.kickstumble or 0) / 100 end
+      if name == "feeding" and not traits["immune-paralysis"] then
+        nextState.paralysis = t + math.floor((plan.feedparalyze or 0) / round) * round
+      elseif name == "lay out" then
+        local spent = math.min(state.axes, action.axeChance or 0)
+        nextState.imbalance, nextState.axes = t + round, state.axes - spent
+        nextState.damage = nextState.damage + spent * (plan.layoutaxe or 0)
+      elseif name == "backstab" and action.setup then
+        nextState.buffs = copy(state.buffs)
+        nextState.buffs["cunning strike"] = {mods = {accuracy = 2}, untilTime = t + 15}
+      end
     end
-    local won = target > 0 and damage >= target
-    local survived = won or not dead
-    local rating = won and 2 or survived and 1 or 0
+    return nextState
+  end
+
+  local function record(state)
+    local won = target > 0 and state.damage >= target
+    local rating = won and (state.conditional and 2 or 3) or state.dead and 0 or 1
+    state.rating, state.won = rating, won
     if not best or rating > best.rating or (rating == best.rating
-        and (won and t < best.seconds or not won and damage > best.damage)) then
-      best = {seconds = t, damage = damage, hp = hp, rating = rating, won = won,
-        dead = dead, conditional = conditional, sequence = sequence, counts = counts, melee = melee, round = round, castMelee = castMelee}
+        and (won and state.t < best.t or not won and state.damage > best.damage)) then best = state end
+  end
+
+  -- Equivalent futures can share a slot. Damage is the only value allowed to differ.
+  local function key(state)
+    local parts = {}
+    for name, untilTime in pairs(state.ready) do
+      if untilTime > state.t then parts[#parts + 1] = name .. ":r" .. untilTime end
+    end
+    for name, count in pairs(state.uses) do
+      if count > 0 then parts[#parts + 1] = name .. ":u" .. count end
+    end
+    for name, buff in pairs(state.buffs) do
+      if buff.untilTime > state.t then parts[#parts + 1] = name .. ":b" .. buff.untilTime end
+    end
+    table.sort(parts)
+    return table.concat({state.hp, state.sp, state.st, state.axes, state.stumble,
+      math.max(0, state.imbalance - state.t), math.max(0, state.paralysis - state.t),
+      table.concat(parts, ";")}, "|")
+  end
+
+  local explored, pruned = 0, false
+  local function enqueue(state)
+    explored = explored + 1
+    if state.dead or state.t >= horizon or (target > 0 and state.damage >= target) then
+      record(state)
+      return
+    end
+    if best and best.rating == 3 and state.t >= best.t then return end
+    local step = math.floor(state.t / round + 0.5)
+    buckets[step] = buckets[step] or {}
+    local bucket = buckets[step]
+    local signature = key(state)
+    local old = bucket[signature]
+    if not old or state.damage > old.damage then bucket[signature] = state end
+  end
+
+  for step = 0, turns - 1 do
+    local frontier = {}
+    for _, state in pairs(buckets[step] or {}) do
+      local dps, loss = roundEffects(state, state.t)
+      local remaining = horizon - state.t
+      local uptime, actionBonus = 0, 0
+      for _, buff in pairs(state.buffs) do
+        local duration = math.max(0, buff.untilTime - state.t)
+        uptime = math.max(uptime, duration)
+        local bonus = 0
+        for stat, value in pairs(buff.mods) do
+          if relevantStats[stat] then bonus = bonus + math.max(0, value) end
+        end
+        actionBonus = actionBonus + bonus * math.min(duration, remaining) / round
+      end
+      state.rank = state.damage + math.max(0, dps - melee) * math.min(remaining, uptime) + actionBonus
+        + (maxhp and incoming and math.min(state.hp, math.max(0, loss) * remaining) or 0)
+      frontier[#frontier + 1] = state
+    end
+    buckets[step] = nil
+    table.sort(frontier, function(a, b)
+      if a.rank ~= b.rank then return a.rank > b.rank end
+      if a.damage ~= b.damage then return a.damage > b.damage end
+      if a.sp ~= b.sp then return a.sp > b.sp end
+      if a.st ~= b.st then return a.st > b.st end
+      return key(a) < key(b)
+    end)
+    if #frontier > beamWidth then pruned = true end
+    for i = 1, math.min(beamWidth, #frontier) do
+      local state = frontier[i]
+      enqueue(advance(state))
+      if state.stumble < 1 then
+        for _, action in ipairs(actions) do
+          if available(state, action) and (action.kind ~= "opener" or step == 0)
+              and (action.kind ~= "heal" or state.hp < maxhp)
+              and (not state.buffs[action.name] or state.buffs[action.name].untilTime <= state.t) then
+            enqueue(advance(state, action))
+          end
+        end
+        if available(state, finisher) and (target - state.damage) / target <= finisher.threshold / 100 then
+          enqueue(advance(state, finisher))
+        end
+      end
     end
   end
+
+  if not best then return nil end
+  local history, counts, sequence = {}, {}, {}
+  local event = best.history
+  while event do
+    history[#history + 1] = event
+    if event.used then counts[event.name] = (counts[event.name] or 0) + 1 end
+    event = event.previous
+  end
+  for i = #history, 1, -1 do
+    local step = history[i]
+    if #sequence == 0 or sequence[#sequence].name ~= step.name then sequence[#sequence + 1] = step end
+  end
+  best.seconds, best.sequence, best.counts, best.round = best.t, sequence, counts, round
+  best.explored, best.pruned, best.beamWidth = explored, pruned, beamWidth
   return best
 end
 
@@ -32080,6 +32194,10 @@ function M.combatPlanLines(who, profile, plan, width, details)
         end
       end
       row(C.dim, ("%gs rounds · one chosen action plus auto-attacks"):format(result.round))
+      if details then
+        row(C.dim, ("Sequence search · %d transitions · %s"):format(result.explored,
+          result.pruned and (result.beamWidth .. " states retained per round") or "all distinct modeled states retained"))
+      end
       local benchmark = false
       for _, ability in ipairs(rows) do
         if ability.benchmark and (result.counts[ability.name] or (heal and heal.ability == ability)) then
