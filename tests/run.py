@@ -13165,6 +13165,59 @@ def buff_groups_from_mudlet_script():
 
 
 @test
+def buff_tops_up_only_the_missing_mixtures_and_verifies():
+    o = Oven()
+    o.lua("""
+      SAYS, SENT = {}, {}
+      sbo.log = function(m) SAYS[#SAYS + 1] = m end
+      sbo.sendOwn = function(c) SENT[#SENT + 1] = c end
+      sbo.characterName = "softbuns"
+      getScript = function() return [[return {softbuns = {
+        default = "everyday", groups = {{name = "everyday", buffs = {
+          {"calm herbs", stock = {mix = "calm", item = "a faint yellow herbal mixture", minimum = 3}},
+          "armor"
+        }}}
+      }}]] end
+      function scanDone()
+        for id, t in pairs(timers) do
+          if t[1] == 0.35 then timers[id] = nil; t[2](); return end
+        end
+        error("no scan completion queued")
+      end
+      function INVENTORY(n)
+        sbo.buffLine(" You are carrying:")
+        sbo.buffLine(("(  %d) a faint yellow herbal mixture (new)"):format(n))
+        sbo.buffLine("    a warm brown herbal mixture")
+        sbo.buffLine("A total of " .. (n + 1) .. " items weighing 1 stone.")
+        scanDone()
+      end
+      sbo.buff("")
+      sbo.buffLine("You are not affected by anything."); scanDone()
+      assert(SENT[2] == "inventory")
+      INVENTORY(1)
+      assert(SENT[3] == "mix 'calm' 2")
+      sbo.buffLine("You have successfully created 2 of a faint yellow herbal mixture, at a cost of 2,000 gold.")
+      scanDone()
+      assert(SENT[4] == "inventory")
+      INVENTORY(3)
+      assert(SENT[5] == "cast 'armor'" and table.concat(SAYS):find("calm herbs 3/3 in inventory"))
+      sbo.buffStop()
+      SENT = {}
+      sbo.buff(""); sbo.buffLine("You are not affected by anything."); scanDone()
+      INVENTORY(4)
+      assert(#SENT == 3 and SENT[3] == "cast 'armor'")
+      sbo.buffStop()
+      SENT = {}
+      sbo.buff(""); sbo.buffLine("You are not affected by anything."); scanDone()
+      INVENTORY(2)
+      sbo.buffLine("You lack the gold."); scanDone()
+      assert(SENT[4] == "inventory")
+      INVENTORY(2)
+      assert(SENT[5] == "cast 'armor'" and sbo.buffRun.skipped[1]:find("2/3 in inventory", 1, true))
+    """)
+
+
+@test
 def buff_file_from_1_99_282_moves_into_the_script():
     o = Oven()
     o.lua("""SAYS = {}; sbo.log = function(m) SAYS[#SAYS+1] = m end

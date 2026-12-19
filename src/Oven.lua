@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.333"
+M.version = "1.99.334"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -30812,6 +30812,15 @@ function M.buffSettings()
       local known = settings.buffs[buffName] or {}
       known.command = options.command or known.command
       known.needs = options.needs and lower(options.needs) or known.needs
+      if options.stock then
+        local stock = options.stock
+        if type(stock) ~= "table" or type(stock.mix) ~= "string" or not stock.mix:match("^[%a][%a %-]*$")
+            or type(stock.item) ~= "string" or trim(stock.item) == "" or type(stock.minimum) ~= "number"
+            or stock.minimum < 1 or stock.minimum > 100 or stock.minimum % 1 ~= 0 then
+          return nil, "the Oven buffs script: stock needs a mix name, inventory item name, and whole minimum from 1 to 100"
+        end
+        known.stock = { mix = lower(stock.mix), item = lower(stock.item), minimum = stock.minimum }
+      end
       settings.buffs[buffName] = known
       entry.names[#entry.names + 1] = buffName
     end
@@ -30900,6 +30909,34 @@ local function skip(run, reason)
   run.skipped[#run.skipped + 1] = run.name .. " (" .. reason .. ")"
 end
 
+local function scanStock(run, verify)
+  run.phase, run.stockCount, run.stockStarted, run.stockVerify = "stock inventory", 0, false, verify
+  later(run, 10, function(current)
+    skip(current, "inventory count unavailable")
+    nextBuff(current)
+  end)
+  sendCommand(run, "inventory")
+end
+
+local function stockReady(run)
+  local stock = run.settings.buffs[run.name].stock
+  local missing = stock.minimum - run.stockCount
+  if missing <= 0 then
+    say(("buff: %s %d/%d in inventory"):format(run.name, run.stockCount, stock.minimum))
+    return nextBuff(run)
+  elseif run.stockVerify then
+    skip(run, ("%d/%d in inventory%s"):format(run.stockCount, stock.minimum,
+      run.stockProblem and (" · " .. run.stockProblem) or ""))
+    return nextBuff(run)
+  end
+  run.phase = "stock mix"
+  later(run, 15, function(current)
+    current.stockProblem = "mixing did not confirm"
+    scanStock(current, true)
+  end)
+  sendCommand(run, ("mix '%s' %d"):format(stock.mix, missing))
+end
+
 local function completeScan(run)
   run.phase = "advance"
   later(run, 0.35, function(current)
@@ -30962,7 +30999,12 @@ nextBuff = function(run)
     run.name = run.queue[run.index]
     run.attempts = 0
     if not run.name then return finish(run, "Done") end
-    local need = M.BUFF_NEEDS[run.settings.buffs[run.name].needs or ""]
+    local buff = run.settings.buffs[run.name]
+    if buff.stock then
+      run.stockProblem = nil
+      return scanStock(run, false)
+    end
+    local need = M.BUFF_NEEDS[buff.needs or ""]
     local allowed, whyNot = true, nil
     if need then allowed, whyNot = need.check(run) end
     if run.effects[run.name] then
@@ -30983,6 +31025,32 @@ function M.buffLine(text)
   if lineText:match("^you enter into combat") or lineText:match("^you join the melee") or
       (lineText:match("begins attacking you!$") and not lineText:match("^[%[%(']")) then
     return finish(run, "Stopped because combat started")
+  end
+  if run.phase == "stock inventory" then
+    if lineText:match("^you are carrying:?$") then run.stockStarted = true end
+    if not run.stockStarted then return end
+    if lineText:match("^a total of %d+.* items weighing") then
+      run.phase = "advance"
+      later(run, 0.35, stockReady)
+    else
+      local count, item = lineText:match("^%(%s*(%d+)%)%s*(.+)$")
+      if lower(stripConds(item or lineText)) == run.settings.buffs[run.name].stock.item then
+        run.stockCount = run.stockCount + (tonumber(count) or 1)
+      end
+    end
+    return
+  end
+  if run.phase == "stock mix" then
+    local success = lineText:match("^you have successfully created %d+ of ")
+    local failed = lineText:find("flaring into nothingness", 1, true) or lineText:match("^you cannot ") or lineText:match("^you can't ")
+      or lineText:match("^you lack ") or lineText:match("^you need ") or lineText:match("^you don't ")
+      or lineText:match("^you do not ") or lineText:match("^not while ")
+    if success or failed then
+      run.stockProblem = not success and trim(text) or nil
+      run.phase = "advance"
+      later(run, 0.35, function(current) scanStock(current, true) end)
+    end
+    return
   end
   if run.phase == "equipment" then
     if lineText:match("^you are using:") then run.equipmentRead = true end
