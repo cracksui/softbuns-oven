@@ -153,10 +153,14 @@ The combat scenario accepts `set seconds`, `set targethp`, `set incoming` (HP/s 
 `set regen` (HP/s), `set melee` (DPS), `set sp`, and `set st`. Use `auto` in place of a
 number to remove an override. With no incoming damage estimate, the timeline only models output.
 
-Use `sbo combat plan combat measure 200 cure light` to supply observed HP per use.
-Use `measure auto cure light` to remove it. The timeline compares measured damage and healing,
-with ordinary attacks estimated from equipment or your melee override. Relative help factors
-and situational abilities appear in the report even when they lack enough data for the timeline.
+The timeline allows one chosen action per round plus auto-attacks. Its default round is three
+seconds, and an action that takes longer occupies multiple rounds. Set `round` to change the
+round length or `castmelee` (a percentage) to adjust auto-attack output during casting.
+Backstab uses the weapon formula. Other HP estimates use proficiency, documented help
+multipliers and scenario conversions (`damageunit` and `healunit`), since a help multiplier
+does not specify HP. Use `sbo combat plan combat measure 200 cure light` to override an estimate
+with observed HP per use. Use `measure auto cure light` to remove it. Use `traits aggressive`
+for an aggressive NPC and set known immunities with traits such as `immune-bash`.
 Results are advisory. The planner does not send any combat commands.
 
 ## Bosses (`sbo boss`)

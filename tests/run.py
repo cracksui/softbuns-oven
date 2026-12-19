@@ -6071,7 +6071,7 @@ def combat_plan_toggles_are_independent_by_plan_and_character():
     o = Oven()
     o.lua(r"""
       sbo.characterName = "first"
-      sbo.cfg.abilitiesRead = 5
+      sbo.cfg.abilitiesRead = 6
       sbo.cfg.abilities = {armor={kind="spell",tags="Buff",duration=60,time=2,mods={ar=3}},
         ["spell shield"]={kind="spell",tags="Buff",duration=20,time=4,reagents="1 earth reagent"}}
       sbo.formatters.skills({"[ # ] [ Spell Name ]", "1 armor  AIR 20 10% 80%",
@@ -6116,9 +6116,9 @@ def combat_plan_uses_measured_amounts_and_recalculates_the_survival_scenario():
       sbo.characterName, sbo.combatPlanScoreOwner, sbo.combatPlanGearOwner = "first", "first", "first"
       sbo.cfg.maxes = {hp=1000, sp=1000, st=1000}
       sbo.cfg.char = {combat={dmgType="pierce"}}
-      sbo.cfg.abilitiesRead = 5
+      sbo.cfg.abilitiesRead = 6
       sbo.cfg.abilities = {
-        kick={kind="skill",types="bash",base=999,time=1},
+        kick={kind="skill",types="bash",base=2,time=1,st=2000},
         backstab={kind="skill",types="pierce",time=2},
         ["cure light"]={kind="spell",tags="Heal",time=2,sp=40},
       }
@@ -6140,6 +6140,40 @@ def combat_plan_uses_measured_amounts_and_recalculates_the_survival_scenario():
       plan.off = {["cure light"]=true,backstab=true}
       assert(REPORT(plan):find("unable to survive",1,true))
       assert(not REPORT(plan):find("Uses · backstab",1,true))
+    """)
+
+
+@test
+def combat_plan_ranks_build_formulas_without_dummy_data_and_keeps_auto_attacks():
+    o = Oven()
+    o.lua(r"""
+      sbo.characterName, sbo.combatPlanScoreOwner, sbo.combatPlanGearOwner = "first", "first", "first"
+      sbo.cfg.char = {stats={personality={cur=20}},combat={damage=100,dmgType="pierce"}}
+      sbo.cfg.abilities = {
+        kick={kind="skill",types="bash",base=2,time=1},
+        backstab={kind="skill",types="pierce",time=2},
+        ["slit throat"]={kind="skill",time=2},
+      }
+      sbo.cfg.combatPlanSkills = {first={kick={lrnd=100},backstab={lrnd=80},["slit throat"]={lrnd=75}}}
+      sbo.combatClassAnalysis = function() return {["slit throat"]={power=34}} end
+      sbo.dummyStats = function() return nil end
+      local plan = {seconds=12, melee=10}
+      local function report()
+        local text = {}
+        for _, row in ipairs(sbo.combatPlanLines("first", "combat", plan, 100, true)) do
+          for _, segment in ipairs(row) do text[#text + 1] = segment[2] end
+        end
+        return table.concat(text, " ")
+      end
+      local both = report()
+      assert(both:match("Open with%s+backstab") and both:find("kick ×3",1,true), both)
+      assert(both:find("~2160 damage",1,true) and both:find("at 11% HP",1,true), both)
+      plan.off = {backstab=true}
+      assert(report():find("kick ×4",1,true) and report():find("~600 damage",1,true))
+      sbo.cfg.abilities.kick.time = 4
+      assert(report():find("kick ×2",1,true) and report():find("~360 damage",1,true))
+      plan.threats = {["immune-bash"]=true}
+      assert(report():find("~120 damage",1,true) and report():find("target immune",1,true))
     """)
 
 
