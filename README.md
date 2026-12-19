@@ -448,6 +448,13 @@ with `default` (`sbo config bar.width default`).
 Older commands (`sbo run`, `sbo eqstats off`, 0.51's `sbo gear` and `sbo places`…) still work; the first
 time you use one, Oven tells you its new form.
 
+### Alyrian clock
+
+The top bar shows Alyrian time after the game reports it. Click the clock to sync it, or use
+`sbo time`. Run `sbo time until 6:00am Dawn` to pin the real time left until the next 6 a.m.
+The label is optional, and 24-hour times also work. One Alyrian minute takes 15 real seconds.
+Use `sbo time clear` to remove the countdown.
+
 ## Updating
 
 Type **`sbo version update`** (or click the version tag at the right end of the prompt bar). Oven checks this page for a newer version and installs it, keeping your

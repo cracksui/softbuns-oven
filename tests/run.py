@@ -2821,6 +2821,42 @@ def go_stays_in_town():
 
 
 @test
+def alyrian_top_bar_clock_and_real_time_countdown():
+    o = Oven()
+    o.lua("""
+      T0 = 1000
+      os.time = function() return T0 end
+      SENT = {}
+      send = function(command) SENT[#SENT + 1] = command end
+      sbo.cfg.bar, sbo.cfg.barTop, sbo.cfg.window = true, true, false
+      sbo.showBar(true)
+      assert(sbo.gameClockBar and sbo.gameClockSegs()[2][2] == "sync")
+      sbo.gameClockBar.click()
+      assert(SENT[#SENT] == "time")
+      sbo.command("time until 6:00am Dawn")
+      assert(SENT[#SENT] == "time")
+      local block = {"It is 3:59 am on Tuesday, May the 2nd, year 1520."}
+      sbo.onBlock({lines=block, cmd="time"})
+      assert(sbo.gameClockSegs()[2][2] == "3:59 AM")
+      assert(sbo.gameClockSegs()[4][2] == "Dawn in 30m 15s")
+      T0 = T0 + 15
+      assert(sbo.gameClockSegs()[2][2] == "4:00 AM")
+      assert(sbo.gameClockSegs()[4][2] == "Dawn in 30m 00s")
+      T0 = T0 + 1800
+      assert(sbo.gameClockSegs()[4][2] == "Dawn due")
+      sbo.noteGameClock({"It is 11:59 pm on Tuesday, May the 2nd, year 1520."})
+      sbo.command("time until 00:01")
+      assert(sbo.gameClockSegs()[4][2] == "12:01 AM in 0m 30s")
+      T0 = T0 + 15
+      assert(sbo.gameClockSegs()[2][2] == "12:00 AM")
+      sbo.command("time clear")
+      assert(sbo.gameCountdown == nil and #sbo.gameClockSegs() == 2)
+      sbo.showBar(false)
+      assert(sbo.gameClockTimer == nil)
+    """)
+
+
+@test
 def eqdb_list_and_lookup():
     o = Oven()
     eq(tuple(o.ev("function() return sbo.classify('check eqlookup 2acf8c203696532d8bdaa1064553483ec0a68fa5') end")()),

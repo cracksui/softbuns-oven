@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.340"
+M.version = "1.99.341"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -11416,7 +11416,7 @@ function M.layoutBar()
     local inset = below and stopWidth or 0
     local y = atTop and (M.baseTop or 0) or (H - h)
     local available = W - left - right - inset
-    local eqdbWidth = 0
+    local eqdbWidth, clockWidth = 0, 0
     if topOn then
       if not M.eqdbBar then
         M.eqdbBar = Geyser.Label:new({ name = "ovenEqdbBarLabel", x = 0, y = 0, width = 100, height = 20 })
@@ -11432,13 +11432,28 @@ function M.layoutBar()
       M.eqdbBar:move(W - right - eqdbWidth, y)
       M.eqdbBar:resize(eqdbWidth, h)
       M.eqdbBar:show()
+      if not M.gameClockBar then
+        M.gameClockBar = Geyser.Label:new({ name = "ovenGameClockLabel", x = 0, y = 0, width = 140, height = 20 })
+        M.gameClockBar:setClickCallback(function() M.gameClockCommand("") end)
+        M.gameClockBar:setCursor("PointingHand")
+        M.gameClockBar:setToolTip("Sync Alyrian time · sbo time until 6:00am Dawn")
+      end
+      if M.gameClockCss ~= eqdbCss then M.gameClockBar:setStyleSheet(eqdbCss); M.gameClockCss = eqdbCss end
+      local chars = M.gameCountdown and (29 + math.max(8, #M.gameCountdown.label)) or 16
+      clockWidth = math.max(0, math.min(available - eqdbWidth, math.ceil((okWidth and tonumber(charWidth) or 8) * chars + 12)))
+      M.gameClockBar:move(W - right - eqdbWidth - clockWidth, y)
+      M.gameClockBar:resize(clockWidth, h)
+      M.gameClockBar:show()
+      M.drawGameClock(true)
+      M.gameClockTimerOn(true)
     end
     M.sbar:move(left + inset, y)
-    M.sbar:resize(available - eqdbWidth, h)
+    M.sbar:resize(available - eqdbWidth - clockWidth, h)
   elseif M.sbar then
     M.sbar:hide()
   end
   if M.eqdbBar and not topOn then M.eqdbBar:hide() end
+  if M.gameClockBar and not topOn then M.gameClockBar:hide(); M.gameClockTimerOn(false) end
   M.barRight = right
 end
 
@@ -11497,6 +11512,7 @@ function M.showBar(on)
     if M.bar then M.bar:hide() end
     if M.sbar then M.sbar:hide() end
     if M.eqdbBar then M.eqdbBar:hide() end
+    if M.gameClockBar then M.gameClockBar:hide(); M.gameClockTimerOn(false) end
     M.barAffectsRange = nil
     M.hideBarStop()
     if M.sessTimer then killTimer(M.sessTimer); M.sessTimer = nil end
@@ -11981,6 +11997,121 @@ function M.roomFlagSegs(promptTags)
   for f in tostring(info.flags or ""):gmatch("[^,]+") do add(f) end
   for f in tostring(info.terraininfo or ""):gmatch("%S+") do add(f, true) end
   return out
+end
+
+do
+local function gameClockText(minute)
+  local hour = math.floor(minute / 60)
+  return ("%d:%02d %s"):format((hour + 11) % 12 + 1, minute % 60, hour >= 12 and "PM" or "AM")
+end
+
+local function gameClockMinute(hour, minute, period)
+  hour, minute = tonumber(hour), tonumber(minute)
+  if not hour or not minute or minute > 59 then return nil end
+  if period then
+    if hour < 1 or hour > 12 then return nil end
+    hour = hour % 12 + (period:lower() == "pm" and 12 or 0)
+  elseif hour > 23 then return nil end
+  return hour * 60 + minute
+end
+
+function M.gameClockSegs(at)
+  at = at or os.time()
+  local clock, countdown = M.gameClock, M.gameCountdown
+  local out = {{C.slot, "Alyria "}}
+  local minute = clock and (clock.minute + math.floor(math.max(0, at - clock.at) / M.ALYRIAN_MINUTE)) % 1440
+  out[#out + 1] = {clock and C.text or C.dim, minute and gameClockText(minute) or "sync"}
+  if countdown then
+    local label = countdown.label ~= "" and countdown.label or gameClockText(countdown.minute)
+    local left = countdown.dueAt and countdown.dueAt - at
+    local status
+    if not left then status = " syncing"
+    elseif left <= 0 then status = " due"
+    elseif left >= 3600 then status = " in " .. M.shortDur(left)
+    else status = (" in %dm %02ds"):format(math.floor(left / 60), left % 60) end
+    out[#out + 1] = {C.dim, " · "}
+    out[#out + 1] = {left and left <= 0 and C.plus or C.title, label .. status}
+  end
+  return out
+end
+
+function M.drawGameClock(force)
+  if not M.gameClockBar or not M.cfg.bar or M.cfg.barTop == false then return end
+  local segs = M.gameClockSegs()
+  local text = M.segsToDecho({segs})[1]
+  if force or text ~= M.gameClockPainted then
+    barEcho(text, M.gameClockBar)
+    M.gameClockPainted = text
+  end
+end
+
+function M.gameClockTimerOn(on)
+  if on and M.gameClock then
+    if not M.gameClockTimer then M.gameClockTimer = tempTimer(1, M.drawGameClock, true) end
+  elseif M.gameClockTimer then
+    killTimer(M.gameClockTimer)
+    M.gameClockTimer = nil
+  end
+end
+
+local function setGameCountdown(at, minute)
+  local countdown = M.gameCountdown
+  if not countdown or (countdown.dueAt and countdown.dueAt <= at) then return end
+  local secs = (countdown.minute - minute) % 1440 * M.ALYRIAN_MINUTE
+  if countdown.dueAt then
+    -- Keep the same occurrence if a fresh reading just crossed the target minute.
+    local day = 1440 * M.ALYRIAN_MINUTE
+    local previous = countdown.dueAt - at
+    secs = secs + math.floor((previous - secs) / day + 0.5) * day
+  end
+  countdown.dueAt = at + math.max(0, secs)
+end
+
+function M.noteGameClock(lines)
+  for _, line in ipairs(lines or {}) do
+    local hour, minute, period = trim(line):match("^It is (%d%d?):(%d%d) ([ap]m) on ")
+    local value = hour and gameClockMinute(hour, minute, period)
+    if value then
+      local at = os.time()
+      M.gameClock = {minute = value, at = at}
+      setGameCountdown(at, value)
+      M.gameClockTimerOn(M.gameClockBar and M.cfg.bar and M.cfg.barTop ~= false)
+      M.drawGameClock()
+      return
+    end
+  end
+end
+
+function M.gameClockCommand(argument)
+  local arg = trim(argument or "")
+  if arg == "" or arg:lower() == "sync" then return M.sendOwn("time", false) end
+  if arg:lower() == "clear" then
+    M.gameCountdown = nil
+    M.layoutBar()
+    return M.say("Alyrian countdown cleared")
+  end
+  local spec = arg:match("^[Uu][Nn][Tt][Ii][Ll] +(.+)$") or ""
+  local hour, minute, period, label = spec:match("^(%d%d?):(%d%d)%s*([AaPp][Mm])%f[%A]%s*(.*)$")
+  if not hour then hour, minute, label = spec:match("^(%d%d?):(%d%d)%f[%D]%s*(.*)$") end
+  local value = gameClockMinute(hour, minute, period)
+  if not value then return M.say("sbo time · sbo time until 6:00am Dawn · sbo time clear") end
+  label = trim(label:gsub("[^%w %-]", "")):sub(1, 18)
+  M.gameCountdown = {minute = value, label = label}
+  if M.gameClock then
+    local at = os.time()
+    local clock = M.gameClock
+    setGameCountdown(clock.at, clock.minute)
+    if M.gameCountdown.dueAt < at then
+      M.gameCountdown.dueAt = M.gameCountdown.dueAt + 1440 * M.ALYRIAN_MINUTE
+    end
+  end
+  M.layoutBar()
+  local text = {}
+  for _, seg in ipairs(M.gameClockSegs()) do text[#text + 1] = seg[2] end
+  M.say(table.concat(text))
+  if not M.gameClock then M.sendOwn("time", false) end
+end
+
 end
 
 function M.startEqdbCooldown(readyAt)
@@ -25894,6 +26025,7 @@ function M.worldgateLines(lines)
   if W and M.cfg.worldgates and M.cfg.worldgates.at >= W.at then M.wgWait = nil; pcall(W.fn) end
 end
 M.addBlockReader("worldgates", "*", function(b) M.worldgateLines(b.lines) end)
+M.addBlockReader("game-clock", "*", function(b) M.noteGameClock(b.lines) end)
 -- the world map a zone of the wilds is on ("Great Alyrian Underground" is GMCP's "Alyrian Underworld"): learned as
 -- you go (worldNote), else the zone's own name when there's a world map by it
 function M.zoneMap(zone)
@@ -32388,6 +32520,8 @@ end
 end)() end
 
 M.CMDS = {
+  { name = "time", args = "[until <hh:mm[am|pm]> [label]|clear]", desc = "sync Alyrian time or pin a real-time countdown",
+    run = M.gameClockCommand },
   { name = "combat", min = 3, desc = "plan buffs and combat with your current abilities", subs = {
     { name = "plan", args = "[general|boss|combat]", desc = "calculate an adjustable combat plan",
       run = M.combatPlanCommand },
@@ -35292,6 +35426,7 @@ function M.teardown()
   if M.pollTimer then killTimer(M.pollTimer); M.pollTimer = nil end
   if M.sessTimer then killTimer(M.sessTimer); M.sessTimer = nil end
   if M.eqdbBarTimer then killTimer(M.eqdbBarTimer); M.eqdbBarTimer = nil end
+  M.gameClockTimerOn(false)
   if M.mapHandler then killAnonymousEventHandler(M.mapHandler); M.mapHandler = nil end
   if M.mapHoverTimer then killTimer(M.mapHoverTimer); M.mapHoverTimer = nil end   -- (0.16.4's hover)
   if M.mapHoverTip then pcall(function() M.mapHoverTip:hide() end) end
@@ -35335,6 +35470,7 @@ function M.init()
         if M.bar then M.bar:hide(); setBorderBottom(0) end
         if M.sbar then M.sbar:hide() end
         if M.eqdbBar then M.eqdbBar:hide() end
+        if M.gameClockBar then M.gameClockBar:hide() end
         if M.topTaken then setBorderTop(M.baseTop or 0); M.topTaken = nil end
       end
     end),
