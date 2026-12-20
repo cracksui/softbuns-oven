@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.341"
+M.version = "1.99.342"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -23170,6 +23170,12 @@ function M.routeSnapshotBuild()
     if roomExists(46434) and roomExists(65834) then
       row("portal", 46434, 65834, typical, 2, 0, 0, hex("oven-prep:d sayto priest restore the order of tame"))
     end
+    for _, connection in ipairs(M.arenaConnections) do
+      local from, to, cmd = connection[1], connection[2], connection[3]
+      if roomExists(from) and roomExists(to) then
+        row("portal", from, to, typical, M.TRIP_WALK_SECONDS, 0, 0, hex(cmd))
+      end
+    end
     for _, pair in ipairs(M.routeTeleports) do
       if roomExists(pair[1]) and roomExists(pair[2]) then
         row("teleport", pair[1], pair[2], 0, 12, 0, 0)
@@ -26207,6 +26213,13 @@ function M.nearbyMappedWalk(here, target)
     cost = cost, seconds = seconds, gold = 0}
 end
 
+-- Pirate's Cove arena redirects down away from the destination advertised
+-- by GMCP. D'sayr can block entry; the normal portal step honors that stop.
+M.arenaConnections = {
+  {30423, 30412, "d"},
+  {30412, 30411, "pull ring"},
+}
+
 -- Timed relocations observed in Dungeon Deceit. Several landing rooms also
 -- have their own triggers, which do not necessarily return to the previous room.
 M.routeTeleports = {
@@ -26328,6 +26341,12 @@ function M.planTrip(here, targets, used, trace, stats, memo)
     if M.wayCommand(c) and r.dest and not M.deathArrival(tonumber(r.dest))
         and what ~= "gate" and not M.worldgateWay(tonumber(r.room), tonumber(r.dest), c, circles) then
       edge(tonumber(r.room), tonumber(r.dest), typical, { kind = "step", cmd = r.cmd })
+    end
+  end
+  for _, connection in ipairs(M.arenaConnections) do
+    local from, to, cmd = connection[1], connection[2], connection[3]
+    if roomExists(from) and roomExists(to) then
+      edge(from, to, typical, {kind = "step", cmd = cmd})
     end
   end
   for _, pair in ipairs(M.routeTeleports) do
