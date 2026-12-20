@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.343"
+M.version = "1.99.344"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -12478,6 +12478,9 @@ function M.onGmcpStatus()
   if type(s) ~= "table" then return end
   local L, c = M.live, M.cfg.char or {}
   M.cfg.char = c
+  if s.state == "playing" and type(s.name) == "string" and s.name:match("^%a[%w'-]*$") then
+    M.setCharacterName(s.name)
+  end
   local lvl, total, tnl = tonumber(s.level), tonumber(s.totallevel), tonumber(s.tnl)
   if lvl then L.level, c.level = lvl, lvl end
   if total then L.total, c.total = total, total end
@@ -13747,8 +13750,8 @@ function M.gmcpHandlersList()
       M.affectPanelState = nil
       M.affectPanelDraw()
     end),
-    registerAnonymousEventHandler("sysDisconnectionEvent", function() M.bossStop(); M.characterName, M.recallReading, M.recallPending = nil, nil, nil; M.vendorStop(nil, true) end),
-    registerAnonymousEventHandler("sysConnectionEvent", function() M.bossStop(); M.characterName, M.recallReading, M.recallPending = nil, nil, nil; M.vendorStop(nil, true) end),
+    registerAnonymousEventHandler("sysDisconnectionEvent", function() M.resetLogin(false) end),
+    registerAnonymousEventHandler("sysConnectionEvent", function() M.resetLogin(true) end),
     registerAnonymousEventHandler("gmcp.char.status", function() pcall(M.onGmcpStatus) end),
     -- HP / SP / ST as they change (mid-fight too): redraw the bar
     registerAnonymousEventHandler("gmcp.char.vitals", function()
@@ -15510,6 +15513,52 @@ function M.readAliases(lines)
   return changed
 end
 
+function M.setCharacterName(name)
+  name = name:lower()
+  if name == M.characterName then return end
+  M.characterName, M.recallReading, M.recallPending = name, nil, nil
+end
+
+function M.resetLogin(connecting)
+  M.bossStop()
+  M.characterName, M.recallReading, M.recallPending = nil, nil, nil
+  M.rlWait, M.lastStatusPrompt = nil, nil
+  M.loginIdentity = connecting and {} or nil
+  M.vendorStop(nil, true)
+end
+
+-- Use the first confirmed playing prompt if login GMCP did not identify the character.
+function M.identifyLogin(prompt, after)
+  local login = M.loginIdentity
+  if M.characterName or not login or not M.inGame(prompt) then return false end
+  if login.pending then
+    if after then login.after = after end
+    return true
+  end
+  if M.cap or M.quietNext or not M.mayAutoSend() then return false end
+  login.pending, login.after = true, after
+  M.quietly("score", "score", function(lines)
+    if M.loginIdentity ~= login then return end
+    M.loginIdentity = nil
+    for _, line in ipairs(lines or {}) do
+      local name = line:match("^Player Information for:%s*(%S+)")
+      if name then M.setCharacterName(name); break end
+    end
+    if login.after then login.after() end
+  end)
+  return true
+end
+
+M.addBlockReader("login_identity", "*", function(b)
+  local login = M.loginIdentity
+  if not login or M.characterName or login.pending or not b.prompt then return end
+  local prompt = b.lines[#b.lines]
+  if not M.inGame(prompt) then return end
+  tempTimer(0, function()
+    if M.loginIdentity == login then M.identifyLogin(prompt) end
+  end)
+end)
+
 M.addBlockReader("aliases", "*", function(b, kinds)
   if kinds.help then return end
   M.readAliases(b.lines)
@@ -15524,7 +15573,10 @@ M.addBlockReader("aliases", "*", function(b, kinds)
   -- In the game = GMCP says you're playing and this prompt carries your status (<291hp ...>).
   if b.prompt and not M.aliasesRead and not M.aliasesAsked and M.inGame(b.lines[#b.lines]) then
     M.aliasesAsked = true
-    tempTimer(1, function() M.quietly("alias", "aliases", function(l) if l then M.readAliases(l) end end) end)
+    tempTimer(1, function()
+      if M.loginIdentity and M.loginIdentity.pending then M.aliasesAsked = nil; return end
+      M.quietly("alias", "aliases", function(l) if l then M.readAliases(l) end end)
+    end)
   end
 end)
 
@@ -17768,7 +17820,7 @@ function M.onRoom()
     M.recallPending = nil
     if os.time() - P.at <= 30 then
       if P.point then
-        M.rememberRecallPoint(P.kind, P.point, id)
+        M.rememberRecallLanding(P.kind, P.point, id)
       elseif P.kind == "defaultrecall" and not P.done and M.characterName then
         local character = M.characterName
         tempTimer(0, function()
@@ -17776,7 +17828,7 @@ function M.onRoom()
           M.recallRefresh(function()
             local point = M.recallPointFor("defaultrecall", id)
             if point and M.mapRoom == id and M.characterName == character then
-              M.rememberRecallPoint("defaultrecall", point, id)
+              M.rememberRecallLanding("defaultrecall", point, id)
             end
           end)
         end)
@@ -23774,6 +23826,8 @@ function M.goTo(id, arrived, onNoRoute, goalName, preferNearbyWalk, memo)
   return M.withPathMemo(M.goToNow, id, arrived, onNoRoute, goalName, preferNearbyWalk, memo)
 end
 function M.goToNow(...)
+  local args = {...}
+  if M.loginIdentity and M.identifyLogin(M.lastStatusPrompt, function() M.goToNow(unpack(args, 1, 6)) end) then return end
   return M.runRouteJob(M.goToInner, ...)
 end
 
@@ -25913,6 +25967,9 @@ function M.recallListLines(lines)
     reading.default = pts[def]
   end
   M.recallReading = reading
+  if reading.default and reading.default.home and reading.room then
+    M.rememberRecallLanding("defaultrecall", reading.default, reading.room)
+  end
   local W = M.rlWait
   if W then M.rlWait = nil; pcall(W.fn) end
 end
@@ -25946,6 +26003,20 @@ function M.rememberRecallPoint(kind, point, id)
     return
   end
   M.saveSettings()
+end
+
+function M.rememberRecallLanding(kind, point, id)
+  if point.home then
+    local info = M.gmcpGet("room.info")
+    local home = type(info) == "table" and info.home
+    if type(home) ~= "table" or tonumber(info.num) ~= id
+        or (home.type ~= "player-home" and home.type ~= "player-condo")
+        or trim(home.address or ""):lower() ~= trim(point.name or ""):lower() then return end
+    local coord = info.coord
+    if point.x and point.y and (type(coord) ~= "table" or tonumber(coord.x) ~= point.x
+        or tonumber(coord.y) ~= point.y) then return end
+  end
+  M.rememberRecallPoint(kind, point, id)
 end
 
 function M.recallPointRoom(R, kind)
@@ -29648,7 +29719,7 @@ end
 function M.bossLine(text, prompt)
   local t = trim(text)
   local who = t:match("^Player Information for:%s*(%S+)")
-  if who then M.characterName = who:lower() end
+  if who then M.setCharacterName(who) end
   local B = M.bossReply
   if not B then return end
   if t == B.header then B.started = true; return end
@@ -33451,6 +33522,10 @@ function M.stopAll()
   local function units(n, unit) return n .. " " .. unit .. (n == 1 and "" or "s") end
 
   if M.routeJob then M.routeJob = nil; report("Planner") end
+  if M.loginIdentity and M.loginIdentity.after then
+    M.loginIdentity.after = nil
+    report("Planner")
+  end
   if M.bossStop() then report("BOSS") end
   if M.buffStop and M.buffStop("Stopped") then stopped = true end
   if M.questShopPending then M.questShopPending = nil; report("QUEST SHOP") end

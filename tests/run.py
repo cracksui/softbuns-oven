@@ -9241,8 +9241,10 @@ def game_aliases():
     eq(o.ev("sbo.cfg.gameAliases.feed"), None, "removed")
     o.lua('SENT = {}'); o.feed("<270hp>"); o.L.execute("runTimers()")
     eq(list(o.ev("SENT").values()), [], "not again in the same session")
+    o.lua('REPLY.score = {"Player Information for: Tester", "  Class Level: 50 Total Level: 170"}')
     o.lua('handlers["sysConnectionEvent"]()'); o.feed("<270hp>"); o.L.execute("runTimers()")
-    eq(list(o.ev("SENT").values()), ["alias"], "again after reconnecting")
+    eq(list(o.ev("SENT").values()), ["score", "alias"], "identity before aliases after reconnecting")
+    eq(o.ev("sbo.characterName"), "tester", "the quiet score identified the character")
 
 
 @test
@@ -11294,11 +11296,77 @@ def default_and_nearest_recalls_use_separate_commands_and_landings():
       sbo.onSend(nil, 'recall')
       centerview = function() end
       sbo.mapRoomId = function() return 600 end
+      gmcp.room.info = {num='600', home={type='player-home', address='4 Pratt Street'}, coord={x=801, y=545}}
       sbo.onRoom()
       for id, timer in pairs(timers) do if timer[1] == 0 then timers[id] = nil; timer[2]() end end
       assert(SENT[#SENT] == 'recall list')
       RECALL_LIST()
       assert(sbo.recallPointRoom(sbo.recallReading.default, 'defaultrecall') == 600)
+    """)
+
+
+@test
+def switching_characters_restores_home_recall_before_planning():
+    o = Oven()
+    o.lua("""
+      MAPSTUB({[10]={}, [20]={}, [30]={}, [600]={}, [601]={}})
+      getRoomArea = function(id) return id end
+      gmcp.char = {status={state='playing'}}
+      local function home(landing, address, x, y)
+        return {num=tostring(landing), home={type='player-condo', address=address},
+          coord={x=x, y=y}}
+      end
+      local function recallList(address, x, y)
+        sbo.recallListLines({
+          '[1 ] Nearest recall point (Local Temple)',
+          ('[2 ] Player-condo (%s, Home, 1 room [%d, %d])'):format(address, x, y),
+          '* Your default recall point is: #2: "Home".'
+        })
+      end
+      local function remember(name, address, x, y, landing)
+        sbo.setCharacterName(name)
+        recallList(address, x, y)
+        local point = sbo.recallReading.default
+        gmcp.room = {info=home(landing, address, x, y)}
+        sbo.rememberRecallLanding('defaultrecall', point, landing)
+        sbo.noteHomeExit({num=landing, home={type='player-condo'}, exits={s=601}},
+          {num=601}, {room=landing, dir='south'})
+      end
+      sbo.mapRoom = 10
+      remember('Softbuns', '70265 Condominium Tower', 695, 770, 600)
+      remember('Other', 'Elsewhere Condo', 801, 545, 20)
+
+      local finish, requested
+      sbo.quietly = function(command, kind, callback)
+        assert(command == 'score' and kind == 'score')
+        requested, finish = true, callback
+      end
+      sbo.runRouteJob = function()
+        assert(sbo.characterName)
+        ROUTED = sbo.characterName
+      end
+      sbo.resetLogin(false)
+      sbo.resetLogin(true)
+      assert(not sbo.identifyLogin('Password:') and not requested)
+      sbo.lastStatusPrompt = '<100hp>'
+      sbo.goToNow(601)
+      assert(requested and not ROUTED)
+      finish({'Player Information for: Softbuns the Adventurer'})
+      assert(ROUTED == 'softbuns')
+      gmcp.room.info = {num='10', flags='indoors'}
+      recallList('70265 Condominium Tower', 695, 770)
+      assert(sbo.recallOptions(10, {})[1].to == 600)
+      sbo.rememberRecallLanding('defaultrecall', sbo.recallReading.default, 10)
+      assert(sbo.recallOptions(10, {})[1].to == 600, 'temple cannot overwrite the condo')
+
+      sbo.resetLogin(true)
+      gmcp.char.status.name = 'Other'
+      sbo.onGmcpStatus()
+      assert(sbo.characterName == 'other')
+      recallList('70265 Condominium Tower', 695, 770)
+      assert(#sbo.recallOptions(10, {}) == 0, "other character cannot use Softbuns' landing")
+      recallList('Elsewhere Condo', 801, 545)
+      assert(sbo.recallOptions(10, {})[1].to == 20)
     """)
 
 
