@@ -9568,6 +9568,53 @@ def marks_on_quest_panel():
 
 
 @test
+def cirrhosis_mark_tracks_collected_and_given_per_character():
+    o = Oven()
+    o.lua("""
+      sbo.characterName = 'softbuns'
+      sbo.markPinData({name = 'Cirrhosis', lo = 241, hi = 241,
+        located = {{area = 'Gilvery', plane = 'Alyria'}}})
+      local drinks = {}
+      for _, stop in ipairs(sbo.cirrhosisStops) do
+        for _, drink in ipairs(stop[3]) do
+          assert(not drinks[drink[1]], drink[1])
+          drinks[drink[1]] = true
+        end
+      end
+      local expected = 'beer white-wine local-specialty whisky vodka champagne red-wine brandy ale benedictine-wine firebreather aquavit mead elvish-wine dark-ale blood-alcohol icewine rum schnapps absinthe frambiose rose-wine cordial chardonnay unusual-liquid bordeaux sherry'
+      for liquid in expected:gmatch('%S+') do assert(drinks[liquid], liquid); drinks[liquid] = nil end
+      assert(not next(drinks))
+
+      local function card()
+        return sbo.markCardHtml('mark:cirrhosis', sbo.cfg.markPins.cirrhosis)
+      end
+      local lines, _, actions = card()
+      local toggleRow, nextPage, stopLink
+      for i, action in pairs(actions) do
+        if action.gotStep == 'got:beer' and action.markStep == 'given:beer' then toggleRow = i end
+        if action.cirrhosisPage == 2 then nextPage = action end
+        if action.go == '348850' then stopLink = action end
+      end
+      assert(toggleRow and nextPage and stopLink)
+      assert(WIDGETS['ovenQuestGot1_' .. toggleRow].shown)
+      assert(WIDGETS['ovenQuestCheck1_' .. toggleRow].shown)
+      sbo.mapRun = function(destination) assert(destination == '348850') end
+      sbo.questAct(stopLink)
+      sbo.questAct({mark = 'cirrhosis', toggle = 'got:beer'})
+      assert(table.concat((card()), ' '):find('0/27 given · 1 ready', 1, true))
+      sbo.questAct({mark = 'cirrhosis', toggle = 'given:beer'})
+      assert(table.concat((card()), ' '):find('1/27 given · 0 ready', 1, true))
+      sbo.questAct(nextPage)
+      assert(table.concat((card()), ' '):find('stop 2/16', 1, true))
+      sbo.characterName = 'another'
+      assert(not sbo.markChecked('cirrhosis', 'got:beer'))
+      sbo.characterName = 'softbuns'
+      sbo.questAct({mark = 'cirrhosis', toggle = 'got:beer'})
+      assert(not sbo.markChecked('cirrhosis', 'given:beer'))
+    """)
+
+
+@test
 def levelling_log():
     o = Oven()
     o.lua("""sbo.cfg.char = { class = 'monk' }

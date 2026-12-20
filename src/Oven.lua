@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.342"
+M.version = "1.99.343"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -3911,6 +3911,11 @@ function M.markToggle(key, step)
   local checks = M.cfg.markChecks[character] or {}
   local mark = type(checks[key]) == "table" and checks[key] or {}
   mark[step] = (not mark[step]) or nil
+  if key == "cirrhosis" then
+    local got, given = step:match("^got:(.+)$"), step:match("^given:(.+)$")
+    if given and mark[step] then mark["got:" .. given] = true end
+    if got and not mark[step] then mark["given:" .. got] = nil end
+  end
   checks[key] = next(mark) and mark or nil
   M.cfg.markChecks[character] = next(checks) and checks or nil
   M.saveSettings()
@@ -3928,6 +3933,79 @@ end
 function M.hudAny() return next(M.cfg.questPins or {}) ~= nil or next(M.cfg.markPins or {}) ~= nil end
 end
 
+M.cirrhosisStops = {
+  {"Gilvery · Pigs in Stover", "348850", {
+    {"beer", "Beltane red beer"}, {"white-wine", "glass of chardonnay"},
+    {"local-specialty", "Maldra's specialty"}, {"whisky", "shot of whiskey"},
+  }},
+  {"Gilvery · Pigs in Stover", "348850", {
+    {"vodka", "bottle of vodka"}, {"champagne", "sparkling champagne"},
+    {"red-wine", "bottle of cabernet"}, {"brandy", "bottle of brandy"},
+  }},
+  {"Gilvery · Pigs in Stover", "348850", {
+    {"ale", "stout of ale"}, {"benedictine-wine", "Lowangen's Finest"},
+    {"firebreather", "bottle of firebreather"},
+  }},
+  {"New Rigel · Dancing Faerie", "62593", {{"aquavit", "bottle of faerie liquor"}}},
+  {"New Rigel · Elvish Delight", "62799", {
+    {"mead", "glass of mead"}, {"elvish-wine", "glass of elvish wine"},
+  }},
+  {"Dorathon · Tannin's Tanning Tavern", "332853", {
+    {"absinthe", "bottle of oak tannin"}, {"frambiose", "goblet of framboise"},
+    {"rose-wine", "bottle of Mimosa"},
+  }},
+  {"Rune Forest · A Dusty Path", "12092", {{"dark-ale", "barrel near the Bloodied Groom"}}},
+  {"Xaventry · Blue Hen bar", "73143", {{"blood-alcohol", "tall glass of bloodwine"}}},
+  {"Twin Moons Inn · Kitchen", "154844", {{"icewine", "crystal wine carafe from Cailin O'Tera"}}},
+  {"Maldra Keep · Moe's Tavern", "68035", {{"rum", "mug of rum"}}},
+  {"Templeton · Mighty Fortress", "45953", {{"schnapps", "glass of peachtree schnapps"}}},
+  {"Winton · Trash Compactor Bar and Grill", "335857", {{"cordial", "cup of cordial"}}},
+  {"Wreck of the Feisty Wench", "Wreck of the Feisty Wench", {
+    {"chardonnay", "fabric-wrapped bottle in the first-level pallet"},
+  }},
+  {"Arcane Archipelago · The Snake Pit", "27299", {
+    {"unusual-liquid", "goblet full of a peculiar substance"},
+  }},
+  {"Chanctonbury Woods", "Chanctonbury Woods", {{"bordeaux", "rare drop from a Chanctonbury Knight"}}},
+  {"Vir · Boiling Blood Tavern", "146138", {{"sherry", "talon twister from Shoehorn"}}},
+}
+
+function M.cirrhosisCard(add, wrap)
+  local key = "cirrhosis"
+  local given, ready, total = 0, 0, 0
+  for _, stop in ipairs(M.cirrhosisStops) do
+    for _, drink in ipairs(stop[3]) do
+      total = total + 1
+      if M.markChecked(key, "given:" .. drink[1]) then given = given + 1
+      elseif M.markChecked(key, "got:" .. drink[1]) then ready = ready + 1 end
+    end
+  end
+  local page = M.cirrhosisPage or 1
+  local stop = M.cirrhosisStops[page]
+  local status = string.format("%d/%d given · %d ready · stop %d/%d", given, total, ready, page, #M.cirrhosisStops)
+  add("   " .. span(C.text, status), ulen(status) + 3)
+  if page < #M.cirrhosisStops then
+    add("   <u>" .. span(C.slot, "Next stop ▸") .. "</u>", 14, {mark = key, cirrhosisPage = page + 1})
+  end
+  if page > 1 then
+    add("   <u>" .. span(C.slot, "◂ Previous stop") .. "</u>", 19, {mark = key, cirrhosisPage = page - 1})
+  end
+  for _, line in ipairs(hudWrap(stop[1] .. " · go ▸", wrap, 3)) do
+    add("   " .. span(C.flag, line), ulen(line) + 3, {mark = key, go = stop[2]})
+  end
+  add("   " .. span(C.dim, "Liquid") .. "&nbsp;&nbsp;" .. span(C.dim, "checkboxes: Got / Given"), 35)
+  for _, drink in ipairs(stop[3]) do
+    local liquid, item = drink[1], drink[2]
+    local delivered = M.markChecked(key, "given:" .. liquid)
+    add("   " .. span(delivered and C.dim or C.text, liquid), ulen(liquid) + 11,
+      {mark = key, markStep = "given:" .. liquid, gotStep = "got:" .. liquid})
+    for _, line in ipairs(hudWrap(item, wrap, 5)) do
+      add("     " .. span(C.dim, line), ulen(line) + 5)
+    end
+  end
+  add("   <u>" .. span(C.dim, "Rhakelle · go ▸") .. "</u>", 19, {mark = key, go = "348850"})
+end
+
 -- a mark's card: like a quest's - its title (folds it), the hint, what it grants, where (go ▸), unpin
 function M.markCardHtml(id, Mk, wrap)
   wrap = wrap or HUD_WRAP
@@ -3940,6 +4018,11 @@ function M.markCardHtml(id, Mk, wrap)
   add(head .. span(C.item, Mk.name or key) .. "&nbsp;&nbsp;" .. span(C.num, lv), 12 + ulen(Mk.name or key) + ulen(lv),
     { mark = key, fold = true })
   if folded then return html, widest, acts end
+  if key == "cirrhosis" then
+    M.cirrhosisCard(add, wrap)
+    add("   <u>" .. span(C.dim, "✕ take it off the panel") .. "</u>", 25, {mark = key, unpin = true})
+    return html, widest, acts
+  end
   local Q = Mk.quest and M.quests[tostring(Mk.quest)]
   local phases = Q and Q.phases or {}
   local locations = Mk.located or {}
@@ -3992,6 +4075,7 @@ function M.hideQuestLine(lab)
   lab:hide()
   if lab.questMark then lab.questMark:hide() end
   if lab.questCheck then lab.questCheck:hide() end
+  if lab.questGot then lab.questGot:hide() end
 end
 
 function M.drawQuestTracker()
@@ -4103,16 +4187,23 @@ function M.drawQuestTracker()
         hudCallbacks(lab.questMark, id, accessory)
       elseif lab.questMark then lab.questMark:hide() end
       lab.questCheckWidth = act and act.markStep and math.ceil(4 * cw) or nil
-      if lab.questCheckWidth then
-        if not lab.questCheck then
-          lab.questCheck = Geyser.Label:new({ name = "ovenQuestCheck" .. i .. "_" .. j, width = 32, height = 16 })
-          lab.questCheck:setStyleSheet("background-color: transparent; qproperty-alignment: 'AlignVCenter | AlignHCenter';")
+      local function drawCheck(field, suffix, step, tooltip)
+        if not step then
+          if lab[field] then lab[field]:hide() end
+          return
         end
-        local checked = M.markChecked(act.mark, act.markStep)
-        hudCallbacks(lab.questCheck, id, { mark = act.mark, toggle = act.markStep })
-        lab.questCheck:rawEcho(lineHtml:format(span(checked and C.plus or C.slot, checked and "☑" or "☐")))
-        pcall(function() lab.questCheck:setToolTip(checked and "Mark step as incomplete" or "Mark step as complete") end)
-      elseif lab.questCheck then lab.questCheck:hide() end
+        if not lab[field] then
+          lab[field] = Geyser.Label:new({name = "ovenQuest" .. suffix .. i .. "_" .. j, width = 32, height = 16})
+          lab[field]:setStyleSheet("background-color: transparent; qproperty-alignment: 'AlignVCenter | AlignHCenter';")
+        end
+        local checked = M.markChecked(act.mark, step)
+        hudCallbacks(lab[field], id, {mark = act.mark, toggle = step})
+        lab[field]:rawEcho(lineHtml:format(span(checked and C.plus or C.slot, checked and "☑" or "☐")))
+        pcall(function() lab[field]:setToolTip(tooltip or (checked and "Mark step as incomplete" or "Mark step as complete")) end)
+      end
+      lab.questHasGot = act and act.gotStep
+      drawCheck("questCheck", "Check", act and act.markStep, lab.questHasGot and "Given to Rhakelle" or nil)
+      drawCheck("questGot", "Got", lab.questHasGot, "Collected")
     end
     for j = #html + 1, #labs do M.hideQuestLine(labs[j]) end
     M.questLineCount = M.questLineCount or {}
@@ -4145,6 +4236,7 @@ function M.raiseQuestHud()
         pcall(function() lab:raise() end)
         if lab.questMark then pcall(function() lab.questMark:raise() end) end
         if lab.questCheck then pcall(function() lab.questCheck:raise() end) end
+        if lab.questGot then pcall(function() lab.questGot:raise() end) end
       end
     end
     -- (by name: a missing scroll bar mustn't stop the rest - ipairs ends at the first nil)
@@ -4225,6 +4317,10 @@ function M.questAct(a)
     local id = "mark:" .. a.mark
     if a.unpin then return M.markUnpin(a.mark) end
     if a.toggle then return M.markToggle(a.mark, a.toggle) end
+    if a.cirrhosisPage then
+      M.cirrhosisPage = a.cirrhosisPage
+      return M.drawQuestTracker()
+    end
     if a.go then
       if a.markOnly then return M.mapMarkPlace(a.go) end
       return M.mapRun(a.go)
@@ -4381,6 +4477,11 @@ function M.layoutQuestHud()
               lab.questCheck:move(x + w - 9 - checkWidth, math.floor(ly))
               lab.questCheck:resize(checkWidth, math.ceil(lh))
               lab.questCheck:show()
+              if lab.questHasGot then
+                lab.questGot:move(x + w - 9 - 2 * checkWidth, math.floor(ly))
+                lab.questGot:resize(checkWidth, math.ceil(lh))
+                lab.questGot:show()
+              end
             end
           else M.hideQuestLine(lab) end
         end
