@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.349"
+M.version = "1.99.350"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -31379,13 +31379,31 @@ local function stockReady(run)
   sendCommand(run, ("mix '%s' %d"):format(stock.mix, missing))
 end
 
+local BUFF_REFRESH_WINDOW = 120
+
+function M.affectDurationSeconds(line)
+  local minutes = tonumber(line:match("%sfor%s+(%d+)%s+minutes?%.?$"))
+  if minutes then return minutes * 15 end  -- Alyrian minutes
+  return tonumber(line:match("%sfor%s+(%d+)%s+seconds?%.?$"))
+end
+
 local function completeScan(run)
   run.phase = "advance"
   later(run, 0.35, function(current)
     if current.verify then
       current.verify = nil
-      if current.effects[current.name] then current.applied = current.applied + 1
-      else skip(current, "game did not confirm the buff") end
+      local effect = current.effects[current.name]
+      if current.refreshDeadline then
+        if type(effect) == "number" and effect > current.refreshDeadline + 15 then
+          current.applied = current.applied + 1
+        else
+          skip(current, "game did not confirm a refresh")
+        end
+      elseif effect then
+        current.applied = current.applied + 1
+      else
+        skip(current, "game did not confirm the buff")
+      end
     end
     nextBuff(current)
   end)
@@ -31415,7 +31433,8 @@ local function result(run, priority, kind, reason)
       current.applied = current.applied + 1
     elseif outcome.kind == "active" then
       current.effects[current.name] = true
-      current.active = current.active + 1
+      if current.refreshDeadline then skip(current, "refresh refused: still active")
+      else current.active = current.active + 1 end
     elseif outcome.kind == "retry" and current.attempts < 3 then
       say(("buff: retrying %s (%d of 2)"):format(current.name, current.attempts))
       return attempt(current)
@@ -31449,7 +31468,11 @@ nextBuff = function(run)
     local need = M.BUFF_NEEDS[buff.needs or ""]
     local allowed, whyNot = true, nil
     if need then allowed, whyNot = need.check(run) end
-    if run.effects[run.name] then
+    local effect = run.effects[run.name]
+    local deadline = type(effect) == "number" and effect or nil
+    local left = deadline and deadline - os.time()
+    run.refreshDeadline = left and left > 0 and left <= BUFF_REFRESH_WINDOW and deadline or nil
+    if effect and (not left or left > BUFF_REFRESH_WINDOW) then
       run.active = run.active + 1
     elseif not allowed then
       skip(run, whyNot)
@@ -31508,7 +31531,16 @@ function M.buffLine(text)
     if lineText:match("^you are not affected") then return completeScan(run) end
     if run.scanStarted then
       local effectName = lineText:match("^%a[%a %-]*:%s+(.-)%s+%-%s+level%s+%d+")
-      if effectName then run.effects[effectName] = true end
+      if effectName then
+        local seconds = M.affectDurationSeconds(lineText)
+        local prior = run.effects[effectName]
+        if seconds then
+          local deadline = os.time() + seconds
+          run.effects[effectName] = type(prior) == "number" and math.max(prior, deadline) or deadline
+        elseif not prior then
+          run.effects[effectName] = true
+        end
+      end
       if lineText:match("^total of .+ affects?%.$") then completeScan(run) end
     end
     return
@@ -35116,9 +35148,7 @@ function M.affectPanelRead(lines)
     local source, label, level = t:match("^(%a[%a ]-):%s+(.-)%s+%-%s+Level%s+(%d+),")
     if source then
       local name = nameKey(label)
-      local minutes = tonumber(t:match("%sfor%s+(%d+)%s+minutes?%.?$"))
-      local seconds = tonumber(t:match("%sfor%s+(%d+)%s+seconds?%.?$"))
-      if minutes then seconds = minutes * GAME_MINUTE end
+      local seconds = M.affectDurationSeconds(t)
       local verb, stat, value =
         t:match("Level%s+%d+,%s+(%a+)%s+(%S+)%s+%a+%s+([+-]?%d+%%?)")
       local old, prior, row = S.effects[name], fresh[name]

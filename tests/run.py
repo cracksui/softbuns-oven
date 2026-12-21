@@ -13476,6 +13476,24 @@ def buff_groups_from_mudlet_script():
     eq(sent(), ["affects", "cast 'keen insight'", "cast 'bless'"], "moves on without another affects scan")
     o.feed("You are already affected by that."); o.lua("runSoon()")
     assert "keen insight (cooldown 9min 44s)" in said(), said()
+    # Known durations at the cutoff refresh while healthy buffs stay active.
+    o.lua('SAYS = {}; SENT = {}; sbo.command("buff everyday")')
+    o.feed("You are affected by the following:",
+           "Spell: armor - Level 240, modifies ar by 2, for 9 minutes.",
+           "Spell: bless - Level 240, modifies saving-spell by 2, for 8 minutes.",
+           "Total of 2 magical affects.")
+    o.lua("runSoon()")
+    eq(sent(), ["affects", "cast 'bless'"], "8 Alyrian minutes refreshes, 9 does not")
+    o.feed("You are already affected by that."); o.lua("runSoon()")
+    assert "Applied 0, already active 1" in said() and "bless (refresh refused: still active)" in said(), said()
+
+    o.lua('SAYS = {}; SENT = {}; sbo.command("buff bless")')
+    o.feed("You are affected by the following:",
+           "Spell: bless - Level 240, modifies saving-spell by 2, for 30 seconds.",
+           "Total of 1 magical affect.")
+    o.lua('runSoon(); handlers["gmcp.char.affect_application_msg"]("gmcp.char.affect_application_msg"); runSoon()')
+    eq(sent(), ["affects", "cast 'bless'"], "a near-expiry duration in seconds refreshes")
+    assert "Applied 1, already active 0" in said(), said()
     # another character's bad requirement is reported for that character only
     o.feed("Player Information for: Other the tester")
     o.lua('SAYS = {}; sbo.command("buff x")')
