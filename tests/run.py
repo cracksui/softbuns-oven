@@ -4136,9 +4136,13 @@ def mirror_tabs():
     o.feed("[Mail]<270hp 550sp 401st>")
     eq([dict(x.items())["msg"] for x in o.ev("sbo.chat.lines").values()], ["hi", "hi again"], "both in the Chat tab")
     # per channel: CLAN to the Chat tab only, tells still on the main screen
+    o.lua("""BOLD = 0; selectSection = function(start, length) TELL_HEADER = line:sub(start+1, start+length); return true end
+      setBold = function(on) if on then BOLD = BOLD + 1; HIGHLIGHTED = TELL_HEADER end end
+      setFgColor = function() end; resetFormat = function() end""")
     o.lua('sbo.command("chat show all"); DELETED_LINES = 0; sbo.command("chat hide clan")')
     o.feed("[CLAN] Moss: 'clan only'", "Wren tells you 'still here'")
     eq(o.ev("DELETED_LINES"), 1, "CLAN hidden, the tell shown")
+    eq((o.ev("BOLD"), o.ev("HIGHLIGHTED")), (1, "Wren tells you"), "highlight the incoming tell header")
     eq(o.ev("sbo.cfg.chatHide.CLAN"), True, "kept")
     o.feed("[Mail]<270hp 550sp 401st>")
     o.lua('sbo.command("chat hide all"); sbo.command("chat show tells"); DELETED_LINES = 0')

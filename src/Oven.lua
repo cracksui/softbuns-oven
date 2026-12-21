@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.345"
+M.version = "1.99.346"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -16897,6 +16897,17 @@ function M.onLineWork()
   pcall(M.observe, line)
   pcall(M.scanLight, line)
   pcall(M.chatGrab, line)
+  if M.cfg.enabled and line:find(" tells you", 1, true) then
+    pcall(function()
+      local header = line:match("^(%u[%w%-']* tells you,?) '")
+      if header and M.chatFind(line) == "Tells" and selectSection(0, ulen(header)) then
+        setFgColor(255, 222, 105)
+        setBold(true)
+        deselect()
+        resetFormat()
+      end
+    end)
+  end
   local prompt = isPromptLine()
   pcall(M.recordLine, line, prompt)
   if M.cfg.combatAligned then
