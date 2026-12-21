@@ -198,6 +198,11 @@ If the game pages a kill or todo list, press `c` to continue to the total.
 
 ## Getting around (`sbo go`)
 
+Use `sbo go 695,764` for a wilderness tile on your current world map, or name the map with
+`sbo go Alyria [695, 764]`. Use the same form for other planes, such as
+`sbo go Faerie Plane [438, 299]`. The route displays the map and coordinates. To target an
+interior room, use its room number or name.
+
 One planner works out every trip (`sbo go`, the go ▸ links, `sbo quest go`, a double-click on the map): the
 way with the shortest estimated travel time, including expected rest. It joins up everything Oven knows:
 

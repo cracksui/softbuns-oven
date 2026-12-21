@@ -1425,6 +1425,30 @@ def go_runs_to_the_signpost_nearest_first():
 
 
 @test
+def go_coordinates_select_world_tile():
+    o = Oven()
+    o.lua("""sbo.cfg.world = { offsets = { ['Great Alyrian Underground'] = 10005834 } }
+      sbo.mapRoom = 123
+      sbo.worldPos = function(room) if room == 123 then return { map = 'Faerie Plane' } end end
+      sbo.worldMapSize = function(file) return file.width or 500, file.height or 500 end
+      sbo.goTo = function(id, _, _, label) TARGET, LABEL = id, label end
+      sbo.log = function(message) MESSAGE = message end""")
+    for query, target, label in (
+        ("438, 299", 6149792, "Faerie Plane [438, 299]"),
+        ("Alyria [695, 764]", 2818729, "Alyria [695, 764]"),
+        ("faerie plane [0, 0]", 6005834, "Faerie Plane [0, 0]"),
+        ("Alyrian Underworld [1, 2]", 10006835, "Alyrian Underworld [1, 2]"),
+        ("40223", 40223, None),
+    ):
+        o.lua(f"sbo.command('go {query}')")
+        eq((o.ev("TARGET"), o.ev("LABEL")), (target, label), query)
+    for query in ("480, 0", "-1, 0", "Unknown Plane [1, 2]"):
+        o.lua(f"TARGET = nil; MESSAGE = nil; sbo.command('go {query}')")
+        eq(o.ev("TARGET"), None, query)
+        assert o.ev("MESSAGE"), query
+
+
+@test
 def quest_steps_are_links():
     o = Oven()
     o.lua("""SAYS = {}; sbo.log = function(m) SAYS[#SAYS+1] = m end

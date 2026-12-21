@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.344"
+M.version = "1.99.345"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -18521,13 +18521,13 @@ do
 local BASE = "https://raw.githubusercontent.com/MateriaMagicaLLC/images/refs/heads/master/"
 -- GMCP's map name (room.info coord.name) → the game's bitmap
 M.WORLD_FILES = {
-  { match = "alyria", file = "alyria.bmp", offset = 1060834 },
-  { match = "underworld", file = "underworld.bmp" },
-  { match = "faerie", file = "faerieplane.bmp", offset = 6005834, width = 480, height = 400 },
-  { match = "sigil", file = "sigilug.bmp" },
-  { match = "lasler", file = "laslerwild.bmp" },
-  { match = "verity", file = "verity.bmp" },
-  { match = "ien", file = "ien.bmp" },
+  { match = "alyria", name = "Alyria", file = "alyria.bmp", offset = 1060834, width = 2300, height = 1500 },
+  { match = "underworld", name = "Alyrian Underworld", alias = "Great Alyrian Underground", file = "underworld.bmp" },
+  { match = "faerie", name = "Faerie Plane", alias = "Faerie Plane Wilderness", file = "faerieplane.bmp", offset = 6005834, width = 480, height = 400 },
+  { match = "sigil", name = "Sigil Underground", file = "sigilug.bmp" },
+  { match = "lasler", name = "Lasler", file = "laslerwild.bmp" },
+  { match = "verity", name = "Verity Isle", file = "verity.bmp" },
+  { match = "ien", name = "IEN", file = "ien.bmp" },
 }
 M.WORLD_ZOOMS = { 0.25, 0.5, 1, 2, 3, 4, 6, 8 }
 -- maps one above another, same coordinates: Alyria, the underworld beneath it, Sigil's underground. A walk
@@ -18554,6 +18554,7 @@ function M.worldFileFor(mapName)
   local n = tostring(mapName or ""):lower()
   local best
   for _, e in ipairs(M.WORLD_FILES) do
+    if e.alias and n == e.alias:lower() then return e end
     if n:find(e.match, 1, true) and (not best or #e.match > #best.match) then best = e end
   end
   return best
@@ -22879,6 +22880,57 @@ M.goDestinations = {
 }
 M.goDestinations["temple crypts"] = M.goDestinations["temple crypt"]
 
+function M.coordinateTarget(query)
+  local map, x, y = query:match("^(.-)%s*%[%s*(%-?%d+)%s*,%s*(%-?%d+)%s*%]$")
+  if not x then x, y = query:match("^(%-?%d+)%s*,%s*(%-?%d+)$") end
+  if not x then return end
+  x, y = tonumber(x), tonumber(y)
+  local offsets = (M.cfg.world or {}).offsets or {}
+  local file, learned
+  map = trim(map or "")
+  if map == "" then
+    local here = M.mapRoom or M.currentRoom()
+    local pos = here and M.worldPos(here)
+    learned = pos and pos.map
+    file = learned and M.worldFileFor(learned)
+    if not file then return nil, "current world map unknown · use sbo go Alyria [x, y] or name another map" end
+  else
+    local name = map:lower():gsub("%s+", " ")
+    for _, entry in ipairs(M.WORLD_FILES) do
+      if name == entry.name:lower() or name == entry.match or (entry.alias and name == entry.alias:lower()) then
+        file = entry
+        break
+      end
+    end
+    for key in pairs(offsets) do
+      if key:lower() == name then
+        learned = key
+        file = file or M.worldFileFor(key)
+        break
+      end
+    end
+    if not file then return nil, "unknown world map '" .. map .. "'" end
+  end
+  local offset = offsets[learned or file.name]
+  if not offset then
+    for key, value in pairs(offsets) do
+      if M.worldFileFor(key) == file then
+        if offset and offset ~= value then return nil, "more than one room range for " .. file.name end
+        offset = value
+      end
+    end
+  end
+  offset = offset or file.offset
+  local w, h = M.worldMapSize(file)
+  if not offset or not w or not h then
+    return nil, "world coordinates aren't available for " .. file.name .. " yet"
+  end
+  if x < 0 or x >= w or y < 0 or y >= h then
+    return nil, string.format("%s coordinates are out of bounds · x 0–%d · y 0–%d", file.name, w - 1, h - 1)
+  end
+  return offset + y * w + x, string.format("%s [%d, %d]", file.name, x, y)
+end
+
 -- planned: from sbo go (a run's name is then a destination, planned like any trip); sbo run <name> and the
 -- run links just run it
 function M.mapRun(arg, planned) return M.withPathMemo(M.mapRunNow, arg, planned) end
@@ -22886,9 +22938,14 @@ function M.mapRunNow(arg, planned)
   arg = trim(arg or "")
   local all = arg:match("^all%s+(.+)$")
   local q = all or arg
-  if q == "" then return say("usage: sbo go <trainer|shop|quest|… or part of a name or room # >  (sbo map find <what> lists them)") end
+  if q == "" then return say("usage: sbo go <trainer|shop|quest|… or part of a name or room # or x,y or Map [x,y]>  (sbo map find <what> lists them)") end
   if q == "stop" then return M.command("map stop") end
   if tonumber(q) then return M.goTo(tonumber(q)) end
+  if planned and not all then
+    local room, label = M.coordinateTarget(q)
+    if room then return M.goTo(room, nil, nil, label) end
+    if label then return say(label) end
+  end
   local name = q:lower():gsub("%s+", " ")
   local dest = not all and M.goDestinations[name]
   local runs = not all and M.runNames() or {}
@@ -23923,13 +23980,15 @@ function M.goToInner(targets, arrived, onNoRoute, goalName, preferNearbyWalk, me
     if #targets > 1 then return say("no known route to any of the " .. #targets .. " matches") end
     local hp, tp = M.worldPos(here), M.worldPos(targets[1])
     if hp and tp and hp.map ~= tp.map then
-      return say(string.format("no way known from %s to %s yet - take a portal or gate between them once and Oven learns it", hp.map, tp.map))
+      return say(string.format("no way known from %s to %s yet - take a portal or gate between them once and Oven learns it",
+        hp.map, goalName or tp.map))
     end
     if roomExists(targets[1]) then
       return say("no known route from " .. nm(here) .. " (#" .. here .. ") to "
         .. nm(targets[1]) .. " (#" .. targets[1] .. ") · destination is on the map")
     end
-    return say("no way found to " .. nm(targets[1]) .. " - Oven can't place it on the map or the world map")
+    if tp then return say("no known route to " .. (goalName or string.format("%s [%d, %d]", tp.map, tp.x, tp.y))) end
+    return say("no way found to " .. (goalName or nm(targets[1])) .. " - Oven can't place it on the map or the world map")
   end
   if #plan.legs == 0 then
     if arrived then return arrived(here) end
