@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.348"
+M.version = "1.99.349"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -12273,9 +12273,6 @@ function M.drawBar()
   local top, topSegs = M.cfg.barTop ~= false, {}
   local worth = M.live and M.live.worth
   local pp = worth and tonumber(worth.pracs)
-  if top and pp then
-    topSegs = { { C.num, commaNum(pp) }, { C.dim, " pp" } }
-  end
   local p = M.lastPromptText and M.barPrompt()
   if not p or M.cfg.barMode == "raw" or #p.vals == 0 then
     -- drop the game's (black) text background so the bar's tint shows through
@@ -12293,6 +12290,7 @@ function M.drawBar()
     addAll(activity, M.versionTag())
     barEcho(d, nil, M.segsToDecho({ activity })[1])
     if top then
+      if pp then topSegs = { { C.num, commaNum(pp) }, { C.dim, " pp" } } end
       M.topBarSegs = topSegs
       if M.sbar then barEcho(M.segsToDecho({ topSegs })[1], M.sbar) end
     end
@@ -12307,7 +12305,6 @@ function M.drawBar()
     segs[#segs + 1] = { col, g.pct .. "%" }
     segs[#segs + 1] = { C.dim, #p.tags > 0 and " · " or "   " }
   end
-  if #topSegs > 0 then topSegs[#topSegs + 1] = { C.dim, " · " } end
   if not top and M.eqdbReadyAt then
     addAll(segs, M.eqdbBarSegs())
     segs[#segs + 1] = { C.dim, " · " }
@@ -12369,8 +12366,13 @@ function M.drawBar()
     if rate and rate > 0 then tail[#tail + 1] = { C.dim, " ≈" .. M.shortDur(tnl * 3600 / rate) } end
   end
   p.vals = pools
-  -- the top line: flags, the quest timer, level and exp, the session
+  -- the top line: flags, the quest timer, character progress, the session
   if top then
+    if pp then
+      if #tail > 0 then tail[#tail + 1] = { C.dim, " · " } end
+      tail[#tail + 1] = { C.num, commaNum(pp) }
+      tail[#tail + 1] = { C.dim, " pp" }
+    end
     if #topSegs > 0 then topSegs[#topSegs] = { C.dim, "   │ " } end
     -- where you are: the room's number, and outside its coordinates - whatever GMCP gives for it
     local rs = M.roomSegs()

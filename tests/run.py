@@ -11683,6 +11683,7 @@ def bar_room_flags():
 def top_bar_practice_points():
     o = Oven()
     o.lua("""sbo.cfg.bar = true; sbo.lastPromptText = "<291hp>"; sbo.showBar(true)
+      sbo.live.level, sbo.live.total = 80, 241
       function TOP()
         local text = {}
         for _, segment in ipairs(sbo.topBarSegs or {}) do text[#text+1] = segment[2] end
@@ -11691,7 +11692,7 @@ def top_bar_practice_points():
       gmcp.char = gmcp.char or {}
       gmcp.char.worth = { pracs = "1205" }
       handlers["gmcp.char.worth"]()""")
-    assert "1,205 pp" in o.ev("TOP()")
+    assert "L80 (241) · 1,205 pp" in o.ev("TOP()")
     o.lua('gmcp.char.worth.pracs = 0; handlers["gmcp.char.worth"]()')
     assert "0 pp" in o.ev("TOP()") and "1,205 pp" not in o.ev("TOP()")
     o.lua('sbo.cfg.barMode = "raw"; sbo.drawBar()')
