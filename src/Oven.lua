@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.346"
+M.version = "1.99.347"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -16898,15 +16898,28 @@ function M.onLineWork()
   pcall(M.scanLight, line)
   pcall(M.chatGrab, line)
   if M.cfg.enabled and line:find(" tells you", 1, true) then
-    pcall(function()
-      local header = line:match("^(%u[%w%-']* tells you,?) '")
-      if header and M.chatFind(line) == "Tells" and selectSection(0, ulen(header)) then
-        setFgColor(255, 222, 105)
-        setBold(true)
-        deselect()
-        resetFormat()
+    local channel, sender = M.chatFind(line)
+    if channel == "Tells" and sender and not line:match("^You tell ") then
+      if M.cfg.sound ~= false then
+        local path = getMudletHomeDir() .. "/Oven/tell.wav"
+        if not pcall(playSoundFile, { name = path, volume = 45, loops = 1 }) then
+          pcall(playSoundFile, path, 45)
+        end
       end
-    end)
+      pcall(function()
+        local header = line:match("^(.- tells you,?) '")
+        if header and selectSection(0, ulen(header)) then
+          local label = sender .. ":"
+          replace(label)
+          if selectSection(0, ulen(label)) then
+            setFgColor(255, 222, 105)
+            setBold(true)
+          end
+          deselect()
+          resetFormat()
+        end
+      end)
+    end
   end
   local prompt = isPromptLine()
   pcall(M.recordLine, line, prompt)

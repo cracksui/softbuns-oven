@@ -3103,6 +3103,12 @@ def game_sounds():
     assert o.ev("PLAYED[1].name").endswith("/media/mm/mm_welcome.mp3")
     o.feed("!!SOUND(Off)")
     eq(o.ev("STOPPED"), 1, "Off: stopped")
+    o.feed("A shopkeeper tells you 'hello'", "You tell Wren 'hello'")
+    eq(o.ev("#PLAYED"), 1, "no ding for NPC or outgoing tells")
+    o.lua("sbo.cfg.sound = false")
+    o.feed("Wren tells you 'quiet'")
+    eq(o.ev("#PLAYED"), 1, "no tell ding when sounds are off")
+    o.lua("sbo.cfg.sound = true")
     # a line that only mentions it, or sounds off: left alone
     o.feed("Bob says '!!SOUND(mm_welcome)'")
     o.lua("sbo.cfg.sound = false"); o.feed("!!SOUND(mm_welcome.* V=100)")
@@ -4136,13 +4142,17 @@ def mirror_tabs():
     o.feed("[Mail]<270hp 550sp 401st>")
     eq([dict(x.items())["msg"] for x in o.ev("sbo.chat.lines").values()], ["hi", "hi again"], "both in the Chat tab")
     # per channel: CLAN to the Chat tab only, tells still on the main screen
-    o.lua("""BOLD = 0; selectSection = function(start, length) TELL_HEADER = line:sub(start+1, start+length); return true end
+    o.lua("""BOLD = 0; DINGS = {}; selectSection = function(start, length) TELL_HEADER = (REPLACED or line):sub(start+1, start+length); return true end
+      replace = function(text) REPLACED = text end
+      playSoundFile = function(sound) DINGS[#DINGS+1] = sound.name end
       setBold = function(on) if on then BOLD = BOLD + 1; HIGHLIGHTED = TELL_HEADER end end
       setFgColor = function() end; resetFormat = function() end""")
     o.lua('sbo.command("chat show all"); DELETED_LINES = 0; sbo.command("chat hide clan")')
     o.feed("[CLAN] Moss: 'clan only'", "Wren tells you 'still here'")
     eq(o.ev("DELETED_LINES"), 1, "CLAN hidden, the tell shown")
-    eq((o.ev("BOLD"), o.ev("HIGHLIGHTED")), (1, "Wren tells you"), "highlight the incoming tell header")
+    eq((o.ev("BOLD"), o.ev("HIGHLIGHTED")), (1, "Wren:"), "highlight the compact sender label")
+    eq(o.ev("#DINGS"), 1, "one ding for the incoming tell")
+    assert o.ev("DINGS[1]").endswith("/Oven/tell.wav")
     eq(o.ev("sbo.cfg.chatHide.CLAN"), True, "kept")
     o.feed("[Mail]<270hp 550sp 401st>")
     o.lua('sbo.command("chat hide all"); sbo.command("chat show tells"); DELETED_LINES = 0')

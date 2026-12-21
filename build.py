@@ -44,11 +44,14 @@ xml = f'''<?xml version="1.0" encoding="UTF-8"?>
 </MudletPackage>
 '''
 
+tell_sound = os.path.join(here, "src", "audio", "tell.wav")
 out = os.path.join(here, "Oven.mpackage")
 if "--check" in sys.argv:
     try:
         with zipfile.ZipFile(out) as z:
             same = z.read("config.lua").decode() == config and z.read("Oven.xml").decode() == xml
+            with open(tell_sound, "rb") as sound:
+                same = same and z.read("tell.wav") == sound.read()
         same = same and open(os.path.join(here, "VERSION")).read().strip() == version
     except Exception as e:
         same = False
@@ -63,6 +66,7 @@ if "--no-tests" not in sys.argv:
 with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
     z.writestr("config.lua", config)
     z.writestr("Oven.xml", xml)
+    z.write(tell_sound, "tell.wav")
 with open(os.path.join(here, "VERSION"), "w") as f:
     f.write(version + "\n")
 print(f"built Oven.mpackage v{version} (repo: {repo})")
