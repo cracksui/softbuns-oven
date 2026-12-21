@@ -11680,6 +11680,27 @@ def bar_room_flags():
 
 
 @test
+def top_bar_practice_points():
+    o = Oven()
+    o.lua("""sbo.cfg.bar = true; sbo.lastPromptText = "<291hp>"; sbo.showBar(true)
+      function TOP()
+        local text = {}
+        for _, segment in ipairs(sbo.topBarSegs or {}) do text[#text+1] = segment[2] end
+        return table.concat(text)
+      end
+      gmcp.char = gmcp.char or {}
+      gmcp.char.worth = { pracs = "1205" }
+      handlers["gmcp.char.worth"]()""")
+    assert "1,205 pp" in o.ev("TOP()")
+    o.lua('gmcp.char.worth.pracs = 0; handlers["gmcp.char.worth"]()')
+    assert "0 pp" in o.ev("TOP()") and "1,205 pp" not in o.ev("TOP()")
+    o.lua('sbo.cfg.barMode = "raw"; sbo.drawBar()')
+    eq(o.ev("TOP()"), "0 pp", "raw prompt mode")
+    o.lua("sbo.resetLogin(true)")
+    eq(o.ev("TOP()"), "", "clear the old character's count")
+
+
+@test
 def next_quest_countdown():
     o = Oven()
     o.lua("""sbo.cfg.bar = true; sbo.cfg.barSession = true; sbo.cfg.maxes = { hp = 300 }; sbo.lastPromptText = "<291hp>"
