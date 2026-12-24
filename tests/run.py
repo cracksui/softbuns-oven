@@ -12864,6 +12864,59 @@ def roam_tracks_each_place_and_stops_when_found():
 
 
 @test
+def roam_counts_every_try_since_the_reset():
+    o = Oven()
+    o.lua("""
+      MAPSTUB({})
+      sbo.roamDbReady()
+      for _, e in ipairs({ {1001, 500, 'Goblam'}, {1003, 600, 'Renn'}, {1004, 700, 'Vaatt'} }) do
+        sbo.dbx("INSERT INTO entrances (wild, room, cmd, map, x, y, t) VALUES (%s, %s, 'n', 'Sigil Underground', 1, 1, 1)", e[1] + 17000000, e[2])
+        sbo.dbx("INSERT INTO room_xy (room, map, x, y, zone) VALUES (%s, 'Sigil Underground', 1, 1, %s)", e[2], e[3])
+      end
+      sbo.dbx("INSERT INTO room_xy (room, map, x, y, zone) VALUES (17999999, 'Sigil Underground', 1, 1, NULL)")
+      sbo.cfg.roamKeep, sbo.cfg.roamTries, sbo.cfg.roamNames = "none", 3, { dinger = true }
+      FIGHT = false
+      sbo.fighting = function() return FIGHT end
+      sent, trips = {}, {}
+      sbo.sendOwn = function(cmd) sent[#sent + 1] = cmd end
+      sbo.goTo = function(targets, arrived) trips[#trips + 1] = { targets = targets, arrived = arrived } end
+      function AT(room) gmcp.room = {info={num=tostring(room)}}; sbo.mapRoom = room end
+      function FIRE_ROAM() local id = sbo.roam and sbo.roam.timer; if id and timers[id] then local f = timers[id][2]; timers[id] = nil; f() end end
+      function WATCH() local id = sbo.roam.watch; local f = timers[id][2]; timers[id] = nil; f() end
+      AT(600)
+    """)
+    fail = ["You can't seem to find a trail.", "<1hp>"]
+    for _ in range(3):
+        o.block(fail, cmds=["track dinger"])
+    eq(o.ev("sbo.roamTriedSince('dinger', 'zone:Renn')"), 3, "your own tracks count")
+    o.lua('AT(17999999); sbo.command("roam dinger in Sigil Underground")')
+    eq(sorted(o.ev("trips[#trips].targets").values()), [500, 700], "Renn tracked 3 times by you: skipped")
+
+    # a place cut short: its tries count, and the next visit goes on from them
+    o.lua("AT(500); trips[#trips].arrived(500); FIRE_ROAM()")
+    o.block(fail, cmds=["track dinger"]); o.lua("FIRE_ROAM()")
+    o.lua('sbo.command("stop")')
+    eq(o.ev("sbo.roamTriedSince('dinger', 'zone:Goblam')"), 1, "the cut-short place's try kept")
+    o.lua('sent = {}; sbo.command("roam dinger in Sigil Underground")')
+    o.block(fail, cmds=["track dinger"]); o.lua("FIRE_ROAM()")
+    o.block(fail, cmds=["track dinger"]); o.lua("FIRE_ROAM()")
+    eq(o.ev("#sent"), 2, "two more make three")
+    eq(o.ev("sbo.roamTriedSince('dinger', 'zone:Goblam')"), 3)
+    eq(list(o.ev("trips[#trips].targets").values()), [700], "on to Vaatt")
+
+    # attacked on the way: nothing pauses during the fight; after it, planned again by itself
+    o.lua("AT(17999999); FIGHT = true; for i = 1, 6 do WATCH() end")
+    eq(o.ev("sbo.roam.phase"), "walk", "a fight: the run waits")
+    o.lua("FIGHT = false; for i = 1, 4 do WATCH() end")
+    eq(o.ev("sbo.roam.phase"), "paused")
+    o.lua("sbo.roam.pausedAt = sbo.roam.pausedAt - 5; n = #trips; WATCH()")
+    eq(o.ev("#trips - n"), 1, "after the fight: planned again from here")
+    # got there another way (sbo go resume): tracking starts
+    o.lua("AT(700); sent = {}; WATCH(); FIRE_ROAM()")
+    eq(o.ev("sent[1]"), "track dinger", "arrived by resume: tracks")
+
+
+@test
 def roam_keeps_levitation_up():
     o = Oven()
     o.lua("""

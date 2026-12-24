@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.360"
+M.version = "1.99.361"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -32975,7 +32975,7 @@ end)() end
 -- when it's seen in a room on the way, or when track answers with anything but its known failure.
 -- What's learned: every room it's been seen in (roam_sightings) and every place checked (roam_checks).
 ---------------------------------------------------------------------------
-do
+do (function()   -- (a function of its own: the main chunk is at Lua 5.1's 200 locals)
 M.ROAM_TRACK_FAILED = "You can't seem to find a trail."
 M.ROAM_TRIES = 10
 
@@ -33087,9 +33087,14 @@ function M.roamMap(word, named)
   return p and p.map
 end
 
+local roamChecked
 function M.roamStop(msg)
   local R = M.roam
   if not R then return false end
+  -- (a place cut short: its tries so far still count)
+  if R.place and (R.phase == "track" or R.phase == "wait") and (R.tries or 0) > (R.triesFrom or 0) then
+    pcall(roamChecked, R, R.place, R.tries, false)
+  end
   M.roam = nil
   if R.timer then killTimer(R.timer) end
   if R.watch then killTimer(R.watch) end
@@ -33097,9 +33102,26 @@ function M.roamStop(msg)
   return true
 end
 
-local function roamChecked(R, place, tries, found)
+local function roamCheckRow(word, key, label, tries, found)
   M.dbx("INSERT INTO roam_checks (name, place, label, room, tries, found, t) VALUES (%s, %s, %s, %s, %s, %s, %s)",
-    R.word, place.key, place.label, M.currentRoom(), tries, found and 1 or 0, os.time())
+    word, key, label, M.currentRoom(), tries, found and 1 or 0, os.time())
+end
+-- a place's tries this visit (R.tries counts on from what was tried there before since the last reset)
+roamChecked = function(R, place, tries, found)
+  local mine = math.max(0, (tries or 0) - (R.triesFrom or 0))
+  if mine > 0 or found then roamCheckRow(R.word, place.key, place.label, mine, found) end
+  R.triesFrom = tries
+end
+-- tracks without finding it, in a place since the last reset: runs', cut-short runs' and your own
+function M.roamTriedSince(word, key, since)
+  local r = M.dbRow("SELECT SUM(tries) AS n FROM roam_checks WHERE name = %s AND place = %s AND t >= %s AND found = 0",
+    word, key, since or M.roamSince())
+  return tonumber(r and r.n) or 0
+end
+-- starting on a place: its tries go on from what was tried there since the last reset
+local function roamBegin(R, p)
+  local before = math.min(M.roamTriedSince(R.word, p.key), M.roamTries() - 1)
+  R.place, R.tries, R.triesFrom = p, before, before
 end
 
 -- the next places to go: the ones it's been seen in (most often first) until they're done, then the rest
@@ -33200,7 +33222,7 @@ roamGo = function(R, kept)
     local key = roamPlace(here)
     for _, p in ipairs(group) do
       if p.key == key then
-        R.place, R.tries = p, 0
+        roamBegin(R, p)
         say("roam: tracking " .. R.word .. " in " .. p.label)
         return roamTrack(R)
       end
@@ -33225,7 +33247,8 @@ roamGo = function(R, kept)
       for _, q in ipairs(group) do if q.key == key then p = q end end
     end
     if not p then return M.roamStop("roam stopped: the walk ended outside the places left") end
-    R.place, R.tries, R.replans, R.rested = p, 0, 0, nil
+    roamBegin(R, p)
+    R.replans, R.rested = 0, nil
     say("roam: tracking " .. R.word .. " in " .. p.label)
     R.phase = "wait"
     R.timer = tempTimer(0.5, function() roamKeep(R, function() roamTrack(R) end) end)
@@ -33241,25 +33264,41 @@ end
 -- the walks: the first trip is yours to take (y); the run's own next ones are taken for you. A walk that
 -- stops (sbo stop, a refusal) stops the run.
 local ROAM_PAUSE_MAX = 30 * 60
+-- a place left to check that you're in now (nil: none)
+local function roamPlaceHere(R)
+  local here = M.currentRoom()
+  local key = here and roamPlace(here)
+  for _, p in ipairs(R.group or {}) do
+    if p.key == key and not R.done[p.key] then return p end
+  end
+end
+local function roamMoving()
+  return M.trip or M.goAsk or M.walk or M.dirWalk or M.travel or M.running or M.routeJob or M.stResting
+end
 local function roamWatch(R)
   if M.roam ~= R then return end
   R.watch = tempTimer(1, function() roamWatch(R) end)
+  if R.phase ~= "walk" and R.phase ~= "paused" then return end
+  if M.stResting then R.rested = true end
+  -- (a fight: everything waits until it's over)
+  if M.fighting() then R.idle = 0; return end
+  -- (in a place left to check, nothing moving you: on with the run - the walk's end, sbo go resume, on foot)
+  if not roamMoving() then
+    local p = roamPlaceHere(R)
+    if p then
+      local again = R.phase == "paused"
+      R.phase, R.arrived = "wait", nil
+      roamBegin(R, p)
+      say("roam: " .. (again and "on again · " or "") .. "tracking " .. R.word .. " in " .. p.label)
+      R.timer = tempTimer(0.5, function() roamKeep(R, function() roamTrack(R) end) end)
+      return
+    end
+  end
   if R.phase == "paused" then
     if now() - R.pausedAt > ROAM_PAUSE_MAX then return M.roamStop("roam stopped: paused for 30 minutes") end
-    if M.trip or M.goAsk or M.walk or M.dirWalk or M.travel or M.running or M.routeJob or M.stResting then return end
-    -- (you got there - sbo go resume, or on foot: on with the run)
-    local here = M.currentRoom()
-    local key = here and roamPlace(here)
-    for _, p in ipairs(R.group or {}) do
-      if p.key == key and not R.done[p.key] then
-        R.phase, R.arrived, R.place, R.tries = "wait", nil, p, 0
-        say("roam: on again · tracking " .. R.word .. " in " .. p.label)
-        R.timer = tempTimer(0.5, function() roamKeep(R, function() roamTrack(R) end) end)
-        return
-      end
-    end
-    -- (the walk never got going - its planning dropped as you were moved (a lava sweep), a hiccup: planned
-    -- again from here, twice at most; not after resting for stamina - that's yours to sort out)
+    if roamMoving() then return end
+    -- (the walk never got going or was cut short - its planning dropped as you were moved (a lava sweep), an
+    -- attack: planned again from here, twice at most; not after resting for stamina - that's yours to sort out)
     if not R.rested and (R.replans or 0) < 2 and now() - R.pausedAt >= 3 then
       R.replans = (R.replans or 0) + 1
       say("roam: planning the walk again from here")
@@ -33268,8 +33307,7 @@ local function roamWatch(R)
     end
     return
   end
-  if R.phase ~= "walk" or not R.arrived then return end
-  if M.stResting then R.rested = true end
+  if not R.arrived then return end
   if M.trip and M.trip.arrived == R.arrived then R.approved, R.idle = true, 0; return end
   if M.goAsk and M.goAsk.arrived == R.arrived then
     R.idle = 0
@@ -33278,10 +33316,10 @@ local function roamWatch(R)
     if R.approved and R.legStayOn and plan and not M.planLeavesMap(plan, R.map) then M.goAnswer("y") end
     return
   end
-  if M.routeJob or M.walk or M.dirWalk or M.travel or M.running then R.idle = 0; return end
+  if roamMoving() then R.idle = 0; return end
   R.idle = (R.idle or 0) + 1
   if R.idle >= 4 then
-    -- (out of stamina, a refusal…: paused - the walk picked up again, or a place reached, carries on)
+    -- (out of stamina, an attack, a refusal…: paused - the walk picked up again, or a place reached, carries on)
     R.phase, R.pausedAt = "paused", now()
     say("roam paused: the walk stopped · sbo go resume (or walk into " .. (R.group and #R.group == 1 and R.group[1].label or "one of the places")
       .. ") and the run carries on · sbo stop ends it")
@@ -33323,8 +33361,8 @@ function M.roamStart(word, mapName, all, booted)
   end
   if not all then
     -- (checked in full since the last reset, not found: skipped)
-    for _, r in ipairs(M.dbRows([[SELECT place FROM roam_checks WHERE name = %s AND t >= %s AND found = 0 AND tries >= %s
-        GROUP BY place]], word, since, M.roamTries())) do
+    for _, r in ipairs(M.dbRows([[SELECT place FROM roam_checks WHERE name = %s AND t >= %s AND found = 0
+        GROUP BY place HAVING SUM(tries) >= %s]], word, since, M.roamTries())) do
       if byKey[r.place] and not R.done[r.place] and not (R.first and R.first.place.key == r.place) then
         R.done[r.place], skipped = true, skipped + 1
       end
@@ -33353,9 +33391,27 @@ M.addBlockReader("game_boot", "*", function(b)
 end)
 
 -- track's reply
+-- your own track (no run tracking): a failed one counts toward the place you're in, like a run's
+local function roamOwnTrack(b)
+  local names = M.cfg.roamNames
+  if not names or not next(names) or #(b.cmds or {}) ~= 1 then return end
+  local word = trim(b.cmds[1]):lower():match("^track%s+(%S+)$")
+  if not word or not names[word] then return end
+  local here = M.currentRoom()
+  if not here or M.isWildRoom(here) then return end
+  local lines = b.lines or {}
+  for i = 1, #lines - (b.prompt and 1 or 0) do
+    if trim(lines[i]) == M.ROAM_TRACK_FAILED then
+      M.roamDbReady()
+      local key, label = roamPlace(here)
+      return roamCheckRow(word, key, label, 1, false)
+    end
+  end
+end
+
 M.addBlockReader("roam_track", "*", function(b)
   local R = M.roam
-  if not R or R.phase ~= "track" then return end
+  if not R or R.phase ~= "track" then return roamOwnTrack(b) end
   -- (only a block that answers track alone: Oven's own errands - where is - wait while a run tracks, and a
   -- reply that shares its block with another command can't be told apart)
   local asked, others = false, false
@@ -33490,7 +33546,7 @@ function M.roamCommand(r)
   return M.roamStart(word, map, all)
 end
 
-end
+end)() end
 
 M.CMDS = {
   { name = "time", args = "[until <hh:mm[am|pm]> [label]|clear]", desc = "sync Alyrian time or pin a real-time countdown",
