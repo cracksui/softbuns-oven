@@ -12718,6 +12718,99 @@ def go_asks_again_when_the_approved_route_changes():
 
 
 @test
+def roam_tracks_each_place_and_stops_when_found():
+    o = Oven()
+    o.lua("""
+      MAPSTUB({})
+      sbo.roamDbReady()
+      for _, e in ipairs({ {1001, 500, 'Goblam'}, {1002, 501, 'Goblam'}, {1003, 600, 'Renn'}, {1004, 700, 'Vaatt'} }) do
+        sbo.dbx("INSERT INTO entrances (wild, room, cmd, map, x, y, t) VALUES (%s, %s, 'n', 'Sigil Underground', 1, 1, 1)", e[1] + 17000000, e[2])
+        sbo.dbx("INSERT INTO room_xy (room, map, x, y, zone) VALUES (%s, 'Sigil Underground', 1, 1, %s)", e[2], e[3])
+      end
+      sbo.dbx("INSERT INTO room_xy (room, map, x, y, zone) VALUES (650, 'Sigil Underground', 1, 1, 'Renn')")
+      gmcp.room = {info={num="17999999", name="A tunnel"}}
+      sbo.mapRoom = 17999999
+      sbo.fighting = function() return false end
+      sent, trips = {}, {}
+      sbo.sendOwn = function(cmd) sent[#sent + 1] = cmd end
+      sbo.goTo = function(targets, arrived) trips[#trips + 1] = { targets = targets, arrived = arrived } end
+      function ARRIVE(room)
+        gmcp.room.info.num = tostring(room); sbo.mapRoom = room
+        trips[#trips].arrived(room)
+      end
+      function FIRE_ROAM()
+        local id = sbo.roam and sbo.roam.timer
+        if id and timers[id] then local f = timers[id][2]; timers[id] = nil; f() end
+      end
+      sbo.cfg.roamTries = 2
+      sbo.command("roam dinger in sigil underground")
+    """)
+    assert o.ev("sbo.roam ~= nil"), "started"
+    eq(o.ev("#trips[1].targets"), 4, "every place's rooms are targets")
+    o.lua("ARRIVE(600); FIRE_ROAM()")
+    eq(o.ev("sent[#sent]"), "track dinger", "tracks once there")
+    fail = ["You can't seem to find a trail.", "<10hp 10sp 10st>"]
+    o.block(fail, cmds=["track dinger"])
+    o.lua("FIRE_ROAM()")
+    eq(o.ev("#sent"), 2, "tried again")
+    o.block(fail, cmds=["score"])
+    eq(o.ev("#sent"), 2, "a reply to another command isn't track's")
+    o.block(fail, cmds=["track dinger"])
+    o.lua("FIRE_ROAM()")
+    rows = o.rows("SELECT label, tries, found FROM roam_checks")
+    eq(rows, [{"label": "Renn", "tries": 2, "found": 0}], "Renn checked")
+    eq(o.ev("#trips"), 2, "walking on")
+    eq(sorted(o.ev("trips[2].targets").values()), [500, 501, 700], "Renn isn't visited again")
+    o.lua("ARRIVE(501); FIRE_ROAM()")
+    o.lua('sbo.mapRoom = 650; gmcp.room.info.num = "650"')
+    o.block(fail, cmds=["track dinger"])
+    o.lua("FIRE_ROAM()")
+    assert o.ev("sbo.roam == nil"), "left the place: stopped"
+    o.lua('gmcp.room.info.num = "600"; sbo.mapRoom = 600; sbo.command("roam dinger in Sigil Underground")')
+    eq(o.ev("sent[#sent]"), "track dinger", "already in a place: tracks there first")
+    o.lua('sbo.roamStop()')
+
+    o.lua('gmcp.room.info.num = "17999999"; sbo.mapRoom = 17999999; sbo.command("roam dinger in Sigil Underground")')
+    o.lua("ARRIVE(700); FIRE_ROAM()")
+    o.block(["You sense a trail to the east.", "<10hp 10sp 10st>"], cmds=["track dinger"])
+    assert o.ev("sbo.roam == nil"), "an unknown reply stops the run"
+    eq(o.rows("SELECT label, found FROM roam_checks WHERE found = 1"), [{"label": "Vaatt", "found": 1}])
+
+    o.lua('sbo.command("roam dinger in Sigil Underground")')
+    view = ["A dim cave", "(--------------------)", "", "  Water drips here.  "]
+    o.lua('gmcp.room.info.num = "500"; gmcp.room.info.name = "A dim cave"; sbo.mapRoom = 500')
+    kinds = o.block(view + ["[Shop] Dingereal the Sage hums to himself.", "<10hp 10sp 10st>"], cmds=["look"])
+    eq(kinds, "room", "a room view")
+    assert o.ev("sbo.roam == nil"), "seen: stopped"
+    seen = o.rows("SELECT name, room, label, map FROM roam_sightings")
+    eq(seen, [{"name": "dinger", "room": 500, "label": "Goblam", "map": "Sigil Underground"}], "sighting kept")
+    o.lua('gmcp.room.info.num = "17999999"; sbo.mapRoom = 17999999; sbo.command("roam dinger in Sigil Underground")')
+    eq(o.ev("#trips[#trips].targets"), 2, "the place it was seen in goes first")
+    o.lua('sbo.command("stop")')
+    assert o.ev("sbo.roam == nil"), "sbo stop ends it"
+
+    # the walks: the first trip is yours to accept; the run takes its next ones itself; a stopped walk ends it
+    o.lua("""
+      answers = {}
+      sbo.goAnswer = function(c) answers[#answers + 1] = c; return true end
+      sbo.goTo = function(targets, arrived) trips[#trips + 1] = { targets = targets, arrived = arrived }; sbo.goAsk = { arrived = arrived, at = os.time() } end
+      function WATCH() local id = sbo.roam.watch; local f = timers[id][2]; timers[id] = nil; f() end
+      gmcp.room.info.num = "17999999"; sbo.mapRoom = 17999999
+      sbo.command("roam dinger in Sigil Underground")
+      WATCH()
+    """)
+    eq(o.ev("#answers"), 0, "the first trip waits for your y")
+    o.lua("sbo.goAsk = nil; sbo.trip = { arrived = trips[#trips].arrived }; WATCH(); sbo.trip = nil; ARRIVE(500); FIRE_ROAM()")
+    o.block(fail, cmds=["track dinger"]); o.lua("FIRE_ROAM()")
+    o.block(fail, cmds=["track dinger"]); o.lua("FIRE_ROAM()")
+    o.lua("WATCH()")
+    eq(list(o.ev("answers").values()), ["y"], "the run's next trip is taken for you")
+    o.lua("sbo.goAsk = nil; WATCH(); WATCH(); WATCH(); WATCH()")
+    assert o.ev("sbo.roam == nil"), "a walk that stopped ends the run"
+    o.lua('sbo.command("roam")')
+
+
+@test
 def wait_for_mob_runs_the_full_command_once():
     o = Oven()
     o.lua("""

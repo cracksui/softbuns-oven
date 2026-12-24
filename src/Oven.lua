@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.350"
+M.version = "1.99.351"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -32839,6 +32839,362 @@ function M.combatPlanCommand(argument, details)
 end
 end)() end
 
+---------------------------------------------------------------------------
+-- Roaming NPCs (sbo roam, sbo dinger): an NPC who moves between places (Dingereal the Sage in the Sigil
+-- Underground). The run goes to every place on a map that Oven knows a way into - the places it has been
+-- seen in first, the nearest next each time - and tracks it there (track works inside a place, not in the
+-- wilds). Each place gets a number of tries (roam.tries), as a low track skill fails a lot. The run stops
+-- when it's seen in a room on the way, or when track answers with anything but its known failure.
+-- What's learned: every room it's been seen in (roam_sightings) and every place checked (roam_checks).
+---------------------------------------------------------------------------
+do
+M.ROAM_TRACK_FAILED = "You can't seem to find a trail."
+M.ROAM_TRIES = 10
+
+function M.roamDbReady()
+  if M.roamDbOk then return true end
+  local conn = M.dbOpen()
+  if not conn then return false end
+  pcall(function()
+    conn:execute("CREATE TABLE IF NOT EXISTS roam_sightings (name TEXT, room INTEGER, place TEXT, label TEXT, line TEXT, map TEXT, t INTEGER)")
+    conn:execute("CREATE TABLE IF NOT EXISTS roam_checks (name TEXT, place TEXT, label TEXT, room INTEGER, tries INTEGER, found INTEGER, t INTEGER)")
+  end)
+  M.roamDbOk = true
+  return true
+end
+
+function M.roamTries()
+  local n = tonumber(M.cfg.roamTries)
+  return (n and n >= 1) and math.floor(n) or M.ROAM_TRIES
+end
+
+-- a place's key and name, for a room (rooms of a place Oven can't name yet: by the room)
+local function roamPlace(room)
+  local key = M.placeKey(room)
+  local label = M.placeLabel(room)
+  if not key then return "room:" .. tostring(room), "#" .. tostring(room) end
+  return tostring(key), label or ("#" .. tostring(room))
+end
+M.roamPlace = roamPlace
+
+-- the word names the NPC when it starts a word of the line ("dinger": "Dingereal the Sage ...")
+local function roamNames(line, word)
+  local text, from = line:lower(), 1
+  repeat
+    local a, z = text:find(word, from, true)
+    if not a then return false end
+    if not text:sub(a - 1, a - 1):match("[%w_]") then return true end
+    from = z + 1
+  until false
+end
+
+-- the places on a map Oven knows a way into: { key, label, rooms = { room inside, ... } }
+function M.roamPlaces(map)
+  local places, byKey = {}, {}
+  for _, r in ipairs(M.dbRows("SELECT DISTINCT room FROM entrances WHERE map = %s AND room IS NOT NULL", map)) do
+    local room = tonumber(r.room)
+    if room and not M.isWildRoom(room) then
+      local key, label = roamPlace(room)
+      local p = byKey[key]
+      if not p then
+        p = { key = key, label = label, rooms = {} }
+        byKey[key] = p
+        places[#places + 1] = p
+      end
+      p.rooms[#p.rooms + 1] = room
+    end
+  end
+  table.sort(places, function(a, b) return a.label < b.label end)
+  return places, byKey
+end
+
+-- the map a run looks on: the one named, else where it was last seen, else the one you're on
+function M.roamMap(word, named)
+  if named and named ~= "" then
+    local r = M.dbRow("SELECT map FROM entrances WHERE lower(map) = %s LIMIT 1", named:lower())
+    return r and r.map, named
+  end
+  M.roamDbReady()
+  local seen = M.dbRow("SELECT map FROM roam_sightings WHERE name = %s AND map IS NOT NULL ORDER BY t DESC LIMIT 1", word)
+  if seen and seen.map then return seen.map end
+  local p = M.worldPos(M.currentRoom())
+  return p and p.map
+end
+
+function M.roamStop(msg)
+  local R = M.roam
+  if not R then return false end
+  M.roam = nil
+  if R.timer then killTimer(R.timer) end
+  if R.watch then killTimer(R.watch) end
+  if msg then say(msg) end
+  return true
+end
+
+local function roamChecked(R, place, tries, found)
+  M.dbx("INSERT INTO roam_checks (name, place, label, room, tries, found, t) VALUES (%s, %s, %s, %s, %s, %s, %s)",
+    R.word, place.key, place.label, M.currentRoom(), tries, found and 1 or 0, os.time())
+end
+
+-- the next places to go: the ones it's been seen in (most often first) until they're done, then the rest
+local function roamNextGroup(R)
+  local seen, rest = {}, {}
+  for _, p in ipairs(R.places) do
+    if not R.done[p.key] then
+      if (R.seenIn[p.key] or 0) > 0 then seen[#seen + 1] = p else rest[#rest + 1] = p end
+    end
+  end
+  if #seen > 0 then
+    table.sort(seen, function(a, b) return R.seenIn[a.key] > R.seenIn[b.key] end)
+    local most = R.seenIn[seen[1].key]
+    local top = {}
+    for _, p in ipairs(seen) do if R.seenIn[p.key] == most then top[#top + 1] = p end end
+    return top
+  end
+  return rest
+end
+
+local roamGo, roamTrack
+
+-- one try of track; the reply comes back in a block (roam_track below)
+roamTrack = function(R)
+  if M.roam ~= R then return end
+  local here = M.currentRoom()
+  if not here or roamPlace(here) ~= R.place.key then
+    return M.roamStop("roam stopped: you left " .. R.place.label)
+  end
+  if M.fighting() then
+    R.timer = tempTimer(2, function() roamTrack(R) end)
+    return
+  end
+  R.phase, R.asked = "track", now()
+  M.sendOwn("track " .. R.word, false)
+  R.timer = tempTimer(6, function()
+    if M.roam == R and R.phase == "track" then M.roamStop("roam stopped: no answer to track in " .. R.place.label) end
+  end)
+end
+
+-- the walk to the nearest place left
+roamGo = function(R)
+  if M.roam ~= R then return end
+  local group = roamNextGroup(R)
+  if #group == 0 then
+    local n = 0
+    for _ in pairs(R.done) do n = n + 1 end
+    return M.roamStop(string.format("roam: no trail of %s in any of the %d places on %s · sbo roam %s shows what's known",
+      R.word, n, R.map, R.word))
+  end
+  local here = M.currentRoom()
+  if here then
+    local key = roamPlace(here)
+    for _, p in ipairs(group) do
+      if p.key == key then
+        R.place, R.tries = p, 0
+        say("roam: tracking " .. R.word .. " in " .. p.label)
+        return roamTrack(R)
+      end
+    end
+  end
+  local targets, of = {}, {}
+  for _, p in ipairs(group) do
+    for _, room in ipairs(p.rooms) do targets[#targets + 1] = room; of[room] = p end
+  end
+  R.phase, R.walkAt, R.idle = "walk", now(), 0
+  local function arrived(room)
+    if M.roam ~= R or R.arrived ~= arrived then return end
+    R.arrived = nil
+    room = tonumber(room)
+    if not room then return M.roamStop("roam stopped: no way to the next place (or the trip wasn't taken)") end
+    local p = of[room]
+    if not p then
+      local key = roamPlace(room)
+      for _, q in ipairs(group) do if q.key == key then p = q end end
+    end
+    if not p then return M.roamStop("roam stopped: the walk ended outside the places left") end
+    R.place, R.tries = p, 0
+    say("roam: tracking " .. R.word .. " in " .. p.label)
+    R.timer = tempTimer(0.5, function() roamTrack(R) end)
+  end
+  R.arrived = arrived
+  M.goTo(targets, arrived, function() M.roamStop("roam stopped: no known way to any place left on " .. R.map) end,
+    (#group == 1 and group[1].label) or ("the nearest of " .. #group .. " places"))
+end
+
+-- the walks: the first trip is yours to take (y); the run's own next ones are taken for you. A walk that
+-- stops (sbo stop, a refusal) stops the run.
+local function roamWatch(R)
+  if M.roam ~= R then return end
+  R.watch = tempTimer(1, function() roamWatch(R) end)
+  if R.phase ~= "walk" or not R.arrived then return end
+  if M.trip and M.trip.arrived == R.arrived then R.approved, R.idle = true, 0; return end
+  if M.goAsk and M.goAsk.arrived == R.arrived then
+    R.idle = 0
+    if R.approved then M.goAnswer("y") end
+    return
+  end
+  if M.routeJob or M.walk or M.dirWalk or M.travel or M.running then R.idle = 0; return end
+  R.idle = (R.idle or 0) + 1
+  if R.idle >= 4 then M.roamStop("roam stopped: the walk stopped") end
+end
+
+function M.roamStart(word, mapName)
+  word = trim(word or ""):lower()
+  if word == "" then return say("sbo roam {name} [in {map}]: track a roaming NPC through every place on a map") end
+  if not M.mayAutoSend() then return end
+  if not M.roamDbReady() then return say("roam needs Oven's database (oven.db)") end
+  local map = M.roamMap(word, mapName)
+  if not map then
+    if mapName then return say("Oven knows no way into any place on '" .. mapName .. "'") end
+    return say("which map? sbo roam " .. word .. " in {map} (the wilds' map name, like Sigil Underground)")
+  end
+  local places = M.roamPlaces(map)
+  if #places == 0 then return say("Oven knows no way into any place on " .. map .. " yet - walk into them once") end
+  M.roamStop()
+  local R = { word = word, map = map, places = places, done = {}, seenIn = {}, started = now(), checks = 0 }
+  for _, r in ipairs(M.dbRows("SELECT place, COUNT(*) AS n FROM roam_sightings WHERE name = %s GROUP BY place", word)) do
+    R.seenIn[r.place] = tonumber(r.n) or 0
+  end
+  M.roam = R
+  M.cfg.roamNames = M.cfg.roamNames or {}
+  if not M.cfg.roamNames[word] then M.cfg.roamNames[word] = true; M.saveSettings() end
+  say(string.format("roam: %s in %d places on %s · %d tries of track each (roam.tries) · sbo stop ends it",
+    word, #places, map, M.roamTries()))
+  roamWatch(R)
+  roamGo(R)
+end
+
+-- track's reply
+M.addBlockReader("roam_track", "*", function(b)
+  local R = M.roam
+  if not R or R.phase ~= "track" then return end
+  local asked
+  for _, c in ipairs(b.cmds or {}) do
+    if trim(c):lower() == "track " .. R.word then asked = true end
+  end
+  if not asked then return end
+  local failed, other = false, nil
+  local lines = b.lines or {}
+  for i = 1, #lines - (b.prompt and 1 or 0) do
+    local l = lines[i]
+    local t = trim(l)
+    if t == M.ROAM_TRACK_FAILED then failed = true
+    elseif t ~= "" and not other and not M.chatFind(l) then other = t end
+  end
+  if R.timer then killTimer(R.timer); R.timer = nil end
+  R.phase = "wait"
+  if failed then
+    R.tries, R.checks = R.tries + 1, R.checks + 1
+    if R.tries >= M.roamTries() then
+      roamChecked(R, R.place, R.tries, false)
+      R.done[R.place.key] = true
+      R.timer = tempTimer(0.3, function() roamGo(R) end)
+    else
+      R.timer = tempTimer(0.4, function() roamTrack(R) end)
+    end
+    return
+  end
+  if other then
+    roamChecked(R, R.place, R.tries + 1, true)
+    M.roamStop()
+    say("roam: track answered in " .. R.place.label .. ": " .. other)
+    say("roam stopped here · track " .. R.word .. " auto follows it · sbo record save keeps this reply so Oven can learn it")
+  end
+end)
+
+-- seen in a room (a run or not): kept, and a run stops there
+M.addBlockReader("roam_seen", "room", function(b, seg)
+  local names = M.cfg.roamNames
+  if not names or not next(names) or not seg.room then return end
+  for i, line in ipairs(seg.here or {}) do
+    local _, tagged = M.npcTags(line)
+    local mob = M.mobLine(line, seg.hereFg and seg.hereFg[i])
+    local text = tagged or mob
+    if text and not M.chatFind(line) then
+      for word in pairs(names) do
+        if roamNames(text, word) then
+          M.roamDbReady()
+          local key, label = roamPlace(seg.room)
+          local last = M.dbRow("SELECT room, t FROM roam_sightings WHERE name = %s ORDER BY t DESC LIMIT 1", word)
+          if not (last and tonumber(last.room) == seg.room and os.time() - tonumber(last.t) < 300) then
+            local p = M.worldPos(seg.room)
+            M.dbx("INSERT INTO roam_sightings (name, room, place, label, line, map, t) VALUES (%s, %s, %s, %s, %s, %s, %s)",
+              word, seg.room, key, label, trim(text), p and p.map or (M.roam and M.roam.word == word and M.roam.map) or nil, os.time())
+          end
+          local R = M.roam
+          if R and R.word == word then
+            if R.place then roamChecked(R, R.place, R.tries or 0, true) end
+            M.roamStop()
+            if M.trip and M.trip.arrived == R.arrived then M.stopAll() end
+            say("roam: found " .. trim(text) .. " · " .. label .. " #" .. seg.room)
+          end
+        end
+      end
+    end
+  end
+end)
+
+-- sbo roam [name]: where each one has been seen, and the places checked
+function M.roamShow(word)
+  word = trim(word or ""):lower()
+  if not M.roamDbReady() then return say("roam needs Oven's database (oven.db)") end
+  local width = M.cfg.window and M.viewCols() or 80
+  local words = {}
+  if word ~= "" then words[1] = word
+  else
+    for w in pairs(M.cfg.roamNames or {}) do words[#words + 1] = w end
+    table.sort(words)
+  end
+  local out = { header("map", "", width, "Roaming NPCs") }
+  if #words == 0 then
+    out[#out + 1] = { { C.dim, "  none yet - sbo roam {name} [in {map}] tracks one through every place on a map" } }
+  end
+  for _, w in ipairs(words) do
+    out[#out + 1] = {}
+    subhead(out, w)
+    local seen = M.dbRows("SELECT room, label, line, t FROM roam_sightings WHERE name = %s ORDER BY t DESC LIMIT 10", w)
+    if #seen == 0 then out[#out + 1] = { { C.dim, "  not seen yet" } } end
+    for _, s in ipairs(seen) do
+      local room = tonumber(s.room)
+      local row = { { C.text, "  " .. tostring(s.label or "?") }, { C.dim, "  #" .. tostring(room) .. "  " .. M.shortDur(os.time() - tonumber(s.t)) .. " ago" } }
+      if room and roomExists(room) then row[#row + 1] = { C.slot, "  go ▸", action = function() M.mapWalkTo(room) end } end
+      out[#out + 1] = row
+    end
+    local checks = M.dbRows([[SELECT label, COUNT(*) AS n, SUM(found) AS found, SUM(tries) AS tries, MAX(t) AS last
+      FROM roam_checks WHERE name = %s GROUP BY place ORDER BY found DESC, label]], w)
+    if #checks > 0 then
+      out[#out + 1] = { { C.dim, "  places checked:" } }
+      for _, c in ipairs(checks) do
+        local found = tonumber(c.found) or 0
+        out[#out + 1] = { { found > 0 and C.plus or C.text, "    " .. tostring(c.label) },
+          { C.dim, string.format("  %d× · found %d× · %d tracks · last %s ago", tonumber(c.n) or 0, found,
+            tonumber(c.tries) or 0, M.shortDur(os.time() - tonumber(c.last))) } }
+      end
+    end
+  end
+  out[#out + 1] = {}
+  out[#out + 1] = { { C.dim, "sbo roam {name} [in {map}] starts a run · sbo roam stop ends it · sbo dinger: Dingereal in the Sigil Underground" } }
+  M.viewOut(out, {})
+end
+
+function M.roamCommand(r)
+  r = trim(r or "")
+  local first, rest = r:match("^(%S*)%s*(.-)$")
+  first = first:lower()
+  if first == "" or first == "list" then return M.roamShow(rest) end
+  if first == "stop" then
+    if not M.roamStop("roam stopped") then say("no roam run going") end
+    return
+  end
+  local word, map = r:match("^(%S+)%s+in%s+(.+)$")
+  if not word then
+    if rest ~= "" then return say("sbo roam {name} [in {map}] - one word for the name, as track takes it") end
+    word = first
+  end
+  return M.roamStart(word, map)
+end
+
+end
+
 M.CMDS = {
   { name = "time", args = "[until <hh:mm[am|pm]> [label]|clear]", desc = "sync Alyrian time or pin a real-time countdown",
     run = M.gameClockCommand },
@@ -32883,6 +33239,10 @@ M.CMDS = {
   { name = "buff", min = 2, args = "[{group}|{name}|list|stop]", desc = "put on your buffs, from your lists in the Oven buffs script",
     run = function(r) return M.buff(r) end },
   { name = "wait", args = "<mob> <command>", desc = "wait for a mob in this room, then run a command once", run = M.startMobWait },
+  { name = "roam", args = "[{name} [in {map}]|list [{name}]|stop]", desc = "track a roaming NPC through every place on a map; none: what's been learned",
+    run = function(r) return M.roamCommand(r) end },
+  { name = "dinger", min = 2, args = "", desc = "track Dingereal the Sage through the Sigil Underground (sbo roam dinger in Sigil Underground)",
+    run = function() return M.roamCommand("dinger in Sigil Underground") end },
   { name = "loot", args = "corpse", desc = "take a corpse's contents one item at a time (loot history is under log loot)",
     run = function(r) if r:lower() == "corpse" then return M.startCorpseLoot() end; return M.oldCommand("loot", "loot " .. r, r) end },
   { name = "limbo", desc = "find the down exit in Limbo Maze and accept the hermit's offer", run = function() return M.startLimbo() end },
@@ -33661,6 +34021,8 @@ function M.stopAll()
   if M.stopHerbalEat() then report("HERBALISM") end
   if M.vendorStop("Bazaar search stopped.") then stopped = true end
   if M.stopCorpseLoot("stopped") then stopped = true end
+  local roam = M.roam
+  if roam and M.roamStop() then report("ROAM", roam.started, roam.word, roam.checks .. " tracks") end
   local W, L = M.mobWait, M.limbo
   if W then M.stopMobWait(); report("WAIT", W.started, units(W.checks or 0, "room check"), W.mob) end
   if L then M.stopLimbo(); report("LIMBO", L.started, units(L.roomsSeen or 0, "room") .. " explored") end
@@ -34034,6 +34396,12 @@ M.SETTINGS = {
   { "go.stamina.run", "Travel", "number", function() return M.stCostText("run") end, function(v) M.stCostSet("run", v) end, "running" },
   { "go.stamina.walklev", "Travel", "number", function() return M.stCostText("walk+lev") end, function(v) M.stCostSet("walk+lev", v) end, "walking, levitating" },
   { "go.stamina.runlev", "Travel", "number", function() return M.stCostText("run+lev") end, function(v) M.stCostSet("run+lev", v) end, "running, levitating" },
+  { "roam.tries", "Travel", "number", function() return tostring(M.roamTries()) end,
+    function(v)
+      local n = tonumber(v)
+      if not n or n < 1 or n > 100 then return say("roam.tries: tries of track in each place, 1 to 100 (default " .. M.ROAM_TRIES .. ")") end
+      M.cfg.roamTries = math.floor(n); M.saveSettings()
+    end, "tries of track in each place (sbo roam)" },
   { "go.goldmargin", "Travel", "number", function() return tostring(M.tripGoldMargin()) end,
     function(v)
       local n = tonumber(v)
