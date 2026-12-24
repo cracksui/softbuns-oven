@@ -12826,7 +12826,7 @@ def roam_tracks_each_place_and_stops_when_found():
     eq(o.ev("trips[1].stayOn"), None, "the first trip, from off the map, may go any way")
     o.lua("""sbo.goAsk.plan = { legs = { { kind = "walk", from = 500, to = 501 }, { kind = "recall", from = 501, to = 10 } } }
       answers = {}; WATCH()""")
-    eq(o.ev("#answers"), 0, "a way that recalls is never taken for you")
+    eq(o.ev("#answers"), 0, "a way that recalls off the map is never taken for you")
     o.lua("sbo.goAsk = nil; WATCH(); WATCH(); WATCH(); WATCH()")
     eq(o.ev("sbo.roam.phase"), "paused", "a walk that stopped pauses the run")
     o.lua("sbo.roam.pausedAt = sbo.roam.pausedAt - 5; n = #trips; WATCH()")
@@ -12871,18 +12871,31 @@ def stay_on_map_trips_never_recall():
       sbo.dbx("INSERT INTO room_xy (room, map, x, y, zone) VALUES (10, 'Alyria', 1, 1, 'Sigil')")
       sbo.mapRoom = 17999999
       seen, noRoute = {}, false
+      TRIPSTART = sbo.tripStart
       PLAN = { cost = 1, gold = 0, legs = { { kind = "walk", from = 17999999, to = 17999998, n = 1 }, { kind = "recall", from = 17999998, to = 10 } } }
       sbo.callTripPlanner = function(here, targets, used) seen[#seen + 1] = used; return true, PLAN end
       sbo.goTo(500, function() end, function() noRoute = true end, nil, nil, { stayOn = "Sigil Underground" })
     """)
-    assert o.ev("noRoute"), "a plan that recalls is no way for a stay-on-map trip"
-    assert o.ev("seen[1].recall and seen[1].defaultrecall and seen[1].clan and seen[1].noGates"), "the planner is told not to"
+    assert o.ev("noRoute"), "a plan that recalls off the map is no way for a stay-on-map trip"
+    assert o.ev("seen[1].clan and seen[1].noGates and not seen[1].recall"), "recall is allowed at first"
+    assert o.ev("seen[2].recall and seen[2].defaultrecall"), "recalling off the map: planned again without recall"
+    o.lua("""
+      sbo.dbx("INSERT INTO room_xy (room, map, x, y, zone) VALUES (235882, 'Sigil Underground', 1, 1, 'Genauras')")
+      sbo.worldRoomXY = nil
+      PLAN = { cost = 1, gold = 0, legs = { { kind = "recall", from = 17999999, to = 235882 } } }
+      seen, noRoute = {}, false
+      sbo.tripStart = function(...) STARTED = true end
+      sbo.askTrip = function(...) STARTED = true end
+      sbo.goTo(500, function() end, function() noRoute = true end, nil, nil, { stayOn = "Sigil Underground" })
+    """)
+    assert o.ev("not noRoute and STARTED and #seen == 1"), "a recall that lands in the Underground is fine"
+    o.lua("sbo.tripStart = TRIPSTART")
     o.lua("""
       PLAN = { cost = 1, gold = 0, legs = { { kind = "walk", from = 17999999, to = 17999998, n = 1 } } }
       sbo.tripContinue = function() end
       sbo.tripStart({ 500 }, nil, nil, nil, nil, { legs = PLAN.legs, stayOn = "Sigil Underground" })
     """)
-    assert o.ev("sbo.trip.stayOn == 'Sigil Underground' and sbo.trip.used.recall and sbo.trip.used.defaultrecall"), "the trip keeps it"
+    assert o.ev("sbo.trip.stayOn == 'Sigil Underground' and sbo.trip.used.clan and sbo.trip.used.noGates"), "the trip keeps it"
 
 
 @test

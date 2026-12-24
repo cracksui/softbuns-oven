@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.356"
+M.version = "1.99.357"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -23917,12 +23917,18 @@ function M.callTripPlanner(here, targets, used, trace, memo)
   return ok, reason or plan
 end
 
--- a trip that must stay on one map (sbo roam's): no recall, worldgates, rides or clan hall, and no leg to a room
--- known to be on another map
-M.STAY_ON_USED = { noGates = true, recall = true, defaultrecall = true, clan = true }
+-- a trip that must stay on one map (sbo roam's): no worldgates, rides or clan hall, no leg to a room known to be
+-- on another map, and a recall only to a room known to be on it (the user: word of recall is fine when it lands
+-- in the Sigil Underground). A plan that recalls off the map is planned again without recall.
+M.STAY_ON_USED = { noGates = true, clan = true }
+M.STAY_ON_NO_RECALL = { recall = true, defaultrecall = true }
 function M.legLeavesMap(leg, map)
   local k = leg.kind
-  if k == "recall" or k == "defaultrecall" or k == "clan" or k == "gate" or k == "ride" or leg.link then return true end
+  if k == "clan" or k == "gate" or k == "ride" or leg.link then return true end
+  if k == "recall" or k == "defaultrecall" then
+    local p = leg.to and M.worldPos(leg.to)
+    return not (p and p.map == map)
+  end
   for _, room in ipairs({ leg.from, leg.to }) do
     local p = room and M.worldPos(room)
     if p and p.map and p.map ~= map then return true end
@@ -23992,6 +23998,14 @@ function M.goToInner(targets, arrived, onNoRoute, goalName, preferNearbyWalk, me
         M.recordRouteFailure(here, targets, trace)
         if arrived then arrived() end
         return say("couldn't plan the trip: " .. tostring(result))
+      end
+      if ok and result and stayOn and M.planLeavesMap(result, stayOn) and not avoid.recall then
+        trace[#trace + 1] = "the way leaves " .. stayOn .. " - planned again without recall"
+        local again = {}
+        for key, value in pairs(avoid) do again[key] = value end
+        for key, value in pairs(M.STAY_ON_NO_RECALL) do again[key] = value end
+        ok, result = M.callTripPlanner(here, batch, again, trace, memo)
+        if not ok then result = nil end
       end
       if result and stayOn and M.planLeavesMap(result, stayOn) then
         trace[#trace + 1] = "the way leaves " .. stayOn
@@ -27341,6 +27355,13 @@ function M.tripContinueInner()
     M.trip = nil
     return M.notifyWalk(T.runInterrupted and "stopped: the run was cut short and there's no alternate route from here - sbo go resume"
       or "stopped: no way on from here")
+  end
+  if T.stayOn and M.planLeavesMap(plan, T.stayOn) and not T.used.recall then
+    local used = {}
+    for key, value in pairs(T.used) do used[key] = value end
+    for key, value in pairs(M.STAY_ON_NO_RECALL) do used[key] = value end
+    local okP, again = M.callTripPlanner(here, T.targets, used)
+    if okP and again and again.legs[1] then plan = again end
   end
   if T.stayOn and M.planLeavesMap(plan, T.stayOn) then
     M.trip = nil
