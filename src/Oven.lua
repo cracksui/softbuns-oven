@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.351"
+M.version = "1.99.352"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -32849,17 +32849,21 @@ end)() end
 ---------------------------------------------------------------------------
 do
 M.ROAM_TRACK_FAILED = "You can't seem to find a trail."
+-- the game's answer when what you look for isn't in the place you're in (where is gives it too): this
+-- place is ruled out, no more tries
+M.ROAM_NOT_HERE = "You are not able to discern where that may be, from here."
 M.ROAM_TRIES = 10
 
 function M.roamDbReady()
-  if M.roamDbOk then return true end
+  if M.roamDbOk == 2 then return true end   -- (2: with roam_checks.ruled - a session updated from 1.99.351 adds it)
   local conn = M.dbOpen()
   if not conn then return false end
   pcall(function()
     conn:execute("CREATE TABLE IF NOT EXISTS roam_sightings (name TEXT, room INTEGER, place TEXT, label TEXT, line TEXT, map TEXT, t INTEGER)")
     conn:execute("CREATE TABLE IF NOT EXISTS roam_checks (name TEXT, place TEXT, label TEXT, room INTEGER, tries INTEGER, found INTEGER, t INTEGER)")
   end)
-  M.roamDbOk = true
+  pcall(function() conn:execute("ALTER TABLE roam_checks ADD COLUMN ruled INTEGER") end)   -- 1.99.352: the game said it isn't here
+  M.roamDbOk = 2
   return true
 end
 
@@ -32931,9 +32935,9 @@ function M.roamStop(msg)
   return true
 end
 
-local function roamChecked(R, place, tries, found)
-  M.dbx("INSERT INTO roam_checks (name, place, label, room, tries, found, t) VALUES (%s, %s, %s, %s, %s, %s, %s)",
-    R.word, place.key, place.label, M.currentRoom(), tries, found and 1 or 0, os.time())
+local function roamChecked(R, place, tries, found, ruled)
+  M.dbx("INSERT INTO roam_checks (name, place, label, room, tries, found, ruled, t) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+    R.word, place.key, place.label, M.currentRoom(), tries, found and 1 or 0, ruled and 1 or 0, os.time())
 end
 
 -- the next places to go: the ones it's been seen in (most often first) until they're done, then the rest
@@ -33072,16 +33076,25 @@ M.addBlockReader("roam_track", "*", function(b)
     if trim(c):lower() == "track " .. R.word then asked = true end
   end
   if not asked then return end
-  local failed, other = false, nil
+  local failed, notHere, other = false, false, nil
   local lines = b.lines or {}
   for i = 1, #lines - (b.prompt and 1 or 0) do
     local l = lines[i]
     local t = trim(l)
     if t == M.ROAM_TRACK_FAILED then failed = true
+    elseif t == M.ROAM_NOT_HERE then notHere = true
     elseif t ~= "" and not other and not M.chatFind(l) then other = t end
   end
   if R.timer then killTimer(R.timer); R.timer = nil end
   R.phase = "wait"
+  if notHere then
+    R.checks = R.checks + 1
+    roamChecked(R, R.place, R.tries + 1, false, true)
+    R.done[R.place.key] = true
+    say("roam: not in " .. R.place.label .. " (the game says so) · on to the next place")
+    R.timer = tempTimer(0.3, function() roamGo(R) end)
+    return
+  end
   if failed then
     R.tries, R.checks = R.tries + 1, R.checks + 1
     if R.tries >= M.roamTries() then
@@ -33159,15 +33172,15 @@ function M.roamShow(word)
       if room and roomExists(room) then row[#row + 1] = { C.slot, "  go ▸", action = function() M.mapWalkTo(room) end } end
       out[#out + 1] = row
     end
-    local checks = M.dbRows([[SELECT label, COUNT(*) AS n, SUM(found) AS found, SUM(tries) AS tries, MAX(t) AS last
-      FROM roam_checks WHERE name = %s GROUP BY place ORDER BY found DESC, label]], w)
+    local checks = M.dbRows([[SELECT label, COUNT(*) AS n, SUM(found) AS found, SUM(ifnull(ruled, 0)) AS ruled, SUM(tries) AS tries,
+      MAX(t) AS last FROM roam_checks WHERE name = %s GROUP BY place ORDER BY found DESC, label]], w)
     if #checks > 0 then
       out[#out + 1] = { { C.dim, "  places checked:" } }
       for _, c in ipairs(checks) do
         local found = tonumber(c.found) or 0
         out[#out + 1] = { { found > 0 and C.plus or C.text, "    " .. tostring(c.label) },
-          { C.dim, string.format("  %d× · found %d× · %d tracks · last %s ago", tonumber(c.n) or 0, found,
-            tonumber(c.tries) or 0, M.shortDur(os.time() - tonumber(c.last))) } }
+          { C.dim, string.format("  %d× · found %d× · not there %d× · %d tracks · last %s ago", tonumber(c.n) or 0, found,
+            tonumber(c.ruled) or 0, tonumber(c.tries) or 0, M.shortDur(os.time() - tonumber(c.last))) } }
       end
     end
   end
