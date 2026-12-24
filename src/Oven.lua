@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.359"
+M.version = "1.99.360"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -33122,6 +33122,46 @@ end
 
 local roamGo, roamTrack
 
+-- Spells the run keeps up (roam.keep, default levitation - the user: keeping it up matters down there): before
+-- each walk and each place's tracking, one missing or with under 3 minutes left is cast. What's on you
+-- comes from the affects panel (GMCP keeps it current); not read yet: cast once.
+M.ROAM_KEEP, M.ROAM_KEEP_MIN = "levitation", 180
+function M.roamKeepList()
+  local list = {}
+  for name in tostring(M.cfg.roamKeep or M.ROAM_KEEP):gmatch("[^,]+") do
+    name = trim(name):lower()
+    if name ~= "" and name ~= "none" then list[#list + 1] = name end
+  end
+  return list
+end
+-- seconds left on an effect: nil (not on you), math.huge (no timer), or the seconds
+function M.affectLeft(name)
+  local S = M.affectPanelState
+  local row = S and S.effects and S.effects[name]
+  if not row or row.source == "gear" then return nil end
+  if not row.deadline then return math.huge end
+  return row.deadline - os.time()
+end
+local function roamKeep(R, after)
+  if M.roam ~= R then return end
+  local S = M.affectPanelState
+  local known = S and S.synced
+  R.keptAt = R.keptAt or {}
+  for _, name in ipairs(M.roamKeepList()) do
+    local left = M.affectLeft(name)
+    local short = known and (not left or left < M.ROAM_KEEP_MIN) or (not known and not R.keptAt[name])
+    -- (cast in the last 20 s: the game's answer may not be in yet)
+    if short and not M.fighting() and not (R.keptAt[name] and now() - R.keptAt[name] < 20) then
+      R.keptAt[name] = now()
+      say("roam: casting " .. name .. (left and left < math.huge and string.format(" (%ds left)", math.max(0, left)) or ""))
+      M.sendOwn("cast '" .. name .. "'", false)
+      R.timer = tempTimer(3, function() roamKeep(R, after) end)
+      return
+    end
+  end
+  after()
+end
+
 -- one try of track; the reply comes back in a block (roam_track below)
 roamTrack = function(R)
   if M.roam ~= R then return end
@@ -33141,8 +33181,9 @@ roamTrack = function(R)
 end
 
 -- the walk to the nearest place left
-roamGo = function(R)
+roamGo = function(R, kept)
   if M.roam ~= R then return end
+  if not kept then return roamKeep(R, function() roamGo(R, true) end) end
   local group = roamNextGroup(R)
   -- (seen since the last reset: straight to that room first)
   local first = R.first
@@ -33186,7 +33227,8 @@ roamGo = function(R)
     if not p then return M.roamStop("roam stopped: the walk ended outside the places left") end
     R.place, R.tries, R.replans, R.rested = p, 0, 0, nil
     say("roam: tracking " .. R.word .. " in " .. p.label)
-    R.timer = tempTimer(0.5, function() roamTrack(R) end)
+    R.phase = "wait"
+    R.timer = tempTimer(0.5, function() roamKeep(R, function() roamTrack(R) end) end)
   end
   R.arrived = arrived
   -- (on the map already: the walk stays on it - no recall, gates, rides; from elsewhere the first trip is any way there)
@@ -33212,7 +33254,7 @@ local function roamWatch(R)
       if p.key == key and not R.done[p.key] then
         R.phase, R.arrived, R.place, R.tries = "wait", nil, p, 0
         say("roam: on again · tracking " .. R.word .. " in " .. p.label)
-        R.timer = tempTimer(0.5, function() roamTrack(R) end)
+        R.timer = tempTimer(0.5, function() roamKeep(R, function() roamTrack(R) end) end)
         return
       end
     end
@@ -34651,6 +34693,12 @@ M.SETTINGS = {
   { "go.stamina.run", "Travel", "number", function() return M.stCostText("run") end, function(v) M.stCostSet("run", v) end, "running" },
   { "go.stamina.walklev", "Travel", "number", function() return M.stCostText("walk+lev") end, function(v) M.stCostSet("walk+lev", v) end, "walking, levitating" },
   { "go.stamina.runlev", "Travel", "number", function() return M.stCostText("run+lev") end, function(v) M.stCostSet("run+lev", v) end, "running, levitating" },
+  { "roam.keep", "Travel", "text", function() return M.cfg.roamKeep or M.ROAM_KEEP end,
+    function(v)
+      v = trim(v or ""):lower()
+      M.cfg.roamKeep = v ~= "" and v or nil; M.saveSettings()
+      say("roam keeps up: " .. (#M.roamKeepList() > 0 and table.concat(M.roamKeepList(), ", ") or "nothing"))
+    end, "spells a roam run keeps up, comma-separated (none: nothing)" },
   { "roam.reset", "Travel", "number", function() return tostring(M.roamResetHours()) end,
     function(v)
       local n = tonumber(v)

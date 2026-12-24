@@ -12743,6 +12743,7 @@ def roam_tracks_each_place_and_stops_when_found():
         if id and timers[id] then local f = timers[id][2]; timers[id] = nil; f() end
       end
       sbo.cfg.roamTries = 2
+      sbo.cfg.roamKeep = "none"
       sbo.command("roam dinger in sigil underground")
     """)
     assert o.ev("sbo.roam ~= nil"), "started"
@@ -12860,6 +12861,35 @@ def roam_tracks_each_place_and_stops_when_found():
     eq(o.ev("#trips[#trips].targets"), 4, "a reboot since the checks: every place again")
     o.lua("sbo.roamStop()")
     o.lua('sbo.command("roam")')
+
+
+@test
+def roam_keeps_levitation_up():
+    o = Oven()
+    o.lua("""
+      MAPSTUB({})
+      sbo.roamDbReady()
+      sbo.dbx("INSERT INTO entrances (wild, room, cmd, map, x, y, t) VALUES (17001001, 600, 'n', 'Sigil Underground', 1, 1, 1)")
+      sbo.dbx("INSERT INTO room_xy (room, map, x, y, zone) VALUES (600, 'Sigil Underground', 1, 1, 'Renn')")
+      gmcp.room = {info={num="17999999"}}; sbo.mapRoom = 17999999
+      sbo.fighting = function() return false end
+      sent, trips = {}, {}
+      sbo.sendOwn = function(cmd) sent[#sent + 1] = cmd end
+      sbo.goTo = function(targets, arrived) trips[#trips + 1] = { targets = targets, arrived = arrived } end
+      function FIRE_ROAM() local id = sbo.roam and sbo.roam.timer; if id and timers[id] then local f = timers[id][2]; timers[id] = nil; f() end end
+      sbo.affectPanelState = { synced = true, effects = { levitation = { name = "levitation", source = "spell", deadline = os.time() + 30 } } }
+      sbo.command("roam dinger in Sigil Underground")
+    """)
+    eq(list(o.ev("sent").values()), ["cast 'levitation'"], "30 s left: cast before the walk")
+    eq(o.ev("#trips"), 0, "the walk waits for it")
+    o.lua("sbo.affectPanelState.effects.levitation.deadline = os.time() + 600; FIRE_ROAM()")
+    eq(o.ev("#trips"), 1, "then walks")
+    o.lua("gmcp.room.info.num = '600'; sbo.mapRoom = 600; trips[1].arrived(600); FIRE_ROAM()")
+    eq(o.ev("sent[#sent]"), "track dinger", "still up: tracks straight away")
+    o.lua("sbo.roamStop(); sent = {}; sbo.affectPanelState.effects.levitation = nil; sbo.command('roam dinger in Sigil Underground all')")
+    eq(list(o.ev("sent").values()), ["cast 'levitation'"], "worn off: cast")
+    o.lua("sbo.roamStop(); sent = {}; sbo.cfg.roamKeep = 'none'; sbo.command('roam dinger in Sigil Underground all')")
+    eq(o.ev("sent[1]"), "track dinger", "roam.keep none: nothing cast")
 
 
 @test
