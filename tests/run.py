@@ -12772,11 +12772,18 @@ def roam_tracks_each_place_and_stops_when_found():
 
     o.lua('gmcp.room.info.num = "17999999"; sbo.mapRoom = 17999999; sbo.command("roam dinger in Sigil Underground")')
     o.lua("ARRIVE(600); FIRE_ROAM()")
-    o.block(["You are not able to discern where that may be, from here.", "<10hp 10sp 10st>"], cmds=["track dinger"])
-    o.lua("FIRE_ROAM()")
-    assert o.ev("sbo.roam ~= nil"), "not here: the run goes on"
-    eq(o.rows("SELECT label, tries, ruled FROM roam_checks WHERE ruled = 1"), [{"label": "Renn", "tries": 1, "ruled": 1}], "Renn ruled out at once")
-    eq(sorted(o.ev("trips[#trips].targets").values()), [500, 501, 700], "on to the others")
+    sensed = ["You are not able to discern where that may be, from here.", "<10hp 10sp 10st>"]
+    o.block(fail, cmds=["track dinger"]); o.lua("FIRE_ROAM()")
+    o.block(sensed, cmds=["track dinger"]); o.lua("FIRE_ROAM()")
+    eq(o.ev("sbo.roam.tries"), 1, "sensed: this place's tries start again")
+    o.block(sensed, cmds=["track dinger"]); o.lua("FIRE_ROAM()")
+    assert o.ev("sbo.roam == nil"), "sensed, no way to it: stopped here"
+    eq(o.rows("SELECT label, tries, sensed FROM roam_checks WHERE sensed > 0"), [{"label": "Renn", "tries": 2, "sensed": 2}], "Renn sensed")
+    o.lua('gmcp.room.info.num = "17999999"; sbo.mapRoom = 17999999; sbo.command("roam dinger in Sigil Underground")')
+    eq(sorted(o.ev("trips[#trips].targets").values()), [600], "where it was sensed goes first")
+    o.lua("sbo.roamStop(); trips[#trips].arrived = nil")
+    o.lua('sbo.dbx("DELETE FROM roam_checks WHERE sensed > 0")')
+    o.lua('gmcp.room.info.num = "17999999"; sbo.mapRoom = 17999999; sbo.command("roam dinger in Sigil Underground")')
     o.lua("ARRIVE(700); FIRE_ROAM()")
     o.block(["You sense a trail to the east.", "<10hp 10sp 10st>"], cmds=["track dinger"])
     assert o.ev("sbo.roam == nil"), "an unknown reply stops the run"
