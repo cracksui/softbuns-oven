@@ -12899,6 +12899,55 @@ def stay_on_map_trips_never_recall():
 
 
 @test
+def no_stamina_back_from_resting_mixes_refresh():
+    o = Oven()
+    o.lua("""
+      MAPSTUB({})
+      sbo.dbx("INSERT INTO room_xy (room, map, x, y, zone) VALUES (17999999, 'Sigil Underground', 1, 1, NULL)")
+      gmcp.room = {info={num="17999999"}}; sbo.mapRoom = 17999999
+      gmcp.char = {vitals={st="600"}}
+      sbo.cfg.maxes = {st = 1500}
+      sbo.inGame = function() return true end
+      sent, went = {}, false
+      sbo.sendOwn = function(cmd)
+        sent[#sent + 1] = cmd
+        if cmd:match("^mix") then
+          tempTimer(0.5, function()
+            sbo.herbalEatLine("You have successfully created 1 of a warm brown herbal mixture, at a cost of 1,000 gold.", false)
+            sbo.herbalEatLine("<1hp>", true)
+          end)
+        elseif cmd:match("^eat") then
+          tempTimer(0.5, function() gmcp.char.vitals.st = tostring(tonumber(gmcp.char.vitals.st) + 268) end)
+        end
+      end
+      function STEP()
+        local best, bid
+        for id, t in pairs(timers) do if not best or t[1] < best[1] or (t[1] == best[1] and id < bid) then best, bid = t, id end end
+        if not best then return false end
+        timers[bid] = nil; CLOCK_OFFSET = CLOCK_OFFSET + best[1]; best[2](); return true
+      end
+      sbo.stRest(1100, function() went = true end, "to Goblam")
+      for i = 1, 200 do if went or not STEP() then break end end
+    """)
+    assert o.ev("went"), "went on once there was enough"
+    cmds = list(o.ev("sent").values())
+    eq(cmds[:2], ["rest", "stand"], "rested first, then stood up when nothing came back")
+    eq(cmds.count("mix 'refresh'"), 2, "two mixtures: 600 -> 1136")
+    eq(cmds.count('eat "a warm brown herbal mixture"'), 2, "each eaten")
+    assert o.ev("sbo.cfg.stNoRegen['wilds:Sigil Underground']"), "kept for the Underground's tunnels"
+    o.lua("""sent, went = {}, false; gmcp.char.vitals.st = "500"
+      sbo.stRest(700, function() went = true end)
+      for i = 1, 200 do if went or not STEP() then break end end""")
+    eq(list(o.ev("sent").values()), ["mix 'refresh'", 'eat "a warm brown herbal mixture"'], "next time: no resting first")
+    o.lua("""sent, went, STOPPED = {}, false, nil; gmcp.char.vitals.st = "500"
+      sbo.sendOwn = function(cmd) sent[#sent + 1] = cmd end
+      sbo.trip = {}; sbo.notifyWalk = function(m) STOPPED = m end
+      sbo.stRest(700, function() went = true end)
+      for i = 1, 200 do if went or not STEP() then break end end""")
+    assert not o.ev("went") and "stopped" in o.ev("STOPPED"), "a mix that fails stops the walk"
+
+
+@test
 def wait_for_mob_runs_the_full_command_once():
     o = Oven()
     o.lua("""

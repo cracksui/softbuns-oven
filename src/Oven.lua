@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.357"
+M.version = "1.99.358"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -28034,12 +28034,70 @@ function M.stShort(need)
   local st, mx = M.stNow(), M.stMax()
   return need ~= nil and st < need and (not mx or st < mx / 2)
 end
+-- Where resting gives no stamina back (the Sigil Underground), a refresh herbal mixture is mixed and eaten
+-- instead, until there's enough (the user's way). Learned: a rest with nothing back for 20 s marks the wilds' map
+-- (or the place) - stamina otherwise comes back every second or so.
+M.ST_HERB = "refresh"
+M.ST_HERB_MAX = 8          -- mixtures at most, for one need
+-- (by the wilds' map, or the place: stamina comes back in the places of the Underground, not out in its tunnels)
+local function stNoRegenKey()
+  local here = M.currentRoom()
+  if not here then return nil end
+  if M.isWildRoom(here) then
+    local p = M.worldPos(here)
+    return p and p.map and ("wilds:" .. p.map) or nil
+  end
+  local key = M.placeKey(here)
+  return key and tostring(key) or nil
+end
+function M.stNoRegenHere()
+  local key = stNoRegenKey()
+  return key ~= nil and (M.cfg.stNoRegen or {})[key] == true
+end
+-- mix and eat refresh until `need` (R: the rest it's for); fn when there's enough, gaveUp(why) when it can't
+function M.stHerbs(R, gaveUp)
+  if M.stResting ~= R then return end
+  local st = M.stNow() or 0
+  if st >= R.need then
+    M.stResting = nil
+    pcall(M.drawBar)
+    return tempTimer(0.5, function() R.fn() end)
+  end
+  R.herbs = (R.herbs or 0) + 1
+  if R.herbs > M.ST_HERB_MAX then return gaveUp("ate " .. M.ST_HERB_MAX .. " mixtures and still short") end
+  local before = st
+  M.herbalEat(M.ST_HERB)
+  local job = M.herbalEatPending
+  local waited = 0
+  local function check()
+    if M.stResting ~= R then return end
+    waited = waited + 1
+    local now_ = M.stNow() or 0
+    if now_ > before + 20 then return M.stHerbs(R, gaveUp) end
+    if M.herbalEatPending == job and waited < 14 then return tempTimer(1, check) end
+    if waited < 4 then return tempTimer(1, check) end
+    gaveUp("the " .. M.ST_HERB .. " mixture didn't give stamina back (can you mix it? gold?)")
+  end
+  tempTimer(1, check)
+end
+
 -- `what`: the leg it's for ("before the run to lasler"), in the message
 function M.stRest(need, fn, what)
   local mx = M.stMax()
   need = need and mx and math.min(need, mx) or need or mx
   if not need then return fn() end
   if not M.inGame(M.lastStatusPrompt or M.lastPromptText) then return say("not in the game - nothing sent") end
+  local function gaveUp(why)
+    if M.stResting then M.stResting = nil end
+    M.trip = nil
+    return M.notifyWalk("stopped: " .. why .. " - sbo go again when you're ready")
+  end
+  if M.stNoRegenHere() then
+    say(string.format("no stamina back from resting here: mixing %s%s - %d stamina needed, you have %d (sbo stop to stop)",
+      M.ST_HERB, what and (" " .. what) or "", need, M.stNow() or 0))
+    M.stResting = { need = need, fn = fn, at = now(), best = M.stNow() or 0, bestAt = now(), herbal = true }
+    return M.stHerbs(M.stResting, gaveUp)
+  end
   say(string.format("resting%s: %d stamina needed, you have %d - going on once there's enough (sbo stop to stop)",
     what and (" " .. what) or "", need, M.stNow() or 0))
   M.stResting = { need = need, fn = fn, at = now(), best = M.stNow() or 0, bestAt = now() }
@@ -28056,10 +28114,18 @@ function M.stRest(need, fn, what)
       M.sendOwn("stand", false)
       return tempTimer(1, function() R.fn() end)
     end
-    if now() - R.bestAt > 60 then
-      M.stResting = nil
-      M.trip = nil
-      return M.notifyWalk("stopped: stamina isn't coming back while resting here - sbo go again when you're ready")
+    -- (nothing back for 20 s: no regen here - kept for this map, and refresh mixed instead)
+    if now() - R.bestAt > 20 and not R.herbal then
+      local key = stNoRegenKey()
+      if key then
+        M.cfg.stNoRegen = M.cfg.stNoRegen or {}
+        M.cfg.stNoRegen[key] = true
+        M.saveSettings()
+      end
+      R.herbal = true
+      say("no stamina back from resting here - mixing " .. M.ST_HERB .. " instead")
+      M.sendOwn("stand", false)
+      return tempTimer(1, function() M.stHerbs(R, gaveUp) end)
     end
     tempTimer(3, tick)
   end
