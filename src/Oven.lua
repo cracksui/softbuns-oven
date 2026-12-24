@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.353"
+M.version = "1.99.354"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -14692,6 +14692,7 @@ function M.busyWhy(promptLine)
   if M.running then return "running (" .. tostring(M.running.name) .. ")" end
   if M.cap then return "reading a reply (" .. tostring(M.cap.kind) .. ")" end
   if M.buffRun then return "putting on buffs" end
+  if M.roam and M.roam.phase ~= "walk" then return "tracking (sbo roam)" end
   if M.learning or M.learnQueue then return "looking at items" end
   if M.quietNext then return "waiting for a quiet reply" end
   if M.fighting() then return "fighting" end
@@ -32849,13 +32850,10 @@ end)() end
 ---------------------------------------------------------------------------
 do
 M.ROAM_TRACK_FAILED = "You can't seem to find a trail."
--- track senses it in this place but can't tell where from the room you're in (where is gives it too): the
--- run stays and keeps tracking here; if no way comes, it stops here for you to look around
-M.ROAM_SENSED = "You are not able to discern where that may be, from here."
 M.ROAM_TRIES = 10
 
 function M.roamDbReady()
-  if M.roamDbOk == 3 then return true end   -- (3: with roam_checks.sensed - a session updated in place adds it)
+  if M.roamDbOk == 4 then return true end   -- (4: 1.99.354's cleanup done - a session updated in place does it)
   local conn = M.dbOpen()
   if not conn then return false end
   pcall(function()
@@ -32863,11 +32861,10 @@ function M.roamDbReady()
     conn:execute("CREATE TABLE IF NOT EXISTS roam_checks (name TEXT, place TEXT, label TEXT, room INTEGER, tries INTEGER, found INTEGER, t INTEGER)")
   end)
   pcall(function() conn:execute("ALTER TABLE roam_checks ADD COLUMN ruled INTEGER") end)   -- 1.99.352 (read as "not here")
-  -- 1.99.353: that reply means track sensed it here - sensed; 1.99.352's ruled rows were that reply
-  if pcall(function() assert(conn:execute("ALTER TABLE roam_checks ADD COLUMN sensed INTEGER")) end) then
-    pcall(function() conn:execute("UPDATE roam_checks SET sensed = ruled WHERE ruled = 1") end)
-  end
-  M.roamDbOk = 3
+  pcall(function() conn:execute("ALTER TABLE roam_checks ADD COLUMN sensed INTEGER") end)   -- 1.99.353 (read as "sensed")
+  -- 1.99.354: that reply was Oven's own where is, not track's - neither column means anything
+  pcall(function() conn:execute("UPDATE roam_checks SET ruled = NULL, sensed = NULL WHERE ruled IS NOT NULL OR sensed IS NOT NULL") end)
+  M.roamDbOk = 4
   return true
 end
 
@@ -32939,9 +32936,9 @@ function M.roamStop(msg)
   return true
 end
 
-local function roamChecked(R, place, tries, found, sensed)
-  M.dbx("INSERT INTO roam_checks (name, place, label, room, tries, found, sensed, t) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
-    R.word, place.key, place.label, M.currentRoom(), tries, found and 1 or 0, sensed or 0, os.time())
+local function roamChecked(R, place, tries, found)
+  M.dbx("INSERT INTO roam_checks (name, place, label, room, tries, found, t) VALUES (%s, %s, %s, %s, %s, %s, %s)",
+    R.word, place.key, place.label, M.currentRoom(), tries, found and 1 or 0, os.time())
 end
 
 -- the next places to go: the ones it's been seen in (most often first) until they're done, then the rest
@@ -32997,7 +32994,7 @@ roamGo = function(R)
     local key = roamPlace(here)
     for _, p in ipairs(group) do
       if p.key == key then
-        R.place, R.tries, R.sensed = p, 0, nil
+        R.place, R.tries = p, 0
         say("roam: tracking " .. R.word .. " in " .. p.label)
         return roamTrack(R)
       end
@@ -33019,7 +33016,7 @@ roamGo = function(R)
       for _, q in ipairs(group) do if q.key == key then p = q end end
     end
     if not p then return M.roamStop("roam stopped: the walk ended outside the places left") end
-    R.place, R.tries, R.sensed = p, 0, nil
+    R.place, R.tries = p, 0
     say("roam: tracking " .. R.word .. " in " .. p.label)
     R.timer = tempTimer(0.5, function() roamTrack(R) end)
   end
@@ -33059,12 +33056,9 @@ function M.roamStart(word, mapName)
   if #places == 0 then return say("Oven knows no way into any place on " .. map .. " yet - walk into them once") end
   M.roamStop()
   local R = { word = word, map = map, places = places, done = {}, seenIn = {}, started = now(), checks = 0 }
-  -- (where it's been seen, or track sensed it: first)
+  -- (where it's been seen: first)
   for _, r in ipairs(M.dbRows("SELECT place, COUNT(*) AS n FROM roam_sightings WHERE name = %s GROUP BY place", word)) do
     R.seenIn[r.place] = tonumber(r.n) or 0
-  end
-  for _, r in ipairs(M.dbRows("SELECT place, COUNT(*) AS n FROM roam_checks WHERE name = %s AND sensed > 0 GROUP BY place", word)) do
-    R.seenIn[r.place] = (R.seenIn[r.place] or 0) + (tonumber(r.n) or 0)
   end
   M.roam = R
   M.cfg.roamNames = M.cfg.roamNames or {}
@@ -33079,40 +33073,27 @@ end
 M.addBlockReader("roam_track", "*", function(b)
   local R = M.roam
   if not R or R.phase ~= "track" then return end
-  local asked
+  -- (only a block that answers track alone: Oven's own errands - where is - wait while a run tracks, and a
+  -- reply that shares its block with another command can't be told apart)
+  local asked, others = false, false
   for _, c in ipairs(b.cmds or {}) do
-    if trim(c):lower() == "track " .. R.word then asked = true end
+    if trim(c):lower() == "track " .. R.word then asked = true elseif trim(c) ~= "" then others = true end
   end
   if not asked then return end
-  local failed, sensed, other = false, false, nil
+  local failed, other = false, nil
   local lines = b.lines or {}
   for i = 1, #lines - (b.prompt and 1 or 0) do
     local l = lines[i]
     local t = trim(l)
     if t == M.ROAM_TRACK_FAILED then failed = true
-    elseif t == M.ROAM_SENSED then sensed = true
     elseif t ~= "" and not other and not M.chatFind(l) then other = t end
   end
   if R.timer then killTimer(R.timer); R.timer = nil end
   R.phase = "wait"
-  if sensed or failed then
+  if failed or (others and R.tries < M.roamTries()) then
     R.tries, R.checks = R.tries + 1, R.checks + 1
-    if sensed then
-      -- (the first time in a place: its tries start again from this one, all of them spent here)
-      if not R.sensed then
-        R.sensed, R.tries = 0, 1
-        say("roam: track senses " .. R.word .. " in " .. R.place.label .. " but can't tell where from here · tracking on here")
-      end
-      R.sensed = R.sensed + 1
-    end
     if R.tries >= M.roamTries() then
-      roamChecked(R, R.place, R.tries, false, R.sensed)
-      if R.sensed then
-        local place, n = R.place.label, R.sensed
-        M.roamStop()
-        return say(string.format("roam stopped in %s: sensed here %d× but no way to it · look around %s, or move a few rooms and track %s",
-          place, n, place, R.word))
-      end
+      roamChecked(R, R.place, R.tries, false)
       R.done[R.place.key] = true
       R.timer = tempTimer(0.3, function() roamGo(R) end)
     else
@@ -33121,7 +33102,7 @@ M.addBlockReader("roam_track", "*", function(b)
     return
   end
   if other then
-    roamChecked(R, R.place, R.tries + 1, true, R.sensed)
+    roamChecked(R, R.place, R.tries + 1, true)
     M.roamStop()
     say("roam: track answered in " .. R.place.label .. ": " .. other)
     say("roam stopped here · track " .. R.word .. " auto follows it · sbo record save keeps this reply so Oven can learn it")
@@ -33149,7 +33130,7 @@ M.addBlockReader("roam_seen", "room", function(b, seg)
           end
           local R = M.roam
           if R and R.word == word then
-            if R.place then roamChecked(R, R.place, R.tries or 0, true, R.sensed) end
+            if R.place then roamChecked(R, R.place, R.tries or 0, true) end
             M.roamStop()
             if M.trip and M.trip.arrived == R.arrived then M.stopAll() end
             say("roam: found " .. trim(text) .. " · " .. label .. " #" .. seg.room)
@@ -33186,16 +33167,15 @@ function M.roamShow(word)
       if room and roomExists(room) then row[#row + 1] = { C.slot, "  go ▸", action = function() M.mapWalkTo(room) end } end
       out[#out + 1] = row
     end
-    local checks = M.dbRows([[SELECT label, COUNT(*) AS n, SUM(found) AS found, SUM(CASE WHEN sensed > 0 THEN 1 ELSE 0 END) AS sensed, SUM(tries) AS tries,
+    local checks = M.dbRows([[SELECT label, COUNT(*) AS n, SUM(found) AS found,  SUM(tries) AS tries,
       MAX(t) AS last FROM roam_checks WHERE name = %s GROUP BY place ORDER BY found DESC, label]], w)
     if #checks > 0 then
       out[#out + 1] = { { C.dim, "  places checked:" } }
       for _, c in ipairs(checks) do
         local found = tonumber(c.found) or 0
-        local lit = found + (tonumber(c.sensed) or 0) > 0
-        out[#out + 1] = { { lit and C.plus or C.text, "    " .. tostring(c.label) },
-          { C.dim, string.format("  %d× · found %d× · sensed %d× · %d tracks · last %s ago", tonumber(c.n) or 0, found,
-            tonumber(c.sensed) or 0, tonumber(c.tries) or 0, M.shortDur(os.time() - tonumber(c.last))) } }
+        out[#out + 1] = { { found > 0 and C.plus or C.text, "    " .. tostring(c.label) },
+          { C.dim, string.format("  %d× · found %d× · %d tracks · last %s ago", tonumber(c.n) or 0, found,
+            tonumber(c.tries) or 0, M.shortDur(os.time() - tonumber(c.last))) } }
       end
     end
   end

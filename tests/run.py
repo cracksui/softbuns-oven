@@ -12772,17 +12772,14 @@ def roam_tracks_each_place_and_stops_when_found():
 
     o.lua('gmcp.room.info.num = "17999999"; sbo.mapRoom = 17999999; sbo.command("roam dinger in Sigil Underground")')
     o.lua("ARRIVE(600); FIRE_ROAM()")
-    sensed = ["You are not able to discern where that may be, from here.", "<10hp 10sp 10st>"]
-    o.block(fail, cmds=["track dinger"]); o.lua("FIRE_ROAM()")
-    o.block(sensed, cmds=["track dinger"]); o.lua("FIRE_ROAM()")
-    eq(o.ev("sbo.roam.tries"), 1, "sensed: this place's tries start again")
-    o.block(sensed, cmds=["track dinger"]); o.lua("FIRE_ROAM()")
-    assert o.ev("sbo.roam == nil"), "sensed, no way to it: stopped here"
-    eq(o.rows("SELECT label, tries, sensed FROM roam_checks WHERE sensed > 0"), [{"label": "Renn", "tries": 2, "sensed": 2}], "Renn sensed")
-    o.lua('gmcp.room.info.num = "17999999"; sbo.mapRoom = 17999999; sbo.command("roam dinger in Sigil Underground")')
-    eq(sorted(o.ev("trips[#trips].targets").values()), [600], "where it was sensed goes first")
+    eq(o.ev("sbo.busyWhy()"), "tracking (sbo roam)", "Oven's own errands (where is) wait while it tracks")
+    o.block(["You are not able to discern where that may be, from here.", "<10hp 10sp 10st>"], cmds=["where is healer"])
+    assert o.ev("sbo.roam ~= nil and sbo.roam.phase == 'track'"), "where is's reply isn't track's"
+    o.block(["You can't seem to find a trail.", "You are not able to discern where that may be, from here.", "<10hp>"],
+            cmds=["track dinger", "where is lockers"])
+    o.lua("FIRE_ROAM()")
+    assert o.ev("sbo.roam ~= nil"), "a block shared with another command: one more try, not a stop"
     o.lua("sbo.roamStop(); trips[#trips].arrived = nil")
-    o.lua('sbo.dbx("DELETE FROM roam_checks WHERE sensed > 0")')
     o.lua('gmcp.room.info.num = "17999999"; sbo.mapRoom = 17999999; sbo.command("roam dinger in Sigil Underground")')
     o.lua("ARRIVE(700); FIRE_ROAM()")
     o.block(["You sense a trail to the east.", "<10hp 10sp 10st>"], cmds=["track dinger"])
