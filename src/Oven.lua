@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.355"
+M.version = "1.99.356"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -14692,7 +14692,7 @@ function M.busyWhy(promptLine)
   if M.running then return "running (" .. tostring(M.running.name) .. ")" end
   if M.cap then return "reading a reply (" .. tostring(M.cap.kind) .. ")" end
   if M.buffRun then return "putting on buffs" end
-  if M.roam and M.roam.phase ~= "walk" then return "tracking (sbo roam)" end
+  if M.roam and (M.roam.phase == "track" or M.roam.phase == "wait") then return "tracking (sbo roam)" end
   if M.learning or M.learnQueue then return "looking at items" end
   if M.quietNext then return "waiting for a quiet reply" end
   if M.fighting() then return "fighting" end
@@ -27127,7 +27127,8 @@ function M.goResume()
       M.finishRoute("Arrived")
       return say("you're already there")
     end
-    return M.goTo(last.targets or last.target, nil, nil, last.goalName, false, last.gateSite and {gateSite = true})
+    local memo = (last.gateSite or last.stayOn) and { gateSite = last.gateSite, stayOn = last.stayOn } or nil
+    return M.goTo(last.targets or last.target, nil, nil, last.goalName, false, memo)
   end
   return M.mapRun(last.query, true)
 end
@@ -27246,7 +27247,8 @@ function M.tripStart(targets, approval, preview, arrived, goalName, plan)
     M.trip.rest = { legs = plan.legs, at = plan.legs[1] and plan.legs[1].from, cost = plan.cost, gold = plan.gold, mapped = plan.mapped }
   end
   M.lastRoute = { target = M.trip.manualGoal or targets[1], route = preview or {}, done = M.trip.routeDone,
-    goalName = goalName, targets = goalName and not M.trip.manualGoal and targets or nil, gateSite = plan and plan.gateSite }
+    goalName = goalName, targets = goalName and not M.trip.manualGoal and targets or nil, gateSite = plan and plan.gateSite,
+    stayOn = plan and plan.stayOn }
   pcall(M.worldOnRoom, true)
   if preview then pcall(M.drawTripPanel, M.trip, true) end
   M.tripContinue()
@@ -32910,6 +32912,40 @@ function M.roamTries()
   return (n and n >= 1) and math.floor(n) or M.ROAM_TRIES
 end
 
+-- A roaming NPC stays put until a reset (the user: every 6-12 hours, a reboot or crash, or a sale): a place
+-- checked since the last one is skipped, and a sighting since then is where it still is.
+M.ROAM_RESET_HOURS = 6
+function M.roamResetHours()
+  local n = tonumber(M.cfg.roamResetHours)
+  return (n and n > 0) and n or M.ROAM_RESET_HOURS
+end
+-- the game's boot, from help sysinfo ("System Time: …" and "Boot Time: …", the game's clock): as your clock's time
+local MONTHS = { Jan = 1, Feb = 2, Mar = 3, Apr = 4, May = 5, Jun = 6, Jul = 7, Aug = 8, Sep = 9, Oct = 10, Nov = 11, Dec = 12 }
+local function gameClock(text)
+  local mon, d, h, mi, sec, y = tostring(text):match("^%a+%s+(%a+)%s+(%d+)%s+(%d+):(%d+):(%d+)%s+(%d+)")
+  if not MONTHS[mon or ""] then return nil end
+  return os.time({ year = tonumber(y), month = MONTHS[mon], day = tonumber(d), hour = tonumber(h), min = tonumber(mi), sec = tonumber(sec) })
+end
+function M.roamBootLines(lines)
+  local sys, boot
+  for _, l in ipairs(lines or {}) do
+    local v = l:match("^%s*System Time:%s*(.-)%s*$")
+    if v then sys = gameClock(v) end
+    v = l:match("^%s*Boot Time:%s*(.-)%s*$")
+    if v then boot = gameClock(v) end
+  end
+  if not (sys and boot) then return false end
+  local at = os.time() - (sys - boot)
+  -- (the same boot read again: within a minute - no save)
+  if not M.cfg.gameBootAt or math.abs(M.cfg.gameBootAt - at) > 60 then M.cfg.gameBootAt = at; M.saveSettings() end
+  M.gameBootReadAt = os.time()
+  return true
+end
+-- since when checks count: the last reset Oven can know of
+function M.roamSince()
+  return math.max(os.time() - math.floor(M.roamResetHours() * 3600), tonumber(M.cfg.gameBootAt) or 0)
+end
+
 -- a place's key and name, for a room (rooms of a place Oven can't name yet: by the room)
 local function roamPlace(room)
   local key = M.placeKey(room)
@@ -33020,6 +33056,10 @@ end
 roamGo = function(R)
   if M.roam ~= R then return end
   local group = roamNextGroup(R)
+  -- (seen since the last reset: straight to that room first)
+  local first = R.first
+  R.first = nil
+  if first then group = { first.place } end
   if #group == 0 then
     local n = 0
     for _ in pairs(R.done) do n = n + 1 end
@@ -33038,10 +33078,13 @@ roamGo = function(R)
     end
   end
   local targets, of = {}, {}
-  for _, p in ipairs(group) do
-    for _, room in ipairs(p.rooms) do targets[#targets + 1] = room; of[room] = p end
+  if first then targets[1], of[first.room] = first.room, first.place
+  else
+    for _, p in ipairs(group) do
+      for _, room in ipairs(p.rooms) do targets[#targets + 1] = room; of[room] = p end
+    end
   end
-  R.phase, R.walkAt, R.idle = "walk", now(), 0
+  R.phase, R.walkAt, R.idle, R.group = "walk", now(), 0, group
   local function arrived(room)
     if M.roam ~= R or R.arrived ~= arrived then return end
     R.arrived = nil
@@ -33053,7 +33096,7 @@ roamGo = function(R)
       for _, q in ipairs(group) do if q.key == key then p = q end end
     end
     if not p then return M.roamStop("roam stopped: the walk ended outside the places left") end
-    R.place, R.tries = p, 0
+    R.place, R.tries, R.replans, R.rested = p, 0, 0, nil
     say("roam: tracking " .. R.word .. " in " .. p.label)
     R.timer = tempTimer(0.5, function() roamTrack(R) end)
   end
@@ -33067,10 +33110,36 @@ end
 
 -- the walks: the first trip is yours to take (y); the run's own next ones are taken for you. A walk that
 -- stops (sbo stop, a refusal) stops the run.
+local ROAM_PAUSE_MAX = 30 * 60
 local function roamWatch(R)
   if M.roam ~= R then return end
   R.watch = tempTimer(1, function() roamWatch(R) end)
+  if R.phase == "paused" then
+    if now() - R.pausedAt > ROAM_PAUSE_MAX then return M.roamStop("roam stopped: paused for 30 minutes") end
+    if M.trip or M.goAsk or M.walk or M.dirWalk or M.travel or M.running or M.routeJob or M.stResting then return end
+    -- (you got there - sbo go resume, or on foot: on with the run)
+    local here = M.currentRoom()
+    local key = here and roamPlace(here)
+    for _, p in ipairs(R.group or {}) do
+      if p.key == key and not R.done[p.key] then
+        R.phase, R.arrived, R.place, R.tries = "wait", nil, p, 0
+        say("roam: on again · tracking " .. R.word .. " in " .. p.label)
+        R.timer = tempTimer(0.5, function() roamTrack(R) end)
+        return
+      end
+    end
+    -- (the walk never got going - its planning dropped as you were moved (a lava sweep), a hiccup: planned
+    -- again from here, twice at most; not after resting for stamina - that's yours to sort out)
+    if not R.rested and (R.replans or 0) < 2 and now() - R.pausedAt >= 3 then
+      R.replans = (R.replans or 0) + 1
+      say("roam: planning the walk again from here")
+      R.phase = "wait"
+      return roamGo(R)
+    end
+    return
+  end
   if R.phase ~= "walk" or not R.arrived then return end
+  if M.stResting then R.rested = true end
   if M.trip and M.trip.arrived == R.arrived then R.approved, R.idle = true, 0; return end
   if M.goAsk and M.goAsk.arrived == R.arrived then
     R.idle = 0
@@ -33081,10 +33150,15 @@ local function roamWatch(R)
   end
   if M.routeJob or M.walk or M.dirWalk or M.travel or M.running then R.idle = 0; return end
   R.idle = (R.idle or 0) + 1
-  if R.idle >= 4 then M.roamStop("roam stopped: the walk stopped") end
+  if R.idle >= 4 then
+    -- (out of stamina, a refusal…: paused - the walk picked up again, or a place reached, carries on)
+    R.phase, R.pausedAt = "paused", now()
+    say("roam paused: the walk stopped · sbo go resume (or walk into " .. (R.group and #R.group == 1 and R.group[1].label or "one of the places")
+      .. ") and the run carries on · sbo stop ends it")
+  end
 end
 
-function M.roamStart(word, mapName)
+function M.roamStart(word, mapName, all, booted)
   word = trim(word or ""):lower()
   if word == "" then return say("sbo roam {name} [in {map}]: track a roaming NPC through every place on a map") end
   if not M.mayAutoSend() then return end
@@ -33096,20 +33170,57 @@ function M.roamStart(word, mapName)
   end
   local places = M.roamPlaces(map)
   if #places == 0 then return say("Oven knows no way into any place on " .. map .. " yet - walk into them once") end
+  -- (the game's boot first, once in a while: a reboot since is a reset)
+  if not booted and (not M.gameBootReadAt or os.time() - M.gameBootReadAt > 15 * 60) and M.inGame(M.lastStatusPrompt) then
+    M.gameBootReadAt = os.time()
+    return M.quietly("help sysinfo", "help", function(lines)
+      pcall(M.roamBootLines, lines)
+      M.roamStart(word, mapName, all, true)
+    end)
+  end
   M.roamStop()
   local R = { word = word, map = map, places = places, done = {}, seenIn = {}, started = now(), checks = 0 }
   -- (where it's been seen: first)
   for _, r in ipairs(M.dbRows("SELECT place, COUNT(*) AS n FROM roam_sightings WHERE name = %s GROUP BY place", word)) do
     R.seenIn[r.place] = tonumber(r.n) or 0
   end
+  local since, skipped = M.roamSince(), 0
+  local byKey = {}
+  for _, p in ipairs(places) do byKey[p.key] = p end
+  local seen = M.dbRow("SELECT room, place, t FROM roam_sightings WHERE name = %s ORDER BY t DESC LIMIT 1", word)
+  if seen and tonumber(seen.t) >= since and byKey[seen.place] then
+    R.first = { room = tonumber(seen.room), place = byKey[seen.place] }
+  end
+  if not all then
+    -- (checked in full since the last reset, not found: skipped)
+    for _, r in ipairs(M.dbRows([[SELECT place FROM roam_checks WHERE name = %s AND t >= %s AND found = 0 AND tries >= %s
+        GROUP BY place]], word, since, M.roamTries())) do
+      if byKey[r.place] and not R.done[r.place] and not (R.first and R.first.place.key == r.place) then
+        R.done[r.place], skipped = true, skipped + 1
+      end
+    end
+    if skipped >= #places and not R.first then
+      return say(string.format("roam: all %d places on %s were checked since %s · sbo roam %s all checks them again",
+        #places, map, os.date("%a %H:%M", since), word))
+    end
+  end
   M.roam = R
   M.cfg.roamNames = M.cfg.roamNames or {}
   if not M.cfg.roamNames[word] then M.cfg.roamNames[word] = true; M.saveSettings() end
-  say(string.format("roam: %s in %d places on %s · %d tries of track each (roam.tries) · sbo stop ends it",
-    word, #places, map, M.roamTries()))
+  say(string.format("roam: %s in %d places on %s%s · %d tries of track each (roam.tries) · sbo stop ends it",
+    word, #places - skipped, map, skipped > 0 and string.format(" (%d checked since %s skipped)", skipped, os.date("%a %H:%M", since)) or "",
+    M.roamTries()))
+  if R.first then say("roam: seen since then in " .. R.first.place.label .. " (#" .. R.first.room .. ") - there first") end
   roamWatch(R)
   roamGo(R)
 end
+
+-- the game's boot time, whenever help sysinfo is read (by you, or a run)
+M.addBlockReader("game_boot", "*", function(b)
+  for _, l in ipairs(b.lines or {}) do
+    if l:find("Boot Time:", 1, true) then return M.roamBootLines(b.lines) end
+  end
+end)
 
 -- track's reply
 M.addBlockReader("roam_track", "*", function(b)
@@ -33222,6 +33333,9 @@ function M.roamShow(word)
     end
   end
   out[#out + 1] = {}
+  local boot = tonumber(M.cfg.gameBootAt)
+  out[#out + 1] = { { C.dim, string.format("checks since %s count (the last %s h%s) · roam.reset", os.date("%a %H:%M", M.roamSince()),
+    tostring(M.roamResetHours()), boot and (", game booted " .. os.date("%a %d %b %H:%M", boot)) or "") } }
   out[#out + 1] = { { C.dim, "sbo roam {name} [in {map}] starts a run · sbo roam stop ends it · sbo dinger: Dingereal in the Sigil Underground" } }
   M.viewOut(out, {})
 end
@@ -33235,12 +33349,15 @@ function M.roamCommand(r)
     if not M.roamStop("roam stopped") then say("no roam run going") end
     return
   end
+  -- (all: every place, the ones checked since the last reset too)
+  local all = false
+  if r:lower():match("%s+all$") then all, r = true, r:gsub("%s+[Aa][Ll][Ll]$", "") end
   local word, map = r:match("^(%S+)%s+in%s+(.+)$")
   if not word then
-    if rest ~= "" then return say("sbo roam {name} [in {map}] - one word for the name, as track takes it") end
-    word = first
+    if r:find("%s") then return say("sbo roam {name} [in {map}] [all] - one word for the name, as track takes it") end
+    word = r
   end
-  return M.roamStart(word, map)
+  return M.roamStart(word, map, all)
 end
 
 end
@@ -33289,10 +33406,10 @@ M.CMDS = {
   { name = "buff", min = 2, args = "[{group}|{name}|list|stop]", desc = "put on your buffs, from your lists in the Oven buffs script",
     run = function(r) return M.buff(r) end },
   { name = "wait", args = "<mob> <command>", desc = "wait for a mob in this room, then run a command once", run = M.startMobWait },
-  { name = "roam", args = "[{name} [in {map}]|list [{name}]|stop]", desc = "track a roaming NPC through every place on a map; none: what's been learned",
+  { name = "roam", args = "[{name} [in {map}] [all]|list [{name}]|stop]", desc = "track a roaming NPC through every place on a map; none: what's been learned",
     run = function(r) return M.roamCommand(r) end },
-  { name = "dinger", min = 2, args = "", desc = "track Dingereal the Sage through the Sigil Underground (sbo roam dinger in Sigil Underground)",
-    run = function() return M.roamCommand("dinger in Sigil Underground") end },
+  { name = "dinger", min = 2, args = "[all]", desc = "track Dingereal the Sage through the Sigil Underground (sbo roam dinger in Sigil Underground)",
+    run = function(r) return M.roamCommand("dinger in Sigil Underground" .. ((r or ""):lower():match("all") and " all" or "")) end },
   { name = "loot", args = "corpse", desc = "take a corpse's contents one item at a time (loot history is under log loot)",
     run = function(r) if r:lower() == "corpse" then return M.startCorpseLoot() end; return M.oldCommand("loot", "loot " .. r, r) end },
   { name = "limbo", desc = "find the down exit in Limbo Maze and accept the hermit's offer", run = function() return M.startLimbo() end },
@@ -34446,6 +34563,12 @@ M.SETTINGS = {
   { "go.stamina.run", "Travel", "number", function() return M.stCostText("run") end, function(v) M.stCostSet("run", v) end, "running" },
   { "go.stamina.walklev", "Travel", "number", function() return M.stCostText("walk+lev") end, function(v) M.stCostSet("walk+lev", v) end, "walking, levitating" },
   { "go.stamina.runlev", "Travel", "number", function() return M.stCostText("run+lev") end, function(v) M.stCostSet("run+lev", v) end, "running, levitating" },
+  { "roam.reset", "Travel", "number", function() return tostring(M.roamResetHours()) end,
+    function(v)
+      local n = tonumber(v)
+      if not n or n <= 0 or n > 240 then return say("roam.reset: hours a roaming NPC stays put (default " .. M.ROAM_RESET_HOURS .. ")") end
+      M.cfg.roamResetHours = n; M.saveSettings()
+    end, "hours a roaming NPC stays put: places checked since are skipped (sbo roam)" },
   { "roam.tries", "Travel", "number", function() return tostring(M.roamTries()) end,
     function(v)
       local n = tonumber(v)

@@ -12766,11 +12766,11 @@ def roam_tracks_each_place_and_stops_when_found():
     o.block(fail, cmds=["track dinger"])
     o.lua("FIRE_ROAM()")
     assert o.ev("sbo.roam == nil"), "left the place: stopped"
-    o.lua('gmcp.room.info.num = "600"; sbo.mapRoom = 600; sbo.command("roam dinger in Sigil Underground")')
+    o.lua('gmcp.room.info.num = "600"; sbo.mapRoom = 600; sbo.command("roam dinger in Sigil Underground all")')
     eq(o.ev("sent[#sent]"), "track dinger", "already in a place: tracks there first")
     o.lua('sbo.roamStop()')
 
-    o.lua('gmcp.room.info.num = "17999999"; sbo.mapRoom = 17999999; sbo.command("roam dinger in Sigil Underground")')
+    o.lua('gmcp.room.info.num = "17999999"; sbo.mapRoom = 17999999; sbo.command("roam dinger in Sigil Underground all")')
     o.lua("ARRIVE(600); FIRE_ROAM()")
     eq(o.ev("sbo.busyWhy()"), "tracking (sbo roam)", "Oven's own errands (where is) wait while it tracks")
     o.block(["You are not able to discern where that may be, from here.", "<10hp 10sp 10st>"], cmds=["where is healer"])
@@ -12780,13 +12780,13 @@ def roam_tracks_each_place_and_stops_when_found():
     o.lua("FIRE_ROAM()")
     assert o.ev("sbo.roam ~= nil"), "a block shared with another command: one more try, not a stop"
     o.lua("sbo.roamStop(); trips[#trips].arrived = nil")
-    o.lua('gmcp.room.info.num = "17999999"; sbo.mapRoom = 17999999; sbo.command("roam dinger in Sigil Underground")')
+    o.lua('gmcp.room.info.num = "17999999"; sbo.mapRoom = 17999999; sbo.command("roam dinger in Sigil Underground all")')
     o.lua("ARRIVE(700); FIRE_ROAM()")
     o.block(["You sense a trail to the east.", "<10hp 10sp 10st>"], cmds=["track dinger"])
     assert o.ev("sbo.roam == nil"), "an unknown reply stops the run"
     eq(o.rows("SELECT label, found FROM roam_checks WHERE found = 1"), [{"label": "Vaatt", "found": 1}])
 
-    o.lua('sbo.command("roam dinger in Sigil Underground")')
+    o.lua('sbo.command("roam dinger in Sigil Underground all")')
     view = ["A dim cave", "(--------------------)", "", "  Water drips here.  "]
     o.lua('gmcp.room.info.num = "500"; gmcp.room.info.name = "A dim cave"; sbo.mapRoom = 500')
     kinds = o.block(view + ["[Shop] Dingereal the Sage hums to himself.", "<10hp 10sp 10st>"], cmds=["look"])
@@ -12794,8 +12794,11 @@ def roam_tracks_each_place_and_stops_when_found():
     assert o.ev("sbo.roam == nil"), "seen: stopped"
     seen = o.rows("SELECT name, room, label, map FROM roam_sightings")
     eq(seen, [{"name": "dinger", "room": 500, "label": "Goblam", "map": "Sigil Underground"}], "sighting kept")
-    o.lua('gmcp.room.info.num = "17999999"; sbo.mapRoom = 17999999; sbo.command("roam dinger in Sigil Underground")')
-    eq(o.ev("#trips[#trips].targets"), 2, "the place it was seen in goes first")
+    o.lua('gmcp.room.info.num = "17999999"; sbo.mapRoom = 17999999; sbo.command("roam dinger in Sigil Underground all")')
+    eq(list(o.ev("trips[#trips].targets").values()), [500], "seen since the last reset: straight to that room")
+    o.lua("sbo.roamStop(); sbo.dbx('UPDATE roam_sightings SET t = t - 7 * 3600')")
+    o.lua('sbo.command("roam dinger in Sigil Underground all")')
+    eq(o.ev("#trips[#trips].targets"), 2, "seen before the last reset: its place goes first")
     o.lua('sbo.command("stop")')
     assert o.ev("sbo.roam == nil"), "sbo stop ends it"
 
@@ -12810,7 +12813,7 @@ def roam_tracks_each_place_and_stops_when_found():
       end
       function WATCH() local id = sbo.roam.watch; local f = timers[id][2]; timers[id] = nil; f() end
       gmcp.room.info.num = "17999999"; sbo.mapRoom = 17999999
-      sbo.command("roam dinger in Sigil Underground")
+      sbo.command("roam dinger in Sigil Underground all")
       WATCH()
     """)
     eq(o.ev("#answers"), 0, "the first trip waits for your y")
@@ -12825,7 +12828,37 @@ def roam_tracks_each_place_and_stops_when_found():
       answers = {}; WATCH()""")
     eq(o.ev("#answers"), 0, "a way that recalls is never taken for you")
     o.lua("sbo.goAsk = nil; WATCH(); WATCH(); WATCH(); WATCH()")
-    assert o.ev("sbo.roam == nil"), "a walk that stopped ends the run"
+    eq(o.ev("sbo.roam.phase"), "paused", "a walk that stopped pauses the run")
+    o.lua("sbo.roam.pausedAt = sbo.roam.pausedAt - 5; n = #trips; WATCH()")
+    eq(o.ev("#trips - n"), 1, "a walk that never got going is planned again")
+    o.lua("sbo.goAsk = nil; WATCH(); WATCH(); WATCH(); WATCH(); sbo.roam.pausedAt = sbo.roam.pausedAt - 5; WATCH()")
+    o.lua("sbo.goAsk = nil; WATCH(); WATCH(); WATCH(); WATCH(); sbo.roam.pausedAt = sbo.roam.pausedAt - 5; n = #trips; WATCH()")
+    eq(o.ev("#trips - n"), 0, "twice at most")
+    eq(o.ev("sbo.roam.phase"), "paused", "then it waits for you")
+    eq(o.ev("sbo.busyWhy()"), "not in the game (status or prompt)", "paused: not busy (sbo go resume works)")
+    o.lua('gmcp.room.info.num = "700"; sbo.mapRoom = 700; sent = {}; WATCH(); FIRE_ROAM()')
+    eq(o.ev("sent[1]"), "track dinger", "there by sbo go resume or on foot: the run carries on")
+    o.lua("sbo.roamStop()")
+
+    # the last reset: places checked since are skipped; all checks them again; the game's boot is a reset
+    o.lua("""
+      sbo.dbx("DELETE FROM roam_checks"); sbo.dbx("DELETE FROM roam_sightings")
+      gmcp.room.info.num = "17999999"; sbo.mapRoom = 17999999
+      for _, place in ipairs({ "zone:Goblam", "zone:Renn", "zone:Vaatt" }) do
+        sbo.dbx("INSERT INTO roam_checks (name, place, label, room, tries, found, t) VALUES ('dinger', %s, 'x', 1, 2, 0, %s)", place, os.time() - 3600)
+      end
+      sbo.command("roam dinger in Sigil Underground")
+    """)
+    assert o.ev("sbo.roam == nil"), "every place checked since the reset: nothing to do"
+    o.lua('sbo.command("roam dinger in Sigil Underground all")')
+    eq(o.ev("#trips[#trips].targets"), 4, "all: every place")
+    o.lua("sbo.roamStop()")
+    o.block(["Adventurers Online: 46", "System Time: Thu Dec 24 17:12:46 2026", "Boot Time: Thu Dec 24 16:42:46 2026", "<1hp>"],
+            cmds=["help sysinfo"])
+    eq(o.ev("math.floor((os.time() - sbo.cfg.gameBootAt) / 60 + 0.5)"), 30, "booted half an hour ago (the game's clock)")
+    o.lua('sbo.command("roam dinger in Sigil Underground")')
+    eq(o.ev("#trips[#trips].targets"), 4, "a reboot since the checks: every place again")
+    o.lua("sbo.roamStop()")
     o.lua('sbo.command("roam")')
 
 
