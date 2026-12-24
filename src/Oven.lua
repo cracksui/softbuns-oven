@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.354"
+M.version = "1.99.355"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -23917,6 +23917,23 @@ function M.callTripPlanner(here, targets, used, trace, memo)
   return ok, reason or plan
 end
 
+-- a trip that must stay on one map (sbo roam's): no recall, worldgates, rides or clan hall, and no leg to a room
+-- known to be on another map
+M.STAY_ON_USED = { noGates = true, recall = true, defaultrecall = true, clan = true }
+function M.legLeavesMap(leg, map)
+  local k = leg.kind
+  if k == "recall" or k == "defaultrecall" or k == "clan" or k == "gate" or k == "ride" or leg.link then return true end
+  for _, room in ipairs({ leg.from, leg.to }) do
+    local p = room and M.worldPos(room)
+    if p and p.map and p.map ~= map then return true end
+  end
+  return false
+end
+function M.planLeavesMap(plan, map)
+  for _, leg in ipairs(plan and plan.legs or {}) do if M.legLeavesMap(leg, map) then return true end end
+  return false
+end
+
 function M.goTo(id, arrived, onNoRoute, goalName, preferNearbyWalk, memo)
   M.clearMarkedRoute(true)
   return M.withPathMemo(M.goToNow, id, arrived, onNoRoute, goalName, preferNearbyWalk, memo)
@@ -23944,7 +23961,12 @@ M.manualApproaches = {
 
 function M.goToInner(targets, arrived, onNoRoute, goalName, preferNearbyWalk, memo)
   local gateSite = memo and memo.gateSite
-  local noGates, gateChecked, recallAsked = gateSite or M.goNoGates, M.goGateChecked, M.goRecallAsked
+  local stayOn = memo and memo.stayOn
+  local noGates, gateChecked, recallAsked = gateSite or stayOn or M.goNoGates, M.goGateChecked, M.goRecallAsked
+  -- (what the planner may not use: a stay-on-the-map trip's, or none)
+  local avoid = {}
+  if stayOn then for key, value in pairs(M.STAY_ON_USED) do avoid[key] = value end end
+  if noGates then avoid.noGates = true end
   if type(targets) ~= "table" then targets = { targets } end
   local here = M.mapRoom or M.currentRoom()
   if not here then
@@ -23952,7 +23974,7 @@ function M.goToInner(targets, arrived, onNoRoute, goalName, preferNearbyWalk, me
     if arrived then arrived() end
     return say("Oven doesn't know where you are yet - move one room first")
   end
-  if not memo or memo.here ~= here then memo = {here = here, gateSite = gateSite} end
+  if not memo or memo.here ~= here then memo = {here = here, gateSite = gateSite, stayOn = stayOn} end
   if M.goAsk and M.goAsk.resume then M.finishRoute("Stopped") end
   M.goAsk = nil
   local plan, fallback
@@ -23964,12 +23986,16 @@ function M.goToInner(targets, arrived, onNoRoute, goalName, preferNearbyWalk, me
     for first = 1, #targets, batchSize do
       local batch = {}
       for i = first, math.min(first + batchSize - 1, #targets) do batch[#batch + 1] = targets[i] end
-      local ok, result = M.callTripPlanner(here, batch, noGates and { noGates = true } or {}, trace, memo)
+      local ok, result = M.callTripPlanner(here, batch, avoid, trace, memo)
       if not ok then
         trace[#trace + 1] = "planner error: " .. tostring(result)
         M.recordRouteFailure(here, targets, trace)
         if arrived then arrived() end
         return say("couldn't plan the trip: " .. tostring(result))
+      end
+      if result and stayOn and M.planLeavesMap(result, stayOn) then
+        trace[#trace + 1] = "the way leaves " .. stayOn
+        result = nil
       end
       if result then
         if not gold or (result.gold or 0) <= gold then plan = result; break end
@@ -23980,7 +24006,7 @@ function M.goToInner(targets, arrived, onNoRoute, goalName, preferNearbyWalk, me
   plan = plan or fallback
   local function nm(id) return (roomExists(id) and getRoomName(id)) or ("#" .. tostring(id)) end
   -- (no way, or more than a walk here - below: where recall goes from here, first)
-  if not plan and M.recallToAsk({}) and not recallAsked then
+  if not plan and M.recallToAsk(avoid) and not recallAsked then
     M.goRecallAsked = true
     return M.recallRefresh(function() M.goToNow(targets, arrived, onNoRoute, goalName, preferNearbyWalk, memo); M.goRecallAsked = nil end)
   end
@@ -23994,12 +24020,14 @@ function M.goToInner(targets, arrived, onNoRoute, goalName, preferNearbyWalk, me
     return M.worldgateRefresh(function() M.goToNow(targets, arrived, onNoRoute, goalName, preferNearbyWalk, memo); M.goGateChecked = nil end)
   end
   if not plan and M.routeJob and not gateSite then
-    local ok, approach = M.callTripPlanner(here, targets, {barriers = true, noGates = noGates}, trace, memo)
-    if ok then plan = approach end
+    local used = {barriers = true}
+    for key, value in pairs(avoid) do used[key] = value end
+    local ok, approach = M.callTripPlanner(here, targets, used, trace, memo)
+    if ok and not (stayOn and M.planLeavesMap(approach, stayOn)) then plan = approach end
   end
   local goal = #targets == 1 and tonumber(targets[1])
   local approach = goal and M.manualApproaches[goal]
-  if not plan and approach and roomExists(approach.room) and not gateSite then
+  if not plan and approach and roomExists(approach.room) and not gateSite and not stayOn then
     if here == approach.room then
       M.lastRoute = { target = goal, goalName = goalName, route = { "⚠ " .. approach.warning }, done = {} }
       M.finishRoute("Stopped", "Manual travel required")
@@ -24033,7 +24061,7 @@ function M.goToInner(targets, arrived, onNoRoute, goalName, preferNearbyWalk, me
     if arrived then return arrived(here) end
     return say("you're already there")
   end
-  plan.gateSite = gateSite
+  plan.gateSite, plan.stayOn = gateSite, stayOn
   local target = plan.blockedGoal or plan.legs[#plan.legs].to
   local accepted = { target }
   if goalName then
@@ -24061,7 +24089,7 @@ function M.goToInner(targets, arrived, onNoRoute, goalName, preferNearbyWalk, me
     return M.tripStart(accepted, M.tripApproval(plan), nil, arrived, goalName, plan)
   end
   -- more than a walk here: where recall goes from here, first (recall list), then planned again
-  if not plan.blockedGoal and M.recallToAsk({}) and not recallAsked then
+  if not plan.blockedGoal and M.recallToAsk(avoid) and not recallAsked then
     M.goRecallAsked = true
     return M.recallRefresh(function() M.goToNow(targets, arrived, onNoRoute, goalName, preferNearbyWalk, memo); M.goRecallAsked = nil end)
   end
@@ -27211,6 +27239,10 @@ function M.tripStart(targets, approval, preview, arrived, goalName, plan)
     arrived = arrived, started = now(), goalName = goalName, manualGoal = plan and plan.manualGoal }
   if plan then
     if plan.gateSite then M.trip.used.noGates = true end
+    if plan.stayOn then
+      M.trip.stayOn = plan.stayOn
+      for key, value in pairs(M.STAY_ON_USED) do M.trip.used[key] = value end
+    end
     M.trip.rest = { legs = plan.legs, at = plan.legs[1] and plan.legs[1].from, cost = plan.cost, gold = plan.gold, mapped = plan.mapped }
   end
   M.lastRoute = { target = M.trip.manualGoal or targets[1], route = preview or {}, done = M.trip.routeDone,
@@ -27308,6 +27340,11 @@ function M.tripContinueInner()
     return M.notifyWalk(T.runInterrupted and "stopped: the run was cut short and there's no alternate route from here - sbo go resume"
       or "stopped: no way on from here")
   end
+  if T.stayOn and M.planLeavesMap(plan, T.stayOn) then
+    M.trip = nil
+    return M.notifyWalk("stopped: the way on from here leaves " .. T.stayOn)
+  end
+  if T.stayOn then plan.stayOn = T.stayOn end
   if T.runInterrupted then
     M.trip = nil
     M.finishRoute("Awaiting confirmation", "The game cut the run short.")
@@ -33021,8 +33058,11 @@ roamGo = function(R)
     R.timer = tempTimer(0.5, function() roamTrack(R) end)
   end
   R.arrived = arrived
-  M.goTo(targets, arrived, function() M.roamStop("roam stopped: no known way to any place left on " .. R.map) end,
-    (#group == 1 and group[1].label) or ("the nearest of " .. #group .. " places"))
+  -- (on the map already: the walk stays on it - no recall, gates, rides; from elsewhere the first trip is any way there)
+  local p = here and M.worldPos(here)
+  R.legStayOn = (p and p.map == R.map) and R.map or nil
+  M.goTo(targets, arrived, function() M.roamStop("roam stopped: no way to any place left on " .. R.map .. " without leaving it") end,
+    (#group == 1 and group[1].label) or ("the nearest of " .. #group .. " places"), nil, R.legStayOn and { stayOn = R.legStayOn } or nil)
 end
 
 -- the walks: the first trip is yours to take (y); the run's own next ones are taken for you. A walk that
@@ -33034,7 +33074,9 @@ local function roamWatch(R)
   if M.trip and M.trip.arrived == R.arrived then R.approved, R.idle = true, 0; return end
   if M.goAsk and M.goAsk.arrived == R.arrived then
     R.idle = 0
-    if R.approved then M.goAnswer("y") end
+    -- (taken for you only on the map: anything else is yours to answer)
+    local plan = M.goAsk.plan
+    if R.approved and R.legStayOn and plan and not M.planLeavesMap(plan, R.map) then M.goAnswer("y") end
     return
   end
   if M.routeJob or M.walk or M.dirWalk or M.travel or M.running then R.idle = 0; return end
