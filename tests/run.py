@@ -12877,7 +12877,7 @@ def stay_on_map_trips_never_recall():
       sbo.goTo(500, function() end, function() noRoute = true end, nil, nil, { stayOn = "Sigil Underground" })
     """)
     assert o.ev("noRoute"), "a plan that recalls off the map is no way for a stay-on-map trip"
-    assert o.ev("seen[1].clan and seen[1].noGates and not seen[1].recall"), "recall is allowed at first"
+    assert o.ev("seen[1].clan and seen[1].noGates and seen[1].defaultrecall and not seen[1].recall"), "word of recall is allowed at first, recall never"
     assert o.ev("seen[2].recall and seen[2].defaultrecall"), "recalling off the map: planned again without recall"
     o.lua("""
       sbo.dbx("INSERT INTO room_xy (room, map, x, y, zone) VALUES (235882, 'Sigil Underground', 1, 1, 'Genauras')")
@@ -12888,7 +12888,13 @@ def stay_on_map_trips_never_recall():
       sbo.askTrip = function(...) STARTED = true end
       sbo.goTo(500, function() end, function() noRoute = true end, nil, nil, { stayOn = "Sigil Underground" })
     """)
-    assert o.ev("not noRoute and STARTED and #seen == 1"), "a recall that lands in the Underground is fine"
+    assert o.ev("not noRoute and STARTED and #seen == 1"), "word of recall that lands in the Underground is fine"
+    o.lua("""
+      PLAN = { cost = 1, gold = 0, legs = { { kind = "defaultrecall", from = 17999999, to = 235882 } } }
+      seen, noRoute, STARTED = {}, false, false
+      sbo.goTo(500, function() end, function() noRoute = true end, nil, nil, { stayOn = "Sigil Underground" })
+    """)
+    assert o.ev("noRoute and not STARTED"), "recall (the default point) never, wherever it lands"
     o.lua("sbo.tripStart = TRIPSTART")
     o.lua("""
       PLAN = { cost = 1, gold = 0, legs = { { kind = "walk", from = 17999999, to = 17999998, n = 1 } } }

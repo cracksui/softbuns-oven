@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.358"
+M.version = "1.99.359"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -23917,15 +23917,16 @@ function M.callTripPlanner(here, targets, used, trace, memo)
   return ok, reason or plan
 end
 
--- a trip that must stay on one map (sbo roam's): no worldgates, rides or clan hall, no leg to a room known to be
--- on another map, and a recall only to a room known to be on it (the user: word of recall is fine when it lands
--- in the Sigil Underground). A plan that recalls off the map is planned again without recall.
-M.STAY_ON_USED = { noGates = true, clan = true }
+-- a trip that must stay on one map (sbo roam's): no worldgates, rides, clan hall or plain recall (your default
+-- recall point), no leg to a room known to be on another map, and word of recall (kind "recall", to the nearest
+-- point) only to a room known to be on it - the user: word of recall is fine when it lands in the Sigil
+-- Underground, recall isn't. A plan whose word of recall leaves the map is planned again without it.
+M.STAY_ON_USED = { noGates = true, clan = true, defaultrecall = true }
 M.STAY_ON_NO_RECALL = { recall = true, defaultrecall = true }
 function M.legLeavesMap(leg, map)
   local k = leg.kind
-  if k == "clan" or k == "gate" or k == "ride" or leg.link then return true end
-  if k == "recall" or k == "defaultrecall" then
+  if k == "clan" or k == "gate" or k == "ride" or k == "defaultrecall" or leg.link then return true end
+  if k == "recall" then
     local p = leg.to and M.worldPos(leg.to)
     return not (p and p.map == map)
   end
@@ -24000,7 +24001,7 @@ function M.goToInner(targets, arrived, onNoRoute, goalName, preferNearbyWalk, me
         return say("couldn't plan the trip: " .. tostring(result))
       end
       if ok and result and stayOn and M.planLeavesMap(result, stayOn) and not avoid.recall then
-        trace[#trace + 1] = "the way leaves " .. stayOn .. " - planned again without recall"
+        trace[#trace + 1] = "the way leaves " .. stayOn .. " - planned again without word of recall"
         local again = {}
         for key, value in pairs(avoid) do again[key] = value end
         for key, value in pairs(M.STAY_ON_NO_RECALL) do again[key] = value end
