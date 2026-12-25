@@ -7738,6 +7738,22 @@ def upgrade_favorites_remain_visible_after_equipping_the_item():
 
 
 @test
+def an_empty_slot_counts_as_wearing_nothing():
+    o = Oven()
+    o.lua("""
+      sbo.cfg.char = { total = 234 }
+      sbo.cfg.arLoc = { torso = 52, legs = 30 }
+      sbo.remember({ name = "worn breastplate", type = "armor", worn = "on the body", level = 10, ar = 22 })
+      sbo.remember({ name = "ebony boots", type = "armor", worn = "on the feet", level = 10, ar = 6 })
+      sbo.remember({ name = "bare sandals", type = "armor", worn = "on the feet", level = 10, ar = 0 })
+      sbo.eqNames = { "worn breastplate" }
+      ROWS = {}
+      for _, row in ipairs(sbo.rawUpgradeRows("ar")) do ROWS[#ROWS + 1] = row.item.name .. "|" .. row.old.item.name end
+    """)
+    eq(list(o.ev("ROWS").values()), ["ebony boots|nothing (feet empty)"], "bare feet: boots with AR are an upgrade")
+
+
+@test
 def vendor_upgrades_uses_every_candidate():
     o = Oven()
     o.lua("""

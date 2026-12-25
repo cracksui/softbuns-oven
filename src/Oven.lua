@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.361"
+M.version = "1.99.362"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -30585,6 +30585,12 @@ function M.rawUpgradeRows(metric, stock)
         local it = M.items[saved.name]
         local slot = it and M.upgradeWearSlot(it)
         local old = slot and baselines[slot]
+        -- (nothing worn there - bare feet: anything with AR beats nothing)
+        if not old and metric == "ar" and slot and slot ~= "weapon" and slot ~= "none" then
+          old = { item = { name = "nothing (" .. slot .. " empty)", worn = it.worn, empty = true }, value = 0,
+            armor = { base = 0, modifiers = {}, labels = {} }, location = M.arLocationFor(it.worn), protection = 0 }
+          baselines[slot] = old
+        end
         if old then
           local kind = metric == "damage" and M.weaponKind(it) or nil
           local group = metric == "ar" and slot or kind or "unknown weapon type"
