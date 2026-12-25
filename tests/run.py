@@ -10350,12 +10350,17 @@ def boat_water_is_learned_from_the_mini_map():
     o.lua("""
       sbo.cfg.world = { offsets = { ["Sigil Underground"] = 0 } }
       sbo.worldFileFor = function() return { file = "sigilug.bmp" } end
-      -- a road (x = 5) through a lake: the mini-map around you at 5,5
+      -- a road (x = 5) through a lake: the mini-map around you at 5,5 - deep water (blue) west of the road, the
+      -- shallows (cyan, the same "~") east of it, joined to the deep water at the top row
+      local DEEP, SHALLOW = { 0, 0, 255 }, { 0, 255, 255 }
       local rows = {}
       for y = 0, 8 do
-        local t = ""
-        for x = 1, 9 do t = t .. ((x == 5) and (y == 4 and "@" or "#") or "~") end
-        rows[#rows + 1] = { text = t }
+        local t, cols = "", {}
+        for x = 1, 9 do
+          t = t .. ((x == 5 and y > 0) and (y == 4 and "@" or "#") or "~")
+          cols[x] = (x < 5) and DEEP or SHALLOW
+        end
+        rows[#rows + 1] = { text = t, cols = cols }
       end
       sbo.mmLookNote("Sigil Underground", 5, 5, rows, 0, 2300)
       ROAD = sbo.roadSet[3 * 2300 + 5] == true
@@ -10368,8 +10373,11 @@ def boat_water_is_learned_from_the_mini_map():
     """)
     assert o.ev("ROAD"), "the road is kept"
     assert o.ev("WEST") and o.ev("FAR_WEST"), "the lake the game refused, all of it joined to the step"
-    assert not o.ev("EAST"), "the water across the road isn't joined to it"
+    assert not o.ev("EAST"), "the shallows across the road: another colour of '~', not filled though they touch"
     assert not o.ev("ON_ROAD")
+    assert o.ev("sbo.mmRowLike('      //~~~::~~   ~')"), "a mini-map row with gaps: its colours are read too"
+    assert not o.ev("sbo.mmRowLike('You need a sailing vessel to go there.')")
+    assert not o.ev("sbo.mmRowLike('<3016hp 2257sp 1250st>')")
 
 
 @test

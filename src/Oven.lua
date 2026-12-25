@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.375"
+M.version = "1.99.376"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -16879,7 +16879,8 @@ function M.onLineWork()
   if (M.mmRows or (M.worldHere and M.worldHere.wild)) then
     local runtime = M.routeRuntimeClock()
     local d
-    if M.worldMapRowLike(line) then local okD, dd = pcall(function() selectCurrentLine(); local x = copy2decho(); deselect(); return x end); d = okD and dd or nil end
+    -- (the colours of every row - the gappy ones too: the water and road reader, M.mmLookLine, needs them)
+    if M.worldMapRowLike(line) or (M.mmRowLike and M.mmRowLike(line)) then local okD, dd = pcall(function() selectCurrentLine(); local x = copy2decho(); deselect(); return x end); d = okD and dd or nil end
     pcall(M.worldMapLine, line, d)
     M.routeRuntimeNote("minimap input", runtime)
   end
@@ -20528,7 +20529,7 @@ M.mmLooksNew = {}
 M.vesselSet, M.roadSet = {}, {}
 -- (a mini-map row, gaps and all: not the game's sentences - words with spaces or punctuation between - nor a
 -- prompt, nor one word)
-local function mmRowLike(t)
+function M.mmRowLike(t)
   local s = t:gsub("%s+$", "")
   if #s == 0 or #s > 60 or not s:find("%S") then return false end
   if s:find("[<>%[%]%(%)%d]") or s:find("%a%a+[%s,;:'!?]+%a") or s:match("^%s*%a+[%.!?]?$") then return false end
@@ -20539,7 +20540,7 @@ function M.mmLookLine(l, decho)
   if not (h and h.wild) then M.mmAll = nil; return end
   local e = M.worldFileFor(h.map)
   if not (e and e.file == M.ROCK_BASE) then return end
-  if mmRowLike(l) then
+  if M.mmRowLike(l) then
     local cols
     if decho then
       cols = {}
@@ -20570,8 +20571,12 @@ function M.mmLookNote(map, x, y, rows, offset, w)
         local px, py = x + c - ac, y + r - ar
         if px >= 0 and py >= 0 and px < w then
           local room = offset + py * w + px
-          local look = ch
-          if M.mmLooks[room] ~= look then
+          -- (its colour too: the game draws shallow water you walk in and deep water that needs a vessel both
+          -- as "~" - only the colour tells them apart. One drawn without a colour doesn't replace one with.)
+          local col = R.cols and R.cols[c]
+          local look = type(col) == "table" and (ch .. " " .. col[1] .. "," .. col[2] .. "," .. col[3]) or ch
+          local known = M.mmLooks[room]
+          if known ~= look and not (look == ch and known and known:sub(1, 1) == ch) then
             M.mmLooks[room], M.mmLooksNew[room] = look, look
             n = n + 1
           end
@@ -20622,7 +20627,7 @@ function M.mmLookOf(room)
   end)
   return ok and r and r.look or nil
 end
--- once: the recordings' mini-maps (their colours: the @fg lines before each row) and their vessel refusals
+-- once: the recordings' mini-maps (symbols only) and their vessel refusals
 function M.mmLookImport()
   M.cfg.world = M.cfg.world or {}
   if M.cfg.world.mmLookImport1 then return 0 end
@@ -20652,15 +20657,11 @@ function M.mmLookImport()
           local y, x = l:match('%["y"%]=(%d+),%["x"%]=(%d+)')
           local underground = l:find('"Sigil Underground"', 1, true) and l:find('["wilds"]="true"', 1, true)
           here = (underground and x) and { x = tonumber(x), y = tonumber(y) } or nil
-        elseif l:sub(1, 4) == "@fg " then
-          fg = {}
-          for a, b, r, g, bb in l:gmatch("(%d+)%-?(%d*)=(%d+),(%d+),(%d+)") do
-            for c = tonumber(a), tonumber(b ~= "" and b or a) do fg[c] = { tonumber(r), tonumber(g), tonumber(bb) } end
-          end
         elseif l:sub(1, 1) ~= "@" then
-          if here and mmRowLike(l) then
+          if here and M.mmRowLike(l) then
             rows = rows or {}
-            rows[#rows + 1] = { text = l:gsub("%s+$", ""), cols = fg or {} }
+            -- (no colours: a recording keeps one a line, not one a cell - the symbol alone)
+            rows[#rows + 1] = { text = l:gsub("%s+$", "") }
           else
             flush()
             if move and trim(l) == "You need a sailing vessel to go there." then
@@ -20691,7 +20692,9 @@ function M.vesselFlood(room, stood, lookOf)
   lookOf = lookOf or M.mmLookOf
   local w = 2300
   local start = room - offset
-  if lookOf(room) ~= "~" then return { [start] = true } end
+  -- (the water of the refused cell's own colour only - not the shallows beside it you walk in)
+  local look = lookOf(room)
+  if not (look and look:match("^~ %d")) then return { [start] = true } end
   local patch, queue, i = { [start] = true }, { start }, 1
   local sx = start % w
   local sy = (start - sx) / w
@@ -20704,7 +20707,7 @@ function M.vesselFlood(room, stood, lookOf)
     for dy = -1, 1 do for dx = -1, 1 do
       local nc = (cy + dy) * w + cx + dx
       local near = math.max(math.abs(cx + dx - sx), math.abs(cy + dy - sy)) <= M.VESSEL_REACH
-      if near and not patch[nc] and lookOf(offset + nc) == "~" then patch[nc] = true; queue[#queue + 1] = nc end
+      if near and not patch[nc] and lookOf(offset + nc) == look then patch[nc] = true; queue[#queue + 1] = nc end
     end end
   end
   return patch
