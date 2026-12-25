@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.370"
+M.version = "1.99.371"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -13926,6 +13926,11 @@ end
 function M.onSend(_, cmd)
   local own = M.ownCmds and M.ownCmds[cmd]
   pcall(M.stepWatch, cmd)
+  do
+    local word = trim(tostring(cmd or "")):lower()
+    word = M.DIR_SHORT and M.DIR_SHORT[word] or word
+    if M.WILD_STEP and M.WILD_STEP[word] then M.lastMoveSent = { dir = word, from = M.mapRoom } end
+  end
   M.wayAttempt = nil
   M.typedSend = not (own and own > 0)
   if M.recallPending and not M.recallPending.done then M.recallPending = nil end
@@ -16896,7 +16901,11 @@ function M.onLineWork()
   if M.walk and M.walk.clicked and trim(line) == "You cannot move in that direction." then
     M.wrongDir(M.walk.dirs[M.walk.step])
   end
-  if M.trip and trim(line) == "You need a sailing vessel to go there." then M.sailingRefused() end
+  if trim(line) == "You need a sailing vessel to go there." then
+    local move = M.lastMoveSent
+    if move and move.from == M.mapRoom then pcall(M.vesselNote, move.from, move.dir) end
+    if M.trip then M.sailingRefused() end
+  end
   if line:find("The Rune Mayor's ", 1, true) then pcall(M.mayorDestinationLine, line) end
   if M.travel then pcall(M.travelLine, line) end
   if M.recallPending and trim(line) == "Not in NPK." then pcall(M.defaultRecallRefused) end
@@ -18769,8 +18778,14 @@ function M.sigilRockImage(base, mapName)
     return b == 0 and g == 0 and r == 0
   end
   local n = 0
-  for cell in pairs(open) do if isRock(cell) then n = n + 1 else open[cell] = nil end end
-  local key = table.concat({ #rock, #base.data, n, 1 }, ":")
+  local stood = {}
+  for cell in pairs(open) do stood[cell] = true; if isRock(cell) then n = n + 1 else open[cell] = nil end end
+  -- (water needing a sailing vessel - Annwn's cyan, the same as the underwater tunnels you swim: a patch the game
+  -- refused a step into, whole - unless you've been in it - painted as rock too)
+  if not (M.cfg.world or {}).vesselImport1 then pcall(M.vesselImport) end
+  local vessel, nv = M.vesselCells(mapName, w, h, rock, rockOff, rockRow, stood)
+  for cell in pairs(vessel) do open[cell] = nil end
+  local key = table.concat({ #rock, #base.data, n, nv, 2 }, ":")
   local path = dir() .. "/" .. M.ROCK_ROUTE_FILE
   local W = M.cfg.world or {}
   if W.rockRouteKey == key then
@@ -18792,7 +18807,7 @@ function M.sigilRockImage(base, mapName)
     for x = 0, w - 1 do
       local o = r0 + x * 3 + 1
       local b, g, r = rock:byte(o, o + 2)
-      if b == 0 and g == 0 and r == 0 and not open[y * w + x] then
+      if (b == 0 and g == 0 and r == 0 and not open[y * w + x]) or vessel[y * w + x] then
         out[#out + 1] = src:sub(runStart, x * 3)
         out[#out + 1] = black
         runStart = x * 3 + 4
@@ -18809,6 +18824,91 @@ function M.sigilRockImage(base, mapName)
   local out = io.open(path, "wb")
   if out then out:write(data); out:close(); W.rockRouteKey = key; M.cfg.world = W; M.saveSettings() end
   return { data = data, w = w, h = h, row = row, off = off, name = mapName, path = out and path or base.path, rock = true, base = base }
+end
+-- a step the game refused for want of a sailing vessel: the water it went into (Sigil Underground: its patch is
+-- routed round from then on - the map rebuilt next time it's needed)
+function M.vesselNote(room, dir)
+  local step = M.WILD_STEP[dir]
+  local p = room and step and M.isWildRoom(room) and M.worldPos(room)
+  local offset = p and ((M.cfg.world or {}).offsets or {})[p.map]
+  if not offset then return end
+  local e = M.worldFileFor(p.map)
+  local w = (e and e.file == M.ROCK_BASE and M.worldImages[e.file] or {}).w or 2300
+  local target = offset + (p.y + step[2]) * w + (p.x + step[1])
+  pcall(M.dbx, "CREATE TABLE IF NOT EXISTS wild_vessel (room INTEGER PRIMARY KEY, t INTEGER)")
+  local known = M.dbRow("SELECT room FROM wild_vessel WHERE room = %s", target)
+  if known then return end
+  pcall(M.dbx, "INSERT OR REPLACE INTO wild_vessel (room, t) VALUES (%s, %s)", target, os.time())
+  if e and e.file == M.ROCK_BASE then
+    M.worldRouteImages[e.file] = nil
+    M.gridBlockedCache = nil
+    if M.routeSnapshotChanged then M.routeSnapshotChanged() end
+  end
+end
+-- the same from the recordings, once: each "You need a sailing vessel" after a step from a room of the wilds
+function M.vesselImport()
+  M.cfg.world = M.cfg.world or {}
+  M.cfg.world.vesselImport1 = true
+  M.saveSettings()
+  for _, f in ipairs({ "oven_record.old.txt", "oven_record.txt" }) do
+    local fh = io.open(getMudletHomeDir() .. "/" .. f, "r")
+    if fh then
+      local room, dir
+      for l in fh:lines() do
+        if l:sub(1, 6) == "===== " then
+          local cmd = l:match("| cmd=([^|]*)|")
+          cmd = cmd and trim(cmd):lower():match("^([%a]+)")
+          dir = cmd and (M.DIR_SHORT[cmd] or cmd)
+          if dir and not M.WILD_STEP[dir] then dir = nil end
+        elseif l:sub(1, 15) == "@gmcp room.info" then
+          room = tonumber(l:match('%["num"%]="(%d+)"'))
+        elseif dir and room and trim(l) == "You need a sailing vessel to go there." then
+          pcall(M.vesselNote, room, dir)
+        end
+      end
+      fh:close()
+    end
+  end
+end
+M.VESSEL_HEX = { 0, 255, 255 }   -- (Annwn's water: r, g, b)
+function M.vesselCells(mapName, w, h, rock, rockOff, rockRow, stood)
+  local cells, n = {}, 0
+  local offset = ((M.cfg.world or {}).offsets or {})[mapName]
+  if not offset then return cells, n end
+  local okR, rows = pcall(function()
+    M.dbx("CREATE TABLE IF NOT EXISTS wild_vessel (room INTEGER PRIMARY KEY, t INTEGER)")
+    return M.dbRows("SELECT room FROM wild_vessel")
+  end)
+  local function water(cell)
+    local x = cell % w
+    local o = rockOff + (h - 1 - (cell - x) / w) * rockRow + x * 3 + 1
+    local b, g, r = rock:byte(o, o + 2)
+    return r == M.VESSEL_HEX[1] and g == M.VESSEL_HEX[2] and b == M.VESSEL_HEX[3]
+  end
+  for _, row in ipairs(okR and rows or {}) do
+    local start = tonumber(row.room) and tonumber(row.room) - offset
+    if start and start >= 0 and start < w * h and not cells[start] and water(start) then
+      local patch, queue, swum = { [start] = true }, { start }, false
+      local i = 1
+      while queue[i] and #queue < 50000 do
+        local cell = queue[i]; i = i + 1
+        if stood[cell] then swum = true; break end
+        local cx = cell % w
+        local cy = (cell - cx) / w
+        for dy = -1, 1 do for dx = -1, 1 do
+          local nx, ny = cx + dx, cy + dy
+          local nc = ny * w + nx
+          if nx >= 0 and ny >= 0 and nx < w and ny < h and not patch[nc] and water(nc) then
+            patch[nc] = true; queue[#queue + 1] = nc
+          end
+        end end
+      end
+      if not swum then
+        for cell in pairs(patch) do cells[cell] = true; n = n + 1 end
+      end
+    end
+  end
+  return cells, n
 end
 -- the picture routes are planned on: the map's own, but the Sigil Underground's with its rock painted in
 M.worldRouteImages = {}

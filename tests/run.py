@@ -5833,6 +5833,47 @@ def no_rest_is_tried_in_the_sigil_undergrounds_wilds():
 
 
 @test
+def water_that_needs_a_vessel_is_routed_round_but_water_you_swim_isnt():
+    o = Oven()
+    folder = Path(o.home) / "oven_maps"
+    folder.mkdir(exist_ok=True)
+    import struct
+    def bmp(path, w, h, colour_at):
+        row = (w * 3 + 3) // 4 * 4
+        data = bytearray()
+        for y in range(h - 1, -1, -1):
+            line = bytearray()
+            for x in range(w): line += bytes(colour_at(x, y)[::-1])
+            data += line + b"\0" * (row - len(line))
+        head = b"BM" + struct.pack("<IHHI", 54 + len(data), 0, 0, 54) + struct.pack("<IiiHHIIiiII", 40, w, h, 1, 24, 0, len(data), 0, 0, 0, 0)
+        open(path, "wb").write(head + data)
+    # two pools of Annwn's water: x 1-2 (a lake) and x 5-6 (swum in), land between
+    bmp(folder / "sigilug.bmp", 8, 4, lambda x, y: (0x73, 0x3b, 0x71))
+    bmp(folder / "sigilug-annwn-20261023.bmp", 8, 4, lambda x, y: (0, 255, 255) if x in (1, 2, 5, 6) else (128, 128, 128))
+    o.lua("""
+      sbo.cfg.world = { offsets = { ["Sigil Underground"] = 5000 }, terrain = { ["733b71"] = "gravel road" } }
+      sbo.cfg.world.vesselImport1 = true
+      sbo.worldFileFor = function(name) return { file = "sigilug.bmp" } end
+      sbo.isWildRoom = function(id) return id >= 5000 end
+      sbo.worldPos = function(id) return { map = "Sigil Underground", x = (id - 5000) % 8, y = math.floor((id - 5000) / 8) } end
+      sbo.gridBlocked = function() return {} end
+      sbo.dbx("INSERT OR REPLACE INTO wild_blocked (room, dir, t) VALUES (%s, 'n', 1)", 5000 + 1 * 8 + 6)   -- (swum in, at 6,1)
+      local G = sbo.gridCosts("Sigil Underground")
+      BEFORE = G.cost(2 * 8 + 1) ~= nil
+      -- refused: from 3,2 west into the lake
+      sbo.mapRoom = 5000 + 2 * 8 + 3
+      sbo.lastMoveSent = { dir = "w", from = sbo.mapRoom }
+      sbo.vesselNote(sbo.mapRoom, "w")
+      G = sbo.gridCosts("Sigil Underground")
+      LAKE, LAKE_FAR, SWUM, LAND = G.cost(2 * 8 + 2) ~= nil, G.cost(0 * 8 + 1) ~= nil, G.cost(3 * 8 + 5) ~= nil, G.cost(2 * 8 + 4) ~= nil
+    """)
+    assert o.ev("BEFORE"), "water's swum until refused"
+    assert not o.ev("LAKE") and not o.ev("LAKE_FAR"), "the refused pool, all of it, is routed round"
+    assert o.ev("SWUM"), "a pool you've been in stays open"
+    assert o.ev("LAND")
+
+
+@test
 def trip_avoids_deep_water_after_sailing_refusal_and_reuses_recall_check():
     o = Oven()
     o.lua("""
