@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.367"
+M.version = "1.99.368"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -18299,7 +18299,25 @@ function M.dirWalkStep()
   local info = M.gmcpGet and M.gmcpGet("room.info")
   if M.WILD_STEP[d] and type(info) == "table" and tostring(info.wilds) == "true" and tonumber(info.num) == M.mapRoom
       and type(info.exits) == "table" and next(info.exits) and info.exits[d] == nil then
-    return M.wrongDir(d)
+    -- (a wall next to you the plan didn't know of: round it, back onto the path - the trip planned again only when
+    -- there's no way round close by)
+    W.detours = W.detours or 0
+    if M.trip and not (W.barrier or W.expected or W.prepared or W.crossing) and W.detours < 40 then
+      local rest = {}
+      for j = W.i, #W.dirs do rest[#rest + 1] = W.dirs[j] end
+      local ok, round, replaces = pcall(M.wildDetourDirs, M.mapRoom, rest, info.exits)
+      if ok and round then
+        W.detours = W.detours + 1
+        pcall(M.wildExitsNote, info)
+        local dirs = {}
+        for j = 1, W.i - 1 do dirs[#dirs + 1] = W.dirs[j] end
+        for _, r in ipairs(round) do dirs[#dirs + 1] = r end
+        for j = W.i + replaces, #W.dirs do dirs[#dirs + 1] = W.dirs[j] end
+        W.dirs = dirs
+        d = W.dirs[W.i]
+      end
+    end
+    if info.exits[d] == nil then return M.wrongDir(d) end
   end
   if M.trip and W.expected and M.roomOpenOcean(W.expected) then
     return M.stopOceanWalk("sbo go", M.mapRoom, W.expected, d, M.trip.targets)
@@ -23620,6 +23638,9 @@ function M.routeSnapshotPlan(here, targets, used, stats, retried)
   local function option(kind, from, to, cost, seconds, cmd)
     line = line .. "|" .. table.concat({kind, from, to, string.format("%.17g", cost), seconds, 0, 0, cmd or "-"}, " ")
   end
+  for _, bridge in ipairs(used.longBridges or {}) do
+    option("step", bridge.from, bridge.to, bridge.cost, bridge.seconds, M.routeSnapshotHex("oven-wild:" .. table.concat(bridge.dirs, " ")))
+  end
   for _, recall in ipairs(M.recallOptions(here, used)) do
     if not S.recallHubs then return nil, "the Rust worker needs an update for recall routes" end
     local command = recall.kind == "defaultrecall" and
@@ -23762,6 +23783,13 @@ function M.routeSnapshotDecode(reply, S, here, targets, recall, age, noSailing, 
     elseif kind == "Step" or kind == "Portal" then
       leg.kind, leg.cmd = "step", unhex(command)
       if not leg.cmd then return end
+      -- (a long walk through the wilds Oven measured itself: M.longWildBridges)
+      local walked = leg.cmd:match("^oven%-wild:(.+)$")
+      if walked then
+        leg.kind, leg.cmd, leg.dirs, leg.long = "wild", nil, {}, true
+        for d in walked:gmatch("%a+") do leg.dirs[#leg.dirs + 1] = d end
+        leg.n = #leg.dirs
+      end
     elseif kind == "Barrier" and barriers then
       local code, goal = command:match("^(%x+):(%d+)$")
       leg.cmd = unhex(code)
@@ -23901,11 +23929,33 @@ function M.callTripPlanner(here, targets, used, trace, memo)
     if async then
       plan, reason = M.routeSnapshotPlan(here, targets, used, stats)
       ok = not reason
+      -- (no route: the places too far apart in the wilds for the planner's walks - Oven's own long walks between
+      -- them, tried as legs)
+      if ok and not plan and not used.longBridges then
+        local okB, bridges = pcall(M.longWildBridges, here, targets, used)
+        if okB and bridges and #bridges > 0 then
+          local withBridges = {}
+          for key, value in pairs(used) do withBridges[key] = value end
+          withBridges.longBridges = bridges
+          plan, reason = M.routeSnapshotPlan(here, targets, withBridges, stats)
+          ok = not reason
+          if stats then stats.legs[#stats.legs + 1] = string.format("%d long walks through the wilds offered", #bridges) end
+        end
+      end
     else
       ok, reason = false, "the Rust route was requested outside the planning job"
     end
   else
     ok, plan = pcall(M.planTrip, here, targets, used, trace, stats, memo)
+    if ok and not plan and not used.longBridges then
+      local okB, bridges = pcall(M.longWildBridges, here, targets, used)
+      if okB and bridges and #bridges > 0 then
+        local withBridges = {}
+        for key, value in pairs(used) do withBridges[key] = value end
+        withBridges.longBridges = bridges
+        ok, plan = pcall(M.planTrip, here, targets, withBridges, trace, stats, memo)
+      end
+    end
   end
   if stats then
     local detail = string.format("planner %.1f ms · %d A* (%d Rust), %d expanded, %.1f ms · roads %.1f ms",
@@ -25900,9 +25950,117 @@ local function gridLegPath(mapName, x0, y0, x1, y1, maxDirs, quick, noSailing, G
   return gridDirections(G, seg, maxDirs)
 end
 
+-- A wall the plan didn't know of, next to you on a walk through the wilds: a short way round it, back onto the same
+-- path a few cells on, with the walls known (the room's missing exits included) - instead of planning the whole
+-- trip again. dirs: the path's directions from here (the first one blocked). Returns the directions round it and
+-- how many of the path's it replaces, or nil (none close: the trip's planned again, as before).
+M.WILD_DETOUR_AHEAD, M.WILD_DETOUR_REACH, M.WILD_DETOUR_NODES = 12, 20, 4000
+function M.wildDetourDirs(room, dirs, exits)
+  local p = room and M.worldPos(room)
+  local G = p and M.gridCosts(p.map, M.trip and M.trip.used and M.trip.used.noSailing)
+  if not (G and G.img) or #dirs == 0 then return nil end
+  local w = G.w
+  local cells, x, y = {}, p.x, p.y
+  for i, d in ipairs(dirs) do
+    local step = M.WILD_STEP[d]
+    if not step then break end
+    x, y = x + step[1], y + step[2]
+    cells[i] = y * w + x
+  end
+  local start = p.y * w + p.x
+  local moves = setmetatable({}, { __index = G.moves })
+  for d, k in pairs(M.GRID_DIR) do
+    if type(exits) == "table" and next(exits) and exits[d] == nil then moves[start * 8 + k - 1] = true end
+  end
+  local reach = M.WILD_DETOUR_REACH
+  local function cost(i)
+    local cx = i % w
+    if math.abs(cx - p.x) > reach or math.abs((i - cx) / w - p.y) > reach then return nil end
+    return G.cost(i)
+  end
+  for ahead = math.min(#cells, M.WILD_DETOUR_AHEAD), 1, -1 do
+    local _, seg = M.astar(w, G.h, cost, start, cells[ahead], G.minCost, M.WILD_DETOUR_NODES, moves)
+    if seg and #seg > 1 then
+      local names = {}
+      for d, v in pairs(M.WILD_STEP) do names[v[1] .. "," .. v[2]] = d end
+      local round = {}
+      for j = 2, #seg do
+        local a, b = seg[j - 1], seg[j]
+        round[#round + 1] = names[(b % w - a % w) .. "," .. ((b - b % w) / w - (a - a % w) / w)]
+      end
+      if #round <= ahead + M.WILD_DETOUR_REACH then return round, ahead end
+    end
+  end
+  return nil
+end
+
 function M.gridLegDirs(mapName, x0, y0, x1, y1, maxDirs, quick, noSailing)
   local dirs = gridLegPath(mapName, x0, y0, x1, y1, maxDirs, quick, noSailing)
   return dirs
+end
+
+-- Long walks through the wilds, for when the planner finds no route (its walks between known wild rooms go
+-- 280 cells at most: the Sigil Underground's places are further apart than that): from here - or the place you're
+-- in, by its entrances - to the targets' entrances, on the same map, measured on the grid (walls known). The
+-- closest few, kept until the walls change.
+M.LONG_BRIDGES, M.LONG_BRIDGE_MAX = 3, 1500
+M.longBridgeCache = {}
+function M.longWildBridges(here, targets, used)
+  local function entranceCells(room)
+    local cells = {}
+    if M.isWildRoom(room) then
+      local p = M.worldPos(room)
+      if p then cells[1] = { id = room, map = p.map, x = p.x, y = p.y } end
+      return cells
+    end
+    local key = M.placeKey(room)
+    if not key then return cells end
+    for _, r in ipairs(M.dbRows("SELECT wild, room, map, x, y FROM entrances WHERE room IS NOT NULL AND wild IS NOT NULL")) do
+      local entered = tonumber(r.room)
+      if entered == room or M.placeKey(entered) == key then
+        local p = M.worldPos(tonumber(r.wild))
+        if p then cells[#cells + 1] = { id = tonumber(r.wild), map = p.map, x = p.x, y = p.y } end
+      end
+    end
+    return cells
+  end
+  local from = entranceCells(here)
+  if #from == 0 then return nil end
+  local pairs0, seenTo = {}, {}
+  for _, target in ipairs(targets) do
+    for _, q in ipairs(entranceCells(tonumber(target))) do
+      if not seenTo[q.id] then
+        seenTo[q.id] = true
+        for _, p in ipairs(from) do
+          local n = math.max(math.abs(p.x - q.x), math.abs(p.y - q.y))
+          if p.map == q.map and p.id ~= q.id and n <= M.LONG_BRIDGE_MAX and not used["wild:" .. p.id .. ":" .. q.id] then
+            pairs0[#pairs0 + 1] = { p = p, q = q, n = n }
+          end
+        end
+      end
+    end
+  end
+  table.sort(pairs0, function(a, b) if a.n ~= b.n then return a.n < b.n end; return a.q.id < b.q.id end)
+  local walls = 0
+  for _ in pairs((M.gridCosts(from[1].map, used.noSailing) or {}).moves or {}) do walls = walls + 1 end
+  local bridges, tried = {}, 0
+  for _, pair in ipairs(pairs0) do
+    if #bridges >= M.LONG_BRIDGES or tried >= M.LONG_BRIDGES * 2 then break end
+    local key = table.concat({ pair.p.id, pair.q.id, walls, used.noSailing and 1 or 0 }, ":")
+    local cached = M.longBridgeCache[key]
+    if cached == nil then
+      tried = tried + 1
+      local dirs = M.gridLegDirs(pair.p.map, pair.p.x, pair.p.y, pair.q.x, pair.q.y, nil, true, used.noSailing)
+      cached = dirs and #dirs > 0 and dirs or false
+      M.longBridgeCache[key] = cached
+    end
+    if cached then
+      local G = M.gridCosts(pair.p.map, used.noSailing)
+      bridges[#bridges + 1] = { from = pair.p.id, to = pair.q.id, dirs = cached,
+        cost = #cached * (G and G.typical or 1), seconds = #cached * M.TRIP_WALK_SECONDS }
+    end
+  end
+  return bridges
 end
 
 M.TRIP_WILD_STEPS = 120
@@ -26803,6 +26961,12 @@ function M.planTrip(here, targets, used, trace, stats, memo)
       walks(room, dist, false, tree)
     end
   end
+  -- (Oven's own long walks through the wilds, when there was no route without them: M.longWildBridges)
+  for _, bridge in ipairs(used.longBridges or {}) do
+    local p = node(bridge.from)
+    edge(bridge.from, bridge.to, bridge.cost, { kind = "wild", map = p and p.map, dirs = bridge.dirs, n = #bridge.dirs,
+      seconds = bridge.seconds, long = true })
+  end
   -- Short wilderness connectors on the same map, checked only on candidate routes.
   local wilds = {}
   for id, n in pairs(nodes) do if n.wild and n.map then wilds[#wilds + 1] = n end end
@@ -27657,7 +27821,7 @@ function M.legStart(leg, T)
     end
     T.stOk = nil
     local dirs = {}
-    local limit = leg.vessel and #(leg.dirs or {}) or M.GRID_LEG_MAX
+    local limit = (leg.vessel or leg.long) and #(leg.dirs or {}) or M.GRID_LEG_MAX
     for i = 1, math.min(#(leg.dirs or {}), limit) do dirs[i] = leg.dirs[i] end
     if #dirs == 0 then
       T.used["wild:" .. tostring(leg.from) .. ":" .. tostring(leg.to)] = true

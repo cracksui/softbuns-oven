@@ -5710,6 +5710,72 @@ def templeton_walk_stops_at_open_ocean():
 
 
 @test
+def a_wall_next_to_you_in_the_wilds_is_walked_round_without_planning_again():
+    o = Oven()
+    o.lua("""
+      MAPSTUB({})
+      W, H = 10, 10
+      sbo.worldImage = function() return { data = string.rep(string.char(10, 20, 30), W * H), w = W, h = H, off = 0, row = W * 3 } end
+      sbo.worldPos = function(id) if id and id >= 1000 and id < 1100 then return { map = "Sigil Underground", x = (id - 1000) % W, y = math.floor((id - 1000) / W) } end end
+      sbo.isWildRoom = function(id) return id and id >= 1000 and id < 1100 end
+      sbo.cfg.world = { terrain = { ["1e140a"] = "gravel road" } }
+      WALLS = {}
+      sbo.gridBlocked = function() return WALLS end
+      sbo.gridBlockedCache = nil
+      -- (from 2,5 east to 6,5: a wall east of 3,5)
+      local G = sbo.gridCosts("Sigil Underground")
+      WALLS[(5 * W + 3) * 8 + sbo.GRID_DIR.e - 1] = true
+      ROUND, N = sbo.wildDetourDirs(1000 + 5 * W + 3, { "e", "e", "e" }, { w = "1", ne = "1", se = "1", n = "1", s = "1", nw = "1", sw = "1" })
+    """)
+    rnd = list(o.ev("ROUND").values())
+    x, y = 3, 5
+    D = {"n": (0, -1), "s": (0, 1), "e": (1, 0), "w": (-1, 0), "ne": (1, -1), "nw": (-1, -1), "se": (1, 1), "sw": (-1, 1)}
+    assert rnd[0] != "e", rnd
+    for d in rnd: x, y = x + D[d][0], y + D[d][1]
+    eq((x, y), (6, 5), "back on the path, at its end")
+    eq(o.ev("N"), 3, "it replaces the three blocked steps")
+    # on a trip: the walk goes round it, no planning again
+    o.lua("""
+      CONT = 0; sbo.tripContinue = function() CONT = CONT + 1 end
+      sbo.trip = { targets = { 1056 }, used = {}, legs = 0 }
+      sent = {}; sbo.sendOwn = function(c) sent[#sent + 1] = c end
+      sbo.signThen = function(_, fn) fn() end
+      sbo.mapRoom = 1053
+      gmcp.room = { info = { num = "1053", wilds = "true", exits = { w = "1052", ne = "1044", se = "1064", n = "1043", s = "1063" } } }
+      sbo.walkDirs({ "e", "e", "e" }, function() DONE = true end)
+    """)
+    eq(o.ev("CONT"), 0, "not planned again")
+    assert o.ev("sent[1]") in ("ne", "se"), o.ev("sent[1]")
+    eq(o.ev("#sbo.dirWalk.dirs"), len(rnd), "the walk's rest: the way round")
+
+
+@test
+def places_far_apart_in_the_wilds_are_joined_by_a_long_walk():
+    o = Oven()
+    o.lua("""
+      MAPSTUB({ [500] = {}, [600] = {} })
+      W, H = 700, 20
+      sbo.worldImage = function() return { data = string.rep(string.char(10, 20, 30), W * H), w = W, h = H, off = 0, row = W * 3 } end
+      sbo.isWildRoom = function(id) return id and id >= 100000 end
+      sbo.worldPos = function(id)
+        if id and id >= 100000 then return { map = "Sigil Underground", x = (id - 100000) % W, y = math.floor((id - 100000) / W) } end
+        if id == 500 or id == 600 then return { map = "Sigil Underground", x = 0, y = 0 } end
+      end
+      sbo.cfg.world = { terrain = { ["1e140a"] = "gravel road" } }
+      sbo.gridBlocked = function() return {} end
+      sbo.placeKey = function(id) return id end
+      -- (Gath at the west end, Renn 600 cells east: further than any walk the planner tries)
+      sbo.dbx("INSERT INTO entrances (wild, room, cmd, out, map, x, y, t) VALUES (%s, 500, 'sw', 'ne', 'Sigil Underground', 10, 10, 1)", 100000 + 10 * W + 10)
+      sbo.dbx("INSERT INTO entrances (wild, room, cmd, out, map, x, y, t) VALUES (%s, 600, 's', 'n', 'Sigil Underground', 610, 10, 1)", 100000 + 10 * W + 610)
+      BRIDGES = sbo.longWildBridges(500, { 600 }, {})
+    """)
+    eq(o.ev("#BRIDGES"), 1)
+    eq(o.ev("#BRIDGES[1].dirs"), 600, "600 cells, walked")
+    eq(o.ev("BRIDGES[1].from"), 100000 + 10 * 700 + 10, "from Gath's door")
+    eq(o.ev("BRIDGES[1].to"), 100000 + 10 * 700 + 610, "to Renn's")
+
+
+@test
 def trip_avoids_deep_water_after_sailing_refusal_and_reuses_recall_check():
     o = Oven()
     o.lua("""
