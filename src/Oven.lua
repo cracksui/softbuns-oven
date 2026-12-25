@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.377"
+M.version = "1.99.378"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -28987,6 +28987,83 @@ function M.stNoRegenHere()
   local key = stNoRegenKey()
   return key ~= nil and (M.cfg.stNoRegen or {})[key] == true
 end
+-- The user's rule: in the wilds where resting gives nothing back, a place's door where you stand (or a step away)
+-- is gone through and slept in - free - rather than refresh mixed (gold). Back out to where you were after, and on.
+-- Not a place where resting was found to give nothing back either. Returns true when it's begun.
+M.ST_DOOR_WAIT = 6
+local OPPOSITE = { n = "s", s = "n", e = "w", w = "e", ne = "sw", sw = "ne", nw = "se", se = "nw" }
+function M.stRestInside(need, fn, what, gaveUp)
+  local here = M.currentRoom()
+  local p = here and M.isWildRoom(here) and M.worldPos(here)
+  if not p then return false end
+  local noRegen = M.cfg.stNoRegen or {}
+  local function door(cell)
+    local ok, rows = pcall(M.dbRows, "SELECT room, cmd, out FROM entrances WHERE wild = %s", cell)
+    for _, r in ipairs(ok and rows or {}) do
+      local room = tonumber(r.room)
+      local okK, key = pcall(M.placeKey, room)
+      if not okK then key = nil end
+      local cmd = trim(tostring(r.cmd or ""))
+      local out = trim(tostring(r.out or ""))
+      if room and cmd ~= "" and out ~= "" and not (key and noRegen[tostring(key)]) then
+        return { room = room, cmd = cmd, out = out }
+      end
+    end
+  end
+  local step, found = nil, door(here)
+  if not found then
+    for _, d in ipairs({ "n", "e", "s", "w", "ne", "nw", "se", "sw" }) do
+      local v = M.WILD_STEP[d]
+      local cell = M.cellRoom(p.map, p.x + v[1], p.y + v[2])
+      local okB, blocked = pcall(M.dbRow, "SELECT room FROM wild_blocked WHERE room = %s AND dir = %s", here, d)
+      if cell and not (okB and blocked) then
+        found = door(cell)
+        if found then step = d; break end
+      end
+    end
+  end
+  if not found then return false end
+  local T = M.trip
+  local function stillOn() return M.trip == T end
+  local function arrive(room, thenDo, failed)
+    local waited = 0
+    local function check()
+      if not stillOn() then return end
+      if M.currentRoom() == room then return thenDo() end
+      waited = waited + 1
+      if waited > M.ST_DOOR_WAIT * 2 then return failed() end
+      tempTimer(0.5, check)
+    end
+    tempTimer(0.5, check)
+  end
+  local function herbsHere()
+    M.stRest(need, fn, what, { noDoor = true })
+  end
+  local name = getRoomName(found.room) or ("#" .. found.room)
+  say(string.format("no stamina back out here: going into %s to sleep%s - free, not refresh (%d stamina needed, you have %d)",
+    name, what and (" " .. what) or "", need, M.stNow() or 0))
+  local outside = step and M.cellRoom(p.map, p.x + M.WILD_STEP[step][1], p.y + M.WILD_STEP[step][2]) or here
+  local function goIn()
+    M.sendOwn(found.cmd, false)
+    arrive(found.room, function()
+      M.stRest(need, function()
+        -- back out, and (from a step away) back to where the walk was
+        M.sendOwn(found.out, false)
+        arrive(outside, function()
+          if step then
+            M.sendOwn(OPPOSITE[step], false)
+            arrive(here, fn, fn)
+          else fn() end
+        end, fn)
+      end, what, { sleep = true, noDoor = true })
+    end, herbsHere)
+  end
+  if step then
+    M.sendOwn(step, false)
+    arrive(outside, goIn, herbsHere)
+  else goIn() end
+  return true
+end
 -- mix and eat refresh until `need` (R: the rest it's for); fn when there's enough, gaveUp(why) when it can't
 function M.stHerbs(R, gaveUp)
   if M.stResting ~= R then return end
@@ -29022,7 +29099,7 @@ function M.stHerbs(R, gaveUp)
 end
 
 -- `what`: the leg it's for ("before the run to lasler"), in the message
-function M.stRest(need, fn, what)
+function M.stRest(need, fn, what, opts)
   local mx = M.stMax()
   need = need and mx and math.min(need, mx) or need or mx
   if not need then return fn() end
@@ -29032,17 +29109,21 @@ function M.stRest(need, fn, what)
     M.trip = nil
     return M.notifyWalk("stopped: " .. why .. " - sbo go again when you're ready")
   end
+  -- (not in the middle of a walk: going in and out would end it - between a trip's legs only)
+  if M.stNoRegenHere() and not (opts and opts.noDoor) and not M.dirWalk and not M.walk
+      and M.stRestInside(need, fn, what, gaveUp) then return end
   if M.stNoRegenHere() then
     say(string.format("no stamina back from resting here: mixing %s%s - %d stamina needed, you have %d (sbo stop to stop)",
       M.ST_HERB, what and (" " .. what) or "", need, M.stNow() or 0))
     M.stResting = { need = need, fn = fn, at = now(), best = M.stNow() or 0, bestAt = now(), herbal = true, startSt = M.stNow() or 0 }
     return M.stHerbs(M.stResting, gaveUp)
   end
-  say(string.format("resting%s: %d stamina needed, you have %d - going on once there's enough (sbo stop to stop)",
-    what and (" " .. what) or "", need, M.stNow() or 0))
+  local sleeping = opts and opts.sleep
+  say(string.format("%s%s: %d stamina needed, you have %d - going on once there's enough (sbo stop to stop)",
+    sleeping and "sleeping" or "resting", what and (" " .. what) or "", need, M.stNow() or 0))
   M.stResting = { need = need, fn = fn, at = now(), best = M.stNow() or 0, bestAt = now() }
   local R = M.stResting
-  M.sendOwn("rest", false)
+  M.sendOwn(sleeping and "sleep" or "rest", false)
   local function tick()
     if M.stResting ~= R then return end
     local st = M.stNow() or 0
@@ -29051,7 +29132,7 @@ function M.stRest(need, fn, what)
     if st >= R.need then
       M.stResting = nil
       pcall(M.drawBar)
-      M.sendOwn("stand", false)
+      M.sendOwn(sleeping and "wake" or "stand", false)
       return tempTimer(1, function() R.fn() end)
     end
     -- (nothing back for 20 s: no regen here - kept for this map, and refresh mixed instead)
@@ -29064,7 +29145,7 @@ function M.stRest(need, fn, what)
       end
       R.herbal = true
       say("no stamina back from resting here - mixing " .. M.ST_HERB .. " instead")
-      M.sendOwn("stand", false)
+      M.sendOwn(sleeping and "wake" or "stand", false)
       return tempTimer(1, function() M.stHerbs(R, gaveUp) end)
     end
     tempTimer(3, tick)

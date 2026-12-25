@@ -10449,6 +10449,48 @@ def in_the_sigil_underground_stamina_is_planned_at_the_herbs_rate():
     assert not o.ev("ELSEWHERE.herbRate"), "elsewhere: resting, as before"
 
 
+@test
+def short_of_stamina_by_a_door_in_the_underground_it_sleeps_inside_not_herbs():
+    o = Oven()
+    o.lua("""
+      MAPSTUB({ [80534] = {} })
+      getRoomName = function(id) return id == 80534 and "A Palace Of Piles" or nil end
+      getRoomArea = function(id) return id == 80534 and 300 or nil end
+      sbo.roamDbReady()
+      sbo.inGame = function() return true end
+      -- (every timer due: run, until none are left - or 200 rounds)
+      function ADVANCE()
+        for _ = 1, 200 do
+          local id, timer = next(timers)
+          if not id then return end
+          timers[id] = nil
+          timer[2]()
+        end
+      end
+      HERE = 15005834 + 1248 * 2300 + 1409
+      sbo.dbx("INSERT INTO entrances (wild, room, cmd, out, map, x, y, t) VALUES (%s, 80534, 'ne', 'sw', 'Sigil Underground', 1409, 1248, 1)", HERE)
+      sbo.cfg.world = { offsets = { ["Sigil Underground"] = 15005834 } }
+      sbo.isWildRoom = function(id) return id > 15000000 end
+      sbo.worldPos = function(id) local c = id - 15005834; return { map = "Sigil Underground", x = c % 2300, y = math.floor(c / 2300) } end
+      ROOM, ST = HERE, 200
+      sbo.currentRoom = function() return ROOM end
+      sbo.stNow = function() return ST end
+      sbo.stMax = function() return 3000 end
+      SENT = {}
+      sbo.sendOwn = function(cmd) SENT[#SENT + 1] = cmd
+        if cmd == "ne" then ROOM = 80534 elseif cmd == "sw" then ROOM = HERE end end
+      sbo.herbalEat = function() SENT[#SENT + 1] = "HERBS" end
+      DONE = false
+      sbo.stRest(1000, function() DONE = true end, "before the walk")
+      local realNow = sbo.stNow
+      sbo.stNow = function() if SENT[#SENT] == "sleep" then ST = 1200 end return ST end
+      ADVANCE()
+    """)
+    eq(o.ev("table.concat(SENT, ',')"), "ne,sleep,wake,sw", "in by the door, sleep, wake, back out - no refresh")
+    assert o.ev("DONE"), "and on with the walk from where it was"
+    assert o.ev("ROOM == HERE")
+
+
 def plain(text):
     # (Oven's colour tags taken out: what's read)
     import re
