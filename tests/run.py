@@ -10297,6 +10297,53 @@ def realty_where_is_exit_first():
     """)
 
 
+@test
+def in_a_town_a_trip_asks_where_is_first():
+    # Rune 1-4 (area 2): the plan walks to 4, the Ebongate's shop - a feature of the town's where is list
+    o = Oven()
+    o.lua("""
+      local E = { [1] = { e = 2 }, [2] = { w = 1, e = 3 }, [3] = { w = 2, e = 4 }, [4] = { w = 3 } }
+      MAPSTUB(E)
+      getRoomArea = function() return 2 end
+      getRoomAreaName = function() return 'Towne of Rune' end
+      getRoomName = function(id) return 'room ' .. id end
+      centerview = function() end
+      sbo.dbx("INSERT INTO where_rooms (area, feature, room, start, dirs, t) VALUES ('Towne of Rune', 'sigil-underground', 4, 1, 'e, e, e', 1)")
+      SENT = {}; sbo.sendOwn = function(c) SENT[#SENT+1] = c end
+      QCMD = nil; sbo.quietly = function(cmd, kind, fn) QCMD = cmd; QFN = fn end
+      sbo.recallToAsk = function() return false end
+      sbo.mapRoom = 1; gmcp.room = { info = { num = '1', wilds = 'false', zone = 'Towne of Rune' } }
+      sbo.trip = { targets = { 4 }, used = {}, legs = 0 }; sbo.tripContinue()""")
+    eq(o.ev("QCMD"), "where is sigil-underground", "where is first, in town")
+    o.lua("QFN({ 'You sense that sigil-underground may be located e, e, e.' })")
+    eq(o.ev("SENT[1]"), "e", "the game's path, walked")
+
+
+@test
+def the_ebongate_is_learned_and_taken():
+    o = Oven()
+    o.lua("""
+      MAPSTUB({ [111125] = {}, [81227] = {} })
+      getRoomArea = function(id) return id == 81227 and 18 or 2 end
+      getRoomAreaName = function(a) return a == 18 and 'Cogworks City' or 'Towne of Rune' end
+      sbo.dbx("INSERT OR REPLACE INTO shops (room, name) VALUES (111125, 'Passage Through the Ebongate')")
+      sbo.dbx("INSERT INTO shop_items (room, no, item, cost) VALUES (111125, 1, 'Passage between the Sigil Underground and t', 45000)")
+      -- bought by you: where it put you is learned, for that shop
+      sbo.mapRoom = 111125
+      sbo.onSend(nil, "sh bu 1")
+      sbo.mapRoom = 81227
+      sbo.ebongateLine("A Gnomish Travel attendant takes your payment and hands you passage between the Sigil Underground and the Surface.")
+      LINKS = {}
+      for _, L in ipairs(sbo.travelLinks()) do if L.instant then LINKS[#LINKS + 1] = L end end
+      local edges = sbo.tripEdges(1, 81227, {})
+      RIDE = nil
+      for _, e in ipairs(edges) do if e.link and e.link.instant then RIDE = e end end
+    """)
+    eq(o.ev("#LINKS"), 1)
+    eq(o.ev("LINKS[1].dest"), "Cogworks City")
+    eq(o.ev("RIDE and RIDE.to"), 81227, "a ride the planner can take")
+
+
 def plain(text):
     # (Oven's colour tags taken out: what's read)
     import re

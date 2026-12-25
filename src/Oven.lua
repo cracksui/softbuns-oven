@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.371"
+M.version = "1.99.372"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -13930,6 +13930,7 @@ function M.onSend(_, cmd)
     local word = trim(tostring(cmd or "")):lower()
     word = M.DIR_SHORT and M.DIR_SHORT[word] or word
     if M.WILD_STEP and M.WILD_STEP[word] then M.lastMoveSent = { dir = word, from = M.mapRoom } end
+    if word:match("^sh%a*%s+bu") then M.shopBuyFrom = M.mapRoom end
   end
   M.wayAttempt = nil
   M.typedSend = not (own and own > 0)
@@ -16901,6 +16902,7 @@ function M.onLineWork()
   if M.walk and M.walk.clicked and trim(line) == "You cannot move in that direction." then
     M.wrongDir(M.walk.dirs[M.walk.step])
   end
+  pcall(M.ebongateLine, line)
   if trim(line) == "You need a sailing vessel to go there." then
     local move = M.lastMoveSent
     if move and move.from == M.mapRoom then pcall(M.vesselNote, move.from, move.dir) end
@@ -17938,6 +17940,7 @@ function M.onRoom()
     end)
   end
   pcall(M.shopOnArrive, id)
+  if M.ebongatePending then pcall(M.ebongateOnRoom, id) end
   if M.travel then pcall(M.travelOnRoom, id) end
   if M.clanGoAt then pcall(M.clanHallNoteRoom, id) end
 end
@@ -24619,6 +24622,10 @@ M.TRAVEL_KINDS = {
   { kind = "balloon", shop = "balloon", item = { "^a ticket to (.+)$" }, board = {} },
   { kind = "balloon", shop = "air travel", item = { "^a ticket to (.+)$" }, board = {} },
   { kind = "passage", shop = "passage", item = { "^passage to (.+)$" } },
+  -- the Gnomish Travel Corporation's Ebongate (Rune, Tellerium: "Passage Through the Ebongate"): bought, you're
+  -- through at once - "passage between the Sigil Underground and the Surface", each shop's landing learned
+  -- (Rune's and Tellerium's: Cogworks City's Public HQ)
+  { kind = "Ebongate", shop = "ebongate", item = { "^passage between (.+)$" }, board = {}, instant = true },
 }
 
 -- a place name → the area it is ("New Rigel" → "The Towne of New Rigel"), or nil
@@ -24658,7 +24665,15 @@ function M.travelLinks()
             local area, areaId = areaFor(dest)
             out[#out + 1] = { kind = K.kind, shop = tonumber(r.room), shopName = r.name, no = tonumber(r.no),
               dest = dest:gsub("(%a)([%w']*)", function(a, b) return a:upper() .. b end), area = area, areaId = areaId,
-              cost = tonumber(r.cost) or 0, board = K.board, mayor = mayor }
+              cost = tonumber(r.cost) or 0, board = K.board, mayor = mayor, instant = K.instant,
+              landKey = K.instant and ("shop " .. tostring(r.room)) or nil }
+            if K.instant then
+              local land = M.rideLand(K.kind, out[#out].landKey)
+              local a = land and getRoomArea(land)
+              out[#out].areaId = out[#out].areaId or a
+              out[#out].area = out[#out].area or (a and getRoomAreaName and getRoomAreaName(a)) or nil
+              if land then out[#out].dest = (getRoomAreaName and a and getRoomAreaName(a)) or out[#out].dest end
+            end
             break
           end
         end
@@ -25527,6 +25542,46 @@ function M.wearMarginImport()
   M.saveSettings()
 end
 
+-- the Ebongate bought (by you or a trip): where it put you, for that shop. The shop: where you were when you
+-- sent the buy (M.shopBuyFrom)
+function M.ebongateLine(l)
+  if not l:find("hands you passage between ", 1, true) then return end
+  local from = M.shopBuyFrom
+  if not from then return end
+  M.shopBuyFrom = nil
+  local function note(room) if room and room ~= from then pcall(M.rideLandNote, "Ebongate", "shop " .. from, room) end end
+  if M.mapRoom ~= from then return note(M.mapRoom) end
+  M.ebongatePending = { from = from, note = note, at = os.time() }
+end
+function M.ebongateOnRoom(id)
+  local P = M.ebongatePending
+  if not P then return end
+  M.ebongatePending = nil
+  if os.time() - P.at <= 20 then P.note(id) end
+end
+-- once: the recordings' Ebongate trips
+function M.ebongateImport()
+  if M.cfg.ebongateImported then return 0 end
+  M.cfg.ebongateImported = true
+  M.saveSettings()
+  local n = 0
+  for _, f in ipairs({ "oven_record.old.txt", "oven_record.txt" }) do
+    local fh = io.open(getMudletHomeDir() .. "/" .. f, "r")
+    if fh then
+      local room, before
+      for l in fh:lines() do
+        if l:sub(1, 6) == "===== " then before = room
+        elseif l:sub(1, 15) == "@gmcp room.info" then room = tonumber(l:match('%["num"%]="(%d+)"')) or room
+        elseif l:find("hands you passage between ", 1, true) and before and room and before ~= room then
+          M.rideLandNote("Ebongate", "shop " .. before, room); n = n + 1
+        end
+      end
+      fh:close()
+    end
+  end
+  return n
+end
+
 function M.rideLandImport()
   if M.cfg.rideLandsImported then return 0 end
   M.cfg.rideLandsImported = true
@@ -25557,8 +25612,8 @@ function M.tripEdges(here, target, used)
   for _, L in ipairs(M.travelLinks()) do
     L.key = "ride:" .. L.shop .. ":" .. L.no
     if L.board and L.areaId and not used[L.key] and roomExists(L.shop) then
-      local land = M.rideLand(L.kind, L.dest)
-      if not land and L.kind ~= "balloon" then land = areaRoom(L.area, L.areaId) end
+      local land = M.rideLand(L.kind, L.landKey or L.dest)
+      if not land and L.kind ~= "balloon" and not L.instant then land = areaRoom(L.area, L.areaId) end
       if land and land ~= L.shop then
         L.land = land
         add({ from = L.shop, to = land, cmd = TRIP .. L.key, link = L,
@@ -27501,6 +27556,8 @@ function M.planLines(plan, separateWalks)
       else line("run " .. leg.name, name(leg.from), runEnd(leg.to), leg.guess and "its first time: where it ends is learned" or nil) end
     elseif k == "whereout" then
       line("out", name(leg.from), "the wilds outside", "the way the game gives: where is exit")
+    elseif k == "wherego" then
+      line("where is " .. tostring(leg.feature), name(leg.from), name(leg.to), "the way the game gives")
     elseif k == "recall" or k == "defaultrecall" then
       line(k == "recall" and "word of recall" or "recall", name(leg.from), tostring(leg.name),
         k == "recall" and "recall list: nearest" or "recall list: default")
@@ -27825,7 +27882,12 @@ function M.tripContinueInner()
   local function outside(r)
     return M.isWildRoom(r) or (M.wildAreas and roomExists(r) and M.wildAreas[getRoomArea(r)]) and true or false
   end
-  if not plan.mapped and not outside(here) then
+  -- the user's rule: in a town, where is FIRST - where the plan goes in this place is one of its features (the
+  -- Ebongate's shop: "sigil-underground"): the game's own path to it, walked, then planned on from there
+  local whereLeg = (not outside(here) and not T.used.noWhereGo) and M.tripWhereFeature(here, plan.legs, T) or nil
+  if whereLeg then
+    leg = { kind = "wherego", from = here, to = whereLeg.room, feature = whereLeg.feature, fallback = leg }
+  elseif not plan.mapped and not outside(here) then
     local hk = M.placeKey(here)
     local leaves = false
     -- Map areas can split a single game zone. Keep following the route across those boundaries.
@@ -27890,7 +27952,7 @@ function M.tripContinueInner()
   end)
   -- the rest, kept for when this leg's done - when where it ends is certain (not a run whose end isn't learned, not
   -- the game's own way out of a place, not a step into a place with no way in known)
-  local certain = leg.to ~= nil and leg.kind ~= "whereout" and leg.kind ~= "unknownin"
+  local certain = leg.to ~= nil and leg.kind ~= "whereout" and leg.kind ~= "wherego" and leg.kind ~= "unknownin"
     and not (leg.kind == "run" and (leg.guess or leg.unknownEnd))
   if certain and plan.legs[2] then
     local rest = {}
@@ -27900,6 +27962,31 @@ function M.tripContinueInner()
     T.rest = { legs = rest, at = leg.to, cost = plan.cost, gold = gold, mapped = plan.mapped }
   end
   M.legStart(leg, T)
+end
+-- a feature of the place you're in (its where is list) that the plan goes to before leaving it: the furthest one
+-- (asked once for each room and feature, so a walk that comes back to it plans as before)
+function M.tripWhereFeature(here, legs, T)
+  local area = M.areaNow()
+  if not area or area == "" then return nil end
+  T.whereGone = T.whereGone or {}
+  local found
+  local function check(room)
+    room = tonumber(room)
+    if not room or room == here then return end
+    local r = M.dbRow("SELECT feature FROM where_rooms WHERE area = %s AND room = %s LIMIT 1", area, room)
+    if r and r.feature and not T.whereGone[here .. ":" .. r.feature] then found = { room = room, feature = r.feature } end
+  end
+  for _, L in ipairs(legs) do
+    if L.kind == "walk" or L.kind == "step" then
+      check(L.to)
+      if M.isWildRoom(L.to) then break end
+    else
+      check(L.from)
+      break
+    end
+  end
+  if found then T.whereGone[here .. ":" .. found.feature] = true end
+  return found
 end
 function M.exitUseKey(from, cmd)
   return "exit:" .. tostring(from) .. ":" .. tostring(cmd)
@@ -28146,6 +28233,17 @@ function M.legStart(leg, T)
     end
     T.gateChecked = nil
     return M.walkDirs({ "enter gate" }, cont, leg.to)
+  elseif k == "wherego" then
+    T.rest = nil
+    return M.quietly("where is " .. leg.feature, "where", function(lines)
+      if M.trip ~= T then return end
+      local dirs = M.whereDirs(lines, leg.feature)
+      if dirs then
+        say("where is " .. leg.feature .. ": " .. dirs .. " - walking it")
+        return M.walkDirs(dirs, cont)
+      end
+      return M.legStart(leg.fallback, T)
+    end)
   elseif k == "whereout" then
     return M.quietly("where is exit", "where", function(lines)
       if M.trip ~= T then return end
@@ -28671,7 +28769,17 @@ function M.travelLine(l)
   end
   if T.stage == "buying" then
     if t:find("takes your payment and hands you", 1, true) then
-      if T.link.kind == "balloon" then
+      if T.link.instant then
+        -- (through at once: GMCP's new room can come before the purchase text)
+        T.stage = "riding"
+        if M.mapRoom ~= T.link.shop then M.travelOnRoom(M.mapRoom) end
+        tempTimer(20, function()
+          if M.travel ~= T then return end
+          M.travel, M.trip = nil, nil
+          M.finishRoute("Stopped", "The " .. T.link.kind .. " didn't take you through.")
+          say("travel: the " .. T.link.kind .. " didn't take you through - stopped")
+        end)
+      elseif T.link.kind == "balloon" then
         -- Buying the ticket launches the balloon. GMCP can arrive before the purchase text.
         T.stage = "riding"
         M.travelOnRoom(M.mapRoom)
@@ -28713,7 +28821,9 @@ function M.travelOnRoom(id)
   local T = M.travel
   if not T or not id then return end
   local L = T.link
-  if L.kind == "balloon" then
+  if L.instant then
+    if T.stage ~= "riding" or id == L.shop then return end
+  elseif L.kind == "balloon" then
     if T.stage ~= "riding" or id ~= L.land then return end
     if M.rideTicket and M.rideTicket.kind == "balloon" then M.rideTicket = nil end
   elseif T.stage == "boarding" and T.waitRoom and id ~= T.waitRoom then
@@ -28726,7 +28836,7 @@ function M.travelOnRoom(id)
   end
   M.travel = nil
   if not L.mayor or getRoomArea(id) == L.areaId then
-    pcall(M.rideLandNote, L.kind, L.dest, id)
+    pcall(M.rideLandNote, L.kind, L.landKey or L.dest, id)
   else
     say("travel: the mayor's token landed outside " .. L.dest .. "; check the current destination")
   end
@@ -36127,7 +36237,7 @@ end
 
 -- legs whose way the game picks (a run follows its roads, recall and gohall and rides land where they land, where
 -- is gives its path) - the bar shows them in another colour from Oven's own (walks, the wilds, a step)
-M.LEG_GAME = { run = true, recall = true, clan = true, gate = true, teleport = true, whereout = true, ride = true }
+M.LEG_GAME = { run = true, recall = true, clan = true, gate = true, teleport = true, whereout = true, wherego = true, ride = true }
 function M.actionStatus()
   local T = M.trip
   if T then return "GO", T.cur or "planning", T.curGame and C.plus or C.text end
@@ -37286,5 +37396,5 @@ if M.notesConsole and M.notesLayout ~= 3 and M.tabPages and M.tabPages.notes the
 end
 if M.notesConsole then pcall(M.notesRender, M.notesFilter) end
 -- the world map's waterways: the wrong terrain colours learned from them gone, the ones in your recordings read once
-tempTimer(4, function() pcall(M.worldWaterUnlearn); pcall(M.worldWaterImport); pcall(M.clanHallImport); pcall(M.tripCleanup); pcall(M.worldPaletteImport); pcall(M.worldLookImport); pcall(M.targetLight); pcall(M.questNextTick); pcall(M.rideLandImport); pcall(M.wearMarginImport); pcall(M.mountLight); pcall(M.wayCleanup); pcall(M.worldZoneImport); pcall(M.gateImport); pcall(M.gateCmdFix); pcall(M.stRunFix); pcall(M.worldOffsetsFromMap); pcall(M.terrainImport); pcall(M.zoneMapImport); pcall(M.wildExitsImport) end)
+tempTimer(4, function() pcall(M.worldWaterUnlearn); pcall(M.worldWaterImport); pcall(M.clanHallImport); pcall(M.tripCleanup); pcall(M.worldPaletteImport); pcall(M.worldLookImport); pcall(M.targetLight); pcall(M.questNextTick); pcall(M.rideLandImport); pcall(M.ebongateImport); pcall(M.wearMarginImport); pcall(M.mountLight); pcall(M.wayCleanup); pcall(M.worldZoneImport); pcall(M.gateImport); pcall(M.gateCmdFix); pcall(M.stRunFix); pcall(M.worldOffsetsFromMap); pcall(M.terrainImport); pcall(M.zoneMapImport); pcall(M.wildExitsImport) end)
 pcall(M.chatLoad); if M.chatConsole then pcall(M.chatRender); pcall(M.chatChips) end
