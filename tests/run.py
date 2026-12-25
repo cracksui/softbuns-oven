@@ -8544,6 +8544,44 @@ def kills_sorted():
 
 
 @test
+def marks_list_is_read_and_checks_mark_requirements():
+    o = Oven()
+    o.lua("""sbo.characterName = "Softbuns"
+      sbo.cfg.char = { class = "rogue", path = { "monk", "rogue" } }
+      local function it(t) return { name = "x", extra = { { "Requires", { { "oven_item", t } } } } } end
+      function U(t) local ok, why, unknown = sbo.itemUsable(it(t)) return tostring(ok) .. "|" .. tostring(why) .. "|" .. #(unknown or {}) end""")
+    eq(o.ev("U('Mark of Barrier equal to True')"), "true|nil|1", "marks not read yet: check requirements")
+    G, Y = [0, 255, 0], [255, 255, 0]
+    # page 1 (green: yours), then the last page with the count (the game pages 80 rows at a time)
+    page1 = ["[Mark Tutorial Name        ] - Level Range             Pracs  Hint",
+             "[Barrier                         ] - Levels   1 - 241               Find a place in Lowangen.",
+             "[Astronomy                       ] - Levels 200 - 241               Help a visitor to Lowangen.",
+             "[C]ontinue [R]edraw [B]ack [E]xit: "]
+    o.block(page1, cmds=["marks list"], fg={1: o.L.table_from(Y), 2: o.L.table_from(G), 3: o.L.table_from(Y)})
+    o.block(page1, cmds=["b"], fg={1: o.L.table_from(Y), 2: o.L.table_from(G), 3: o.L.table_from(Y)})
+    page2 = ["[Light                           ] - Levels   1 - 241               Shine.",
+             "[Valor                           ] - Levels   1 - 241               Be brave.",
+             "You have 2 of the 4 listed Marks.", "<1hp>"]
+    o.block(page2, cmds=["c"], fg={1: "0,255,0", 2: "255,255,0"})   # (live: colours as text)
+    eq(o.ev("sbo.marksHave().n"), 2, "two green rows, a page seen twice counted once")
+    eq(o.ev("U('Mark of Barrier equal to True')"), "true|nil|0", "have it")
+    eq(o.ev("U('Mark of Astronomy equal to True')"), "false|needs Mark of Astronomy|0", "don't")
+    eq(o.ev("U('Mark of Light equal to False')"), "false|not with Mark of Light|0", "must not have it")
+    eq(o.ev("U('Mark of Light something other than True')"), "false|not with Mark of Light|0")
+    eq(o.ev("U('Mark of Astronomy equal to False')"), "true|nil|0")
+    eq(o.ev("U('mark of astronomy or mark of barrier equal to 1')"), "true|nil|0", "either one")
+    eq(o.ev("U('Paladin or Mark of Valor equal to 1')"), "false|needs paladin or Mark of Valor|0", "a class or a mark")
+    eq(o.ev("U('Rogue or Mark of Valor equal to 1')"), "true|nil|0")
+    eq(o.ev("U('Mark of Spaghetti equal to True')"), "true|nil|1", "a mark the list didn't show: check requirements")
+    # a filtered list (its count doesn't add up) isn't kept
+    o.block(["[Yeoman-1                        ] - Levels   1 - 241               Gain marks.",
+             "You have 0 of the 30 listed Marks.", "<1hp>"], cmds=["marks list yeoman"], fg={1: o.L.table_from(Y)})
+    eq(o.ev("sbo.marksHave().n"), 2, "kept the full list")
+    o.lua("sbo.marksScore(130); SAID = {}; local say = sbo.say; sbo.say = function(m) SAID[#SAID+1] = m end; sbo.marksScore(131); sbo.marksScore(131); sbo.say = say")
+    eq(o.ev("#SAID"), 1, "a new mark in score: said once")
+
+
+@test
 def items_you_cant_use():
     # the page's requirements: another race or class, a set place, too little of an attribute - not for you
     o = Oven()

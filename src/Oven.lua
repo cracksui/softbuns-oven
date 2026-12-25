@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.362"
+M.version = "1.99.363"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -2231,7 +2231,9 @@ function M.parseScore(raw)
       elseif pk then sc.pkKills, sc.pkDeaths = pk, pd
       elseif hoard then sc.hoard = hoard
       elseif ci then sc.carry = { ci, cw }
-      elseif marks then sc.marks, sc.rel = marks, rel
+      elseif marks then
+        sc.marks, sc.rel = marks, rel
+        if M.marksScore then pcall(M.marksScore, tonumber(marks)) end
       else sc.other[#sc.other + 1] = s2 end
     else
       local k1, v1, k2, v2 = t:match("^([%a][%a ]-):%s+(.-)%s%s+([%a][%a ]-):%s+(.-)$")
@@ -8219,7 +8221,18 @@ function M.itemUsable(it, atLevel, restrictionOnly)
       local maxRequirement = restrictionOnly and what == "level" and (op == "less than" or op == "less than or equal to"
         or (op == "equal to" and lvl and tonumber(val) and lvl > tonumber(val)))
       local archonRequirement = what == "archon-level" or what == "archon level"
-      if what and (not restrictionOnly or what == "race" or archonRequirement or maxRequirement) then
+      -- marks ("Mark of Barrier equal to True", "mark of astronomy or mark of dragon equal to 1", "Paladin or
+      -- Mark of Valor equal to 1"): checked against the marks you have (marks list); not known yet: unknown
+      local markOk, markWhy, markKnown
+      if what and not restrictionOnly and what:find("mark of", 1, true) then
+        markOk, markWhy, markKnown = M.markRequirement(what, op, val)
+        if markKnown and not markOk then return false, markWhy end
+        if not markKnown then unknown[#unknown + 1] = text end
+        what = nil
+      end
+      if markOk ~= nil or markKnown ~= nil then
+        -- (done above)
+      elseif what and (not restrictionOnly or what == "race" or archonRequirement or maxRequirement) then
         local have
         if what == "race" then have = c.race and c.race:lower()
         elseif what == "class" then
@@ -33552,6 +33565,103 @@ function M.roamCommand(r)
   return M.roamStart(word, map, all)
 end
 
+end)() end
+
+
+---------------------------------------------------------------------------
+-- Your marks: "marks list" (or "mark list") pages every mark in the game, the ones you have in green, and ends
+-- "You have 104 of the 637 listed Marks." - read whenever you page through it, kept per character. Items'
+-- "Mark of X equal to True" requirements are checked against it (M.markRequirement).
+---------------------------------------------------------------------------
+do (function()
+-- (a line's colour: "0,255,0" live, {0, 255, 0} replayed)
+local function isGreen(c)
+  if type(c) == "string" then return c == "0,255,0" end
+  return type(c) == "table" and c[1] == 0 and c[2] == 255 and c[3] == 0
+end
+local function who() return M.characterName or "" end
+
+function M.marksHave()
+  local all = M.cfg.marksHave
+  return all and all[who()]
+end
+
+-- does the requirement hold? ok, why not, known (false: a mark it can't tell)
+function M.markRequirement(what, op, val)
+  local mine = M.marksHave()
+  local want = val == "true" or val == "1"
+  if not want and val ~= "false" and val ~= "0" then return nil, nil, false end
+  if op == "something other than" then want = not want elseif op ~= "equal to" then return nil, nil, false end
+  local any, unknownPart, names = false, false, {}
+  for part in (what .. " or "):gmatch("(.-) or ") do
+    part = trim(part)
+    local mark = part:match("^mark of (.+)$")
+    if mark then
+      names[#names + 1] = "Mark of " .. mark:gsub("^%l", string.upper)
+      if not mine or not mine.listed[mark] then unknownPart = true
+      elseif mine.names[mark] then any = true end
+    else
+      -- (a class: "paladin or mark of valor")
+      local c = M.cfg.char or {}
+      local classes = {}
+      for _, cl in ipairs(c.path or {}) do classes[cl:lower()] = true end
+      if c.class then classes[c.class:lower()] = true end
+      names[#names + 1] = part
+      if not next(classes) then unknownPart = true elseif classes[part] then any = true end
+    end
+  end
+  if want then
+    if any then return true, nil, true end
+    if unknownPart then return nil, nil, false end
+    return false, "needs " .. table.concat(names, " or "), true
+  end
+  if any then return false, "not with " .. table.concat(names, " or "), true end
+  if unknownPart then return nil, nil, false end
+  return true, nil, true
+end
+
+-- score's mark count (all your marks, some not listed): a change since the list was read - say so, once
+function M.marksScore(count)
+  M.marksScoreSeen = count
+  local mine = M.marksHave()
+  if not mine then return end
+  if not mine.score then mine.score = count; return M.saveSettings() end
+  if count ~= mine.score and M.marksNudged ~= count then
+    M.marksNudged = count
+    M.say(("marks: score says %d now (was %d) · marks list (paged to the end) updates the mark checks"):format(count, mine.score))
+  end
+end
+
+local pending
+M.addBlockReader("marks_list", "*", function(b)
+  local lines = b.lines or {}
+  for i, l in ipairs(lines) do
+    local t = trim(l)
+    local name = t:match("^%[(.-)%s*%]%s*%-%s*Levels%s+%d+%s*%-%s*%d+")
+    if name and name ~= "" and name ~= "Mark Tutorial Name" then
+      pending = pending or { names = {}, listed = {}, n = 0 }
+      local key = name:lower()
+      pending.listed[key] = true
+      if isGreen(b.fg and b.fg[i]) then pending.names[key] = true end
+    end
+    local have, listed = t:match("^You have (%d+) of the (%d+) listed Marks%.$")
+    if have and pending then
+      local got = pending
+      pending = nil
+      -- (only a whole list, its green rows adding up to the count: a filtered or broken one isn't kept)
+      local count, n = 0, 0
+      for _ in pairs(got.listed) do count = count + 1 end
+      for _ in pairs(got.names) do n = n + 1 end
+      got.n = n
+      if count == tonumber(listed) and n == tonumber(have) then
+        M.cfg.marksHave = M.cfg.marksHave or {}
+        M.cfg.marksHave[who()] = { names = got.names, listed = got.listed, n = n, at = os.time(), score = M.marksScoreSeen }
+        M.saveSettings()
+        M.say(("marks: %d of %d kept · items' mark requirements are checked against them"):format(got.n, count))
+      end
+    elseif have then pending = nil end
+  end
+end)
 end)() end
 
 M.CMDS = {
