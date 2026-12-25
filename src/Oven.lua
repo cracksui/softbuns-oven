@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.372"
+M.version = "1.99.373"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -18744,21 +18744,27 @@ end
 -- wild_open) and the rooms their exits lead to. Terrain costs are the game's bitmap's colours, as before.
 -- Saved as its own file, for the Rust planner, rebuilt when the open cells change.
 M.ROCK_BASE, M.ROCK_FILE, M.ROCK_ROUTE_FILE, M.ROCK_HEX = "sigilug.bmp", "sigilug-annwn-20261023.bmp", "sigilug-route.bmp", "000000"
+-- (open: not rock - stood in, or an exit leads there; stood: you've been in it - the game lists an exit toward
+-- water it then refuses for want of a vessel, so an exit isn't being there)
 function M.rockOpenCells(mapName, w, h)
   local offset = ((M.cfg.world or {}).offsets or {})[mapName]
-  local open, n = {}, 0
-  if not offset then return open, n end
-  local function add(room)
+  local open, stood, n = {}, {}, 0
+  if not offset then return open, n, stood end
+  local function add(room, been)
     local cell = tonumber(room) and tonumber(room) - offset
-    if cell and cell >= 0 and cell < w * h and not open[cell] then open[cell], n = true, n + 1 end
+    if cell and cell >= 0 and cell < w * h then
+      if not open[cell] then open[cell], n = true, n + 1 end
+      if been then stood[cell] = true end
+    end
   end
   pcall(function()
     M.dbx("CREATE TABLE IF NOT EXISTS wild_open (room INTEGER PRIMARY KEY, t INTEGER)")
-    for _, r in ipairs(M.dbRows("SELECT room FROM wild_open")) do add(r.room) end
-    for _, r in ipairs(M.dbRows("SELECT DISTINCT room FROM wild_blocked")) do add(r.room) end
-    for _, r in ipairs(M.dbRows("SELECT DISTINCT wild FROM entrances WHERE wild IS NOT NULL")) do add(r.wild) end
+    pcall(function() M.dbx("ALTER TABLE wild_open ADD COLUMN stood INTEGER") end)
+    for _, r in ipairs(M.dbRows("SELECT room, stood FROM wild_open")) do add(r.room, tonumber(r.stood) == 1) end
+    for _, r in ipairs(M.dbRows("SELECT DISTINCT room FROM wild_blocked")) do add(r.room, true) end
+    for _, r in ipairs(M.dbRows("SELECT DISTINCT wild FROM entrances WHERE wild IS NOT NULL")) do add(r.wild, true) end
   end)
-  return open, n
+  return open, n, stood
 end
 function M.sigilRockImage(base, mapName)
   local f = io.open(dir() .. "/" .. M.ROCK_FILE, "rb")
@@ -18773,7 +18779,7 @@ function M.sigilRockImage(base, mapName)
   local w, h, row, off = base.w, base.h, base.row, base.off
   if #rock < 54 or rock:sub(1, 2) ~= "BM" or le(rock, 19, 4) ~= w or le(rock, 23, 4) ~= h or le(rock, 29, 2) ~= 24 then return nil end
   local rockOff, rockRow = le(rock, 11, 4), math.ceil(w * 3 / 4) * 4
-  local open = M.rockOpenCells(mapName, w, h)
+  local open, _, beenIn = M.rockOpenCells(mapName, w, h)
   local function isRock(cell)
     local x = cell % w
     local o = rockOff + (h - 1 - (cell - x) / w) * rockRow + x * 3 + 1
@@ -18781,8 +18787,8 @@ function M.sigilRockImage(base, mapName)
     return b == 0 and g == 0 and r == 0
   end
   local n = 0
-  local stood = {}
-  for cell in pairs(open) do stood[cell] = true; if isRock(cell) then n = n + 1 else open[cell] = nil end end
+  local stood = beenIn
+  for cell in pairs(open) do if isRock(cell) then n = n + 1 else open[cell] = nil end end
   -- (water needing a sailing vessel - Annwn's cyan, the same as the underwater tunnels you swim: a patch the game
   -- refused a step into, whole - unless you've been in it - painted as rock too)
   if not (M.cfg.world or {}).vesselImport1 then pcall(M.vesselImport) end
@@ -18842,6 +18848,8 @@ function M.vesselNote(room, dir)
   local known = M.dbRow("SELECT room FROM wild_vessel WHERE room = %s", target)
   if known then return end
   pcall(M.dbx, "INSERT OR REPLACE INTO wild_vessel (room, t) VALUES (%s, %s)", target, os.time())
+  pcall(M.vesselLookLearn, target)
+  M.vesselSet[target - offset] = true
   if e and e.file == M.ROCK_BASE then
     M.worldRouteImages[e.file] = nil
     M.gridBlockedCache = nil
@@ -18878,6 +18886,7 @@ function M.vesselCells(mapName, w, h, rock, rockOff, rockRow, stood)
   local cells, n = {}, 0
   local offset = ((M.cfg.world or {}).offsets or {})[mapName]
   if not offset then return cells, n end
+  pcall(M.mmLookSave)
   local okR, rows = pcall(function()
     M.dbx("CREATE TABLE IF NOT EXISTS wild_vessel (room INTEGER PRIMARY KEY, t INTEGER)")
     return M.dbRows("SELECT room FROM wild_vessel")
@@ -18911,6 +18920,16 @@ function M.vesselCells(mapName, w, h, rock, rockOff, rockRow, stood)
       end
     end
   end
+  -- (and the mini-map's water joined to each refused step: M.vesselFlood)
+  pcall(M.mmLookLoad)
+  for _, row in ipairs(okR and rows or {}) do
+    local room = tonumber(row.room)
+    if room then
+      for cell in pairs(M.vesselFlood(room, stood, function(r) return M.mmLooks[r] end)) do
+        if not cells[cell] and not stood[cell] then cells[cell], n = true, n + 1 end
+      end
+    end
+  end
   return cells, n
 end
 -- the picture routes are planned on: the map's own, but the Sigil Underground's with its rock painted in
@@ -18926,22 +18945,30 @@ function M.worldRouteImage(mapName, noFetch)
   return base
 end
 -- a room of the wilds found open where the rock map has rock (stood in, or an exit leads to it): not rock from now on
-function M.rockOpenNote(room)
+function M.rockOpenNote(room, been)
   local p = room and M.worldPos(room)
   local e = p and M.worldFileFor(p.map)
   local img = e and e.file == M.ROCK_BASE and M.worldRouteImages[e.file]
   if not (img and img.rock) or M.isWildRoom(room) ~= true then return end
   local o = img.off + (img.h - 1 - p.y) * img.row + p.x * 3 + 1
   local b, g, r = img.data:byte(o, o + 2)
-  if not (b == 0 and g == 0 and r == 0) then return end
+  local rock = b == 0 and g == 0 and r == 0
   M.rockOpened = M.rockOpened or {}
-  if M.rockOpened[room] then return end
-  M.rockOpened[room] = true
+  -- (a room you're in is kept whether it's rock on the map or not: water you've been in isn't boat water)
+  local key = room .. (been and ":been" or "")
+  if M.rockOpened[key] or not (rock or been) then return end
+  M.rockOpened[key] = true
+  if been and not rock then
+    local known = M.dbRow("SELECT stood FROM wild_open WHERE room = %s", room)
+    if known and tonumber(known.stood) == 1 then return end
+  end
   pcall(M.dbx, "CREATE TABLE IF NOT EXISTS wild_open (room INTEGER PRIMARY KEY, t INTEGER)")
-  pcall(M.dbx, "INSERT OR REPLACE INTO wild_open (room, t) VALUES (%s, %s)", room, os.time())
+  pcall(function() M.dbx("ALTER TABLE wild_open ADD COLUMN stood INTEGER") end)
+  pcall(M.dbx, "INSERT OR REPLACE INTO wild_open (room, t, stood) VALUES (%s, %s, %s)", room, os.time(), been and 1 or 0)
   -- (open from now on in Oven's own planning; the saved map - the Rust planner's - is rebuilt with it next session)
   M.rockOpenSet = M.rockOpenSet or {}
-  M.rockOpenSet[p.y * img.w + p.x] = true
+  if rock then M.rockOpenSet[p.y * img.w + p.x] = true end
+  if been then M.vesselSet[p.y * img.w + p.x] = nil end
 end
 
 -- fetched from the game's GitHub when first needed (only while you look at the world map)
@@ -19027,7 +19054,7 @@ function M.worldNote(info)
   if wild then
     local worldFile = M.worldFileFor(name)
     local img = worldFile and M.worldImages[worldFile.file]
-    pcall(M.rockOpenNote, num)
+    pcall(M.rockOpenNote, num, true)
     local width = img and img.w or worldFile and worldFile.width or 2300
     local off = num - (y * width + x)
     if w.offsets[name] ~= off then
@@ -20476,8 +20503,200 @@ function M.worldMapRowLike(t)
   local s = t:gsub("%s+$", "")
   return #s > 0 and #s <= 60 and s:match("^ *%S+$") ~= nil and not s:match("^%s*%a+$")
 end
+-- The mini-map's water and road, cell by cell (the Sigil Underground: Annwn's colours don't say which water needs
+-- a sailing vessel - the game's own drawing does). Every "~" and "#" around you is kept (wild_look). A step the game
+-- refuses for want of a vessel: the "~" joined to it is boat water, routed round from then on (unless you've been
+-- in any of it - water you swim). "#" is road: Oven's own walks keep to it (M.OFF_ROAD_EXTRA).
+M.mmLooks = {}          -- room -> "~ r,g,b" / "# r,g,b" (this session's, and from wild_look)
+M.mmLooksNew = {}
+M.vesselSet, M.roadSet = {}, {}
+-- (a mini-map row, gaps and all: not the game's sentences - words with spaces or punctuation between - nor a
+-- prompt, nor one word)
+local function mmRowLike(t)
+  local s = t:gsub("%s+$", "")
+  if #s == 0 or #s > 60 or not s:find("%S") then return false end
+  if s:find("[<>%[%]%(%)%d]") or s:find("%a%a+[%s,;:'!?]+%a") or s:match("^%s*%a+[%.!?]?$") then return false end
+  return true
+end
+function M.mmLookLine(l, decho)
+  local h = M.worldHere
+  if not (h and h.wild) then M.mmAll = nil; return end
+  local e = M.worldFileFor(h.map)
+  if not (e and e.file == M.ROCK_BASE) then return end
+  if mmRowLike(l) then
+    local cols
+    if decho then
+      cols = {}
+      for _, sg in ipairs(M.dechoSegs(decho) or {}) do
+        for _ = 1, ulen(sg[2]) do cols[#cols + 1] = sg[1] end
+      end
+    end
+    M.mmAll = M.mmAll or {}
+    M.mmAll[#M.mmAll + 1] = { text = l:gsub("%s+$", ""), cols = cols }
+    return
+  end
+  local rows = M.mmAll
+  M.mmAll = nil
+  if rows and #rows >= 3 then M.mmLookNote(h.map, h.x, h.y, rows) end
+end
+function M.mmLookNote(map, x, y, rows, offset, w)
+  offset = offset or ((M.cfg.world or {}).offsets or {})[map]
+  w = w or 2300
+  if not offset then return 0 end
+  local ar, ac
+  for r, R in ipairs(rows) do local c = R.text:find("@", 1, true); if c then ar, ac = r, c end end
+  if not ar then return 0 end
+  local n = 0
+  for r, R in ipairs(rows) do
+    for c = 1, #R.text do
+      local ch = R.text:sub(c, c)
+      if ch == "~" or ch == "#" then
+        local px, py = x + c - ac, y + r - ar
+        if px >= 0 and py >= 0 and px < w then
+          local room = offset + py * w + px
+          local look = ch
+          if M.mmLooks[room] ~= look then
+            M.mmLooks[room], M.mmLooksNew[room] = look, look
+            n = n + 1
+          end
+          local cell = py * w + px
+          if ch == "#" then M.roadSet[cell] = true; M.vesselSet[cell] = nil end
+        end
+      end
+    end
+  end
+  if n > 0 and not M.mmLookTimer then
+    M.mmLookTimer = tempTimer(10, function() M.mmLookTimer = nil; pcall(M.mmLookSave) end)
+  end
+  return n
+end
+function M.mmLookSave()
+  if not next(M.mmLooksNew) then return end
+  local batch = M.mmLooksNew
+  M.mmLooksNew = {}
+  pcall(M.dbx, "CREATE TABLE IF NOT EXISTS wild_look (room INTEGER PRIMARY KEY, look TEXT)")
+  pcall(M.dbx, "BEGIN")
+  for room, look in pairs(batch) do pcall(M.dbx, "INSERT OR REPLACE INTO wild_look (room, look) VALUES (%s, %s)", room, look) end
+  pcall(M.dbx, "COMMIT")
+end
+-- what's kept, once a session: every cell's look, the road and the boat water from it
+function M.mmLookLoad()
+  if M.mmLoaded then return end
+  M.mmLoaded = true
+  local offset = ((M.cfg.world or {}).offsets or {})["Sigil Underground"]
+  if not offset then return end
+  local ok, rows = pcall(function()
+    M.dbx("CREATE TABLE IF NOT EXISTS wild_look (room INTEGER PRIMARY KEY, look TEXT)")
+    return M.dbRows("SELECT room, look FROM wild_look")
+  end)
+  for _, r in ipairs(ok and rows or {}) do
+    local room, look = tonumber(r.room), r.look
+    if room and look and not M.mmLooks[room] then
+      M.mmLooks[room] = look
+      if look:sub(1, 1) == "#" then M.roadSet[room - offset] = true end
+    end
+  end
+end
+-- the mini-map's look of a room: this session's, else kept
+function M.mmLookOf(room)
+  if M.mmLooks[room] then return M.mmLooks[room] end
+  local ok, r = pcall(function()
+    M.dbx("CREATE TABLE IF NOT EXISTS wild_look (room INTEGER PRIMARY KEY, look TEXT)")
+    return M.dbRow("SELECT look FROM wild_look WHERE room = %s", room)
+  end)
+  return ok and r and r.look or nil
+end
+-- once: the recordings' mini-maps (their colours: the @fg lines before each row) and their vessel refusals
+function M.mmLookImport()
+  M.cfg.world = M.cfg.world or {}
+  if M.cfg.world.mmLookImport1 then return 0 end
+  M.cfg.world.mmLookImport1 = true
+  M.saveSettings()
+  local offset = (M.cfg.world.offsets or {})["Sigil Underground"]
+  if not offset then return 0 end
+  local D = M.WILD_STEP
+  local n = 0
+  for _, f in ipairs({ "oven_record.old.txt", "oven_record.txt" }) do
+    local fh = io.open(getMudletHomeDir() .. "/" .. f, "r")
+    if fh then
+      local here, fg, rows, move
+      local function flush()
+        if rows and here and #rows >= 3 then n = n + M.mmLookNote("Sigil Underground", here.x, here.y, rows, offset) end
+        rows = nil
+      end
+      for l in fh:lines() do
+        if l:sub(1, 6) == "===== " then
+          flush()
+          local cmd = l:match("| cmd=([^|]*)|")
+          cmd = cmd and trim(cmd):lower():match("^(%a+)")
+          cmd = cmd and (M.DIR_SHORT[cmd] or cmd)
+          move = (cmd and D[cmd] and here) and { dir = cmd, x = here.x, y = here.y } or nil
+        elseif l:sub(1, 15) == "@gmcp room.info" then
+          flush()
+          local y, x = l:match('%["y"%]=(%d+),%["x"%]=(%d+)')
+          local underground = l:find('"Sigil Underground"', 1, true) and l:find('["wilds"]="true"', 1, true)
+          here = (underground and x) and { x = tonumber(x), y = tonumber(y) } or nil
+        elseif l:sub(1, 4) == "@fg " then
+          fg = {}
+          for a, b, r, g, bb in l:gmatch("(%d+)%-?(%d*)=(%d+),(%d+),(%d+)") do
+            for c = tonumber(a), tonumber(b ~= "" and b or a) do fg[c] = { tonumber(r), tonumber(g), tonumber(bb) } end
+          end
+        elseif l:sub(1, 1) ~= "@" then
+          if here and mmRowLike(l) then
+            rows = rows or {}
+            rows[#rows + 1] = { text = l:gsub("%s+$", ""), cols = fg or {} }
+          else
+            flush()
+            if move and trim(l) == "You need a sailing vessel to go there." then
+              local room = offset + (move.y + D[move.dir][2]) * 2300 + (move.x + D[move.dir][1])
+              pcall(M.dbx, "CREATE TABLE IF NOT EXISTS wild_vessel (room INTEGER PRIMARY KEY, t INTEGER)")
+              pcall(M.dbx, "INSERT OR REPLACE INTO wild_vessel (room, t) VALUES (%s, %s)", room, os.time())
+            end
+          end
+          fg = nil
+        end
+      end
+      flush()
+      fh:close()
+    end
+  end
+  pcall(M.mmLookSave)
+  return n
+end
+-- a refused step's water: the "~" the mini-map drew around it, joined to it, is boat water from now on (routed
+-- round) - unless you've stood in any of it (water you swim). Returns the cells.
+M.VESSEL_FLOOD_MAX = 20000
+function M.vesselFlood(room, stood, lookOf)
+  local offset = ((M.cfg.world or {}).offsets or {})["Sigil Underground"]
+  if not offset then return {} end
+  lookOf = lookOf or M.mmLookOf
+  local w = 2300
+  local start = room - offset
+  if lookOf(room) ~= "~" then return { [start] = true } end
+  local patch, queue, i = { [start] = true }, { start }, 1
+  while queue[i] do
+    local cell = queue[i]; i = i + 1
+    if stood and stood[cell] then return { [start] = true } end
+    if #queue > M.VESSEL_FLOOD_MAX then break end
+    local cx = cell % w
+    local cy = (cell - cx) / w
+    for dy = -1, 1 do for dx = -1, 1 do
+      local nc = (cy + dy) * w + cx + dx
+      if not patch[nc] and lookOf(offset + nc) == "~" then patch[nc] = true; queue[#queue + 1] = nc end
+    end end
+  end
+  return patch
+end
+function M.vesselLookLearn(room)
+  M.mmLookLoad()
+  local _, _, stood = M.rockOpenCells("Sigil Underground", 2300, 1500)
+  for cell in pairs(M.vesselFlood(room, stood, function(r) return M.mmLooks[r] end)) do M.vesselSet[cell] = true end
+  return true
+end
+
 -- the game's lines as they come: mini-map rows gathered, read when the map ends (you in the wilds)
 function M.worldMapLine(l, decho)
+  pcall(M.mmLookLine, l, decho)
   if M.worldMapRowLike(l) then
     M.mmRows = M.mmRows or {}
     local cols
@@ -26007,7 +26226,10 @@ function M.gridCosts(mapName, noSailing)
   local minCost = typical
   for name, e in pairs(a) do if name:sub(1, 1) ~= "@" and (e.n or 0) >= 2 and e.avg < minCost then minCost = math.max(0.2, e.avg) end end
   local rockOpen = img.rock and (M.rockOpenSet or {})
+  if img.rock then pcall(M.mmLookLoad) end
+  local vesselSet = img.rock and M.vesselSet
   local function cost(i)
+    if vesselSet and vesselSet[i] then return nil end
     if rockOpen and rockOpen[i] then return typical end
     local x = i % w
     local y = (i - x) / w
@@ -26027,7 +26249,8 @@ function M.gridCosts(mapName, noSailing)
     end
     return c or nil
   end
-  return { cost = cost, w = w, h = h, img = img, minCost = minCost, typical = typical, moves = moves, noSailing = noSailing }
+  return { cost = cost, w = w, h = h, img = img, minCost = minCost, typical = typical, moves = moves, noSailing = noSailing,
+    road = img.rock and next(M.roadSet) and M.roadSet or nil }
 end
 -- moves that can't be made (wild_blocked: a room and a direction - refused, or no exit that way): keyed
 -- cell × 8 + the direction's place in M.GRID_DX / M.GRID_DY
@@ -26222,7 +26445,13 @@ local function gridLegPath(mapName, x0, y0, x1, y1, maxDirs, quick, noSailing, G
     end
     if quick then
       local terrainCost = cost
-      cost = function(i) return M.gridTravelWeight(terrainCost(i)) end
+      -- (the Sigil Underground's road, as the mini-map draws it: kept to - the user's rule, the path first)
+      local road = G.road
+      cost = function(i)
+        local c = M.gridTravelWeight(terrainCost(i))
+        if c and road and not road[i] then c = c + M.OFF_ROAD_EXTRA end
+        return c
+      end
     end
     _, seg = M.astar(w, G.h, cost, y0 * w + x0, y1 * w + x1, quick and 1 or G.minCost, 400000, G.moves)
     if seg then break end
@@ -26345,6 +26574,7 @@ function M.longWildBridges(here, targets, used)
 end
 
 M.TRIP_WILD_STEPS = 120
+M.OFF_ROAD_EXTRA = 0.5      -- a step off the road counts this much more (Oven's own walks: the road is kept to)
 M.TRIP_BRIDGE_STEPS = 280
 M.TRIP_BRIDGE_ATTEMPTS = 6
 
@@ -37396,5 +37626,5 @@ if M.notesConsole and M.notesLayout ~= 3 and M.tabPages and M.tabPages.notes the
 end
 if M.notesConsole then pcall(M.notesRender, M.notesFilter) end
 -- the world map's waterways: the wrong terrain colours learned from them gone, the ones in your recordings read once
-tempTimer(4, function() pcall(M.worldWaterUnlearn); pcall(M.worldWaterImport); pcall(M.clanHallImport); pcall(M.tripCleanup); pcall(M.worldPaletteImport); pcall(M.worldLookImport); pcall(M.targetLight); pcall(M.questNextTick); pcall(M.rideLandImport); pcall(M.ebongateImport); pcall(M.wearMarginImport); pcall(M.mountLight); pcall(M.wayCleanup); pcall(M.worldZoneImport); pcall(M.gateImport); pcall(M.gateCmdFix); pcall(M.stRunFix); pcall(M.worldOffsetsFromMap); pcall(M.terrainImport); pcall(M.zoneMapImport); pcall(M.wildExitsImport) end)
+tempTimer(4, function() pcall(M.worldWaterUnlearn); pcall(M.worldWaterImport); pcall(M.clanHallImport); pcall(M.tripCleanup); pcall(M.worldPaletteImport); pcall(M.worldLookImport); pcall(M.targetLight); pcall(M.questNextTick); pcall(M.rideLandImport); pcall(M.ebongateImport); pcall(M.mmLookImport); pcall(M.wearMarginImport); pcall(M.mountLight); pcall(M.wayCleanup); pcall(M.worldZoneImport); pcall(M.gateImport); pcall(M.gateCmdFix); pcall(M.stRunFix); pcall(M.worldOffsetsFromMap); pcall(M.terrainImport); pcall(M.zoneMapImport); pcall(M.wildExitsImport) end)
 pcall(M.chatLoad); if M.chatConsole then pcall(M.chatRender); pcall(M.chatChips) end

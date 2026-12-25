@@ -10344,6 +10344,34 @@ def the_ebongate_is_learned_and_taken():
     eq(o.ev("RIDE and RIDE.to"), 81227, "a ride the planner can take")
 
 
+@test
+def boat_water_is_learned_from_the_mini_map():
+    o = Oven()
+    o.lua("""
+      sbo.cfg.world = { offsets = { ["Sigil Underground"] = 0 } }
+      sbo.worldFileFor = function() return { file = "sigilug.bmp" } end
+      -- a road (x = 5) through a lake: the mini-map around you at 5,5
+      local rows = {}
+      for y = 0, 8 do
+        local t = ""
+        for x = 1, 9 do t = t .. ((x == 5) and (y == 4 and "@" or "#") or "~") end
+        rows[#rows + 1] = { text = t }
+      end
+      sbo.mmLookNote("Sigil Underground", 5, 5, rows, 0, 2300)
+      ROAD = sbo.roadSet[3 * 2300 + 5] == true
+      -- refused: west into the lake from 5,5
+      sbo.isWildRoom = function() return true end
+      sbo.worldPos = function(id) return { map = "Sigil Underground", x = id % 2300, y = math.floor(id / 2300) } end
+      sbo.vesselNote(5 * 2300 + 5, "w")
+      WEST, FAR_WEST, EAST = sbo.vesselSet[5 * 2300 + 4] == true, sbo.vesselSet[2 * 2300 + 1] == true, sbo.vesselSet[5 * 2300 + 7] == true
+      ON_ROAD = sbo.vesselSet[5 * 2300 + 5] == true
+    """)
+    assert o.ev("ROAD"), "the road is kept"
+    assert o.ev("WEST") and o.ev("FAR_WEST"), "the lake the game refused, all of it joined to the step"
+    assert not o.ev("EAST"), "the water across the road isn't joined to it"
+    assert not o.ev("ON_ROAD")
+
+
 def plain(text):
     # (Oven's colour tags taken out: what's read)
     import re
