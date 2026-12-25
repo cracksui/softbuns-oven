@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.364"
+M.version = "1.99.365"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -33269,7 +33269,7 @@ roamGo = function(R, kept)
     end
     if not p then return M.roamStop("roam stopped: the walk ended outside the places left") end
     roamBegin(R, p)
-    R.replans, R.rested = 0, nil
+    R.replans, R.rested, R.noWaySaid = 0, nil, nil
     say("roam: tracking " .. R.word .. " in " .. p.label)
     R.phase = "wait"
     R.timer = tempTimer(0.5, function() roamKeep(R, function() roamTrack(R) end) end)
@@ -33278,7 +33278,24 @@ roamGo = function(R, kept)
   -- (on the map already: the walk stays on it - no recall, gates, rides; from elsewhere the first trip is any way there)
   local p = here and M.worldPos(here)
   R.legStayOn = (p and p.map == R.map) and R.map or nil
-  M.goTo(targets, arrived, function() M.roamStop("roam stopped: no way to any place left on " .. R.map .. " without leaving it") end,
+  -- (no way known from here - parts of a map Oven hasn't walked between: paused; it plans again as you walk,
+  -- and tracks once you're in a place left)
+  local function noWay()
+    if M.roam ~= R or R.arrived ~= arrived then return end
+    R.arrived = nil
+    if not R.legStayOn then return M.roamStop("roam stopped: no way to any place left on " .. R.map) end
+    local left, names = {}, {}
+    for _, q in ipairs(R.places) do
+      if not R.done[q.key] then left[#left + 1] = q; names[#names + 1] = q.label end
+    end
+    R.group, R.phase, R.pausedAt, R.noWay, R.noWayRoom, R.noWayAt = left, "paused", now(), true, M.currentRoom(), now()
+    if not R.noWaySaid then
+      R.noWaySaid = true
+      say("roam paused: Oven knows no way from here to " .. table.concat(names, ", ") .. " without leaving " .. R.map
+        .. " · walk toward one - the run plans again as you go and tracks once you're in one · sbo stop ends it")
+    end
+  end
+  M.goTo(targets, arrived, noWay,
     (#group == 1 and group[1].label) or ("the nearest of " .. #group .. " places"), nil, R.legStayOn and { stayOn = R.legStayOn } or nil)
 end
 
@@ -33318,6 +33335,16 @@ local function roamWatch(R)
   if R.phase == "paused" then
     if now() - R.pausedAt > ROAM_PAUSE_MAX then return M.roamStop("roam stopped: paused for 30 minutes") end
     if roamMoving() then return end
+    -- (no way known: planned again each time you've walked on, at most every 10 s)
+    if R.noWay then
+      local here = M.currentRoom()
+      if here and here ~= R.noWayRoom then R.pausedAt = now() end
+      if here and here ~= R.noWayRoom and now() - R.noWayAt >= 10 and M.userIdle(3) then
+        R.noWay, R.phase = nil, "wait"
+        return roamGo(R)
+      end
+      return
+    end
     -- (the walk never got going or was cut short - its planning dropped as you were moved (a lava sweep), an
     -- attack: planned again from here, twice at most; not after resting for stamina - that's yours to sort out)
     if not R.rested and (R.replans or 0) < 2 and now() - R.pausedAt >= 3 then

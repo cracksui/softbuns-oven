@@ -12984,6 +12984,41 @@ def roam_counts_every_try_since_the_reset():
 
 
 @test
+def roam_with_no_way_known_pauses_and_plans_again_as_you_walk():
+    o = Oven()
+    o.lua("""
+      MAPSTUB({})
+      sbo.roamDbReady()
+      for _, e in ipairs({ {1001, 500, 'Goblam'}, {1003, 600, 'Renn'} }) do
+        sbo.dbx("INSERT INTO entrances (wild, room, cmd, map, x, y, t) VALUES (%s, %s, 'n', 'Sigil Underground', 1, 1, 1)", e[1] + 17000000, e[2])
+        sbo.dbx("INSERT INTO room_xy (room, map, x, y, zone) VALUES (%s, 'Sigil Underground', 1, 1, %s)", e[2], e[3])
+      end
+      for _, r in ipairs({17999999, 17999998}) do sbo.dbx("INSERT INTO room_xy (room, map, x, y, zone) VALUES (%s, 'Sigil Underground', 1, 1, NULL)", r) end
+      sbo.cfg.roamKeep = "none"
+      sbo.fighting = function() return false end
+      sbo.userIdle = function() return true end
+      SAID, sent, trips = {}, {}, {}
+      sbo.log = function(m) SAID[#SAID+1] = m end
+      sbo.sendOwn = function(cmd) sent[#sent + 1] = cmd end
+      sbo.goTo = function(targets, arrived, noRoute) trips[#trips + 1] = { targets = targets, arrived = arrived }; if NOWAY then noRoute() end end
+      function AT(room) gmcp.room = {info={num=tostring(room)}}; sbo.mapRoom = room end
+      function FIRE_ROAM() local id = sbo.roam and sbo.roam.timer; if id and timers[id] then local f = timers[id][2]; timers[id] = nil; f() end end
+      function WATCH() local id = assert(sbo.roam, "no run").watch; local t = assert(timers[id], "no watch timer"); timers[id] = nil; t[2]() end
+      AT(17999999); NOWAY = true
+      sbo.command("roam dinger in Sigil Underground")
+    """)
+    eq(o.ev("sbo.roam and sbo.roam.phase"), "paused", "no way known: paused, not stopped")
+    assert o.ev("SAID[#SAID]:find('Goblam') ~= nil and SAID[#SAID]:find('Renn') ~= nil"), "names the places it can't reach"
+    o.lua("WATCH(); WATCH()")
+    eq(o.ev("#trips"), 1, "standing still: no planning again")
+    o.lua("AT(17999998); CLOCK_OFFSET = CLOCK_OFFSET + 11; n = #SAID; WATCH()")
+    eq(o.ev("#trips"), 2, "walked on: planned again")
+    eq(o.ev("#SAID - n"), 0, "and the pause isn't said again")
+    o.lua("AT(600); WATCH(); FIRE_ROAM()")
+    eq(o.ev("sent[#sent]"), "track dinger", "walked into Renn: tracks")
+
+
+@test
 def roam_keeps_levitation_up():
     o = Oven()
     o.lua("""
