@@ -8577,8 +8577,21 @@ def marks_list_is_read_and_checks_mark_requirements():
     o.block(["[Yeoman-1                        ] - Levels   1 - 241               Gain marks.",
              "You have 0 of the 30 listed Marks.", "<1hp>"], cmds=["marks list yeoman"], fg={1: o.L.table_from(Y)})
     eq(o.ev("sbo.marksHave().n"), 2, "kept the full list")
-    o.lua("sbo.marksScore(130); SAID = {}; local say = sbo.say; sbo.say = function(m) SAID[#SAID+1] = m end; sbo.marksScore(131); sbo.marksScore(131); sbo.say = say")
-    eq(o.ev("#SAID"), 1, "a new mark in score: said once")
+    # score mark: every mark you have, one page - complete, so a mark not on it is one you don't have
+    o.lua("sent = {}; sbo.sendOwn = function(c) sent[#sent+1] = c end; sbo.userIdle = function() return true end; sbo.mayAutoSend = function() return true end")
+    o.lua("sbo.marksScore(3)")
+    for id in list(o.ev("timers").keys()): o.lua("local t = timers[%d]; if t then timers[%d] = nil; t[2]() end" % (id, id))
+    eq(list(o.ev("sent").values()), ["score mark"], "score's count isn't what's kept: score mark read quietly")
+    o.block(["You have obtained the following Marks:",
+             "[Barrier                         ] [Light                           ] [Spaghetti                       ]",
+             "You have 3 of the 912 listed Marks.", "", "<1hp>"], cmds=["score mark"])
+    eq(o.ev("sbo.marksHave().n"), 3)
+    eq(o.ev("U('Mark of Spaghetti equal to True')"), "true|nil|0", "now known")
+    eq(o.ev("U('Mark of Dragon equal to True')"), "false|needs Mark of Dragon|0", "not on score mark: you don't have it")
+    o.lua("sent = {}; sbo.marksScore(3)")
+    eq(o.ev("#sent"), 0, "same count: nothing to read")
+    o.block(page2, cmds=["c"], fg={1: "0,255,0", 2: "255,255,0"})
+    eq(o.ev("sbo.marksHave().n"), 3, "marks list doesn't replace score mark's")
 
 
 @test

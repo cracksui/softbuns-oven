@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.363"
+M.version = "1.99.364"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -402,6 +402,8 @@ M.commands = {
   { word = "quest",     min = 1, kind = "item",
     argsOk = function(r) local w = r:match("^(%S+)%s+%S") return w ~= nil and #w >= 2 and ("identify"):sub(1, #w) == w end },
   { word = "score",     min = 2, kind = "reagents", argsOk = function(r) return r == "reagents" end },
+  -- "score mark": the marks you have (read for items' mark requirements), shown as the game sends it
+  { word = "score",     min = 2, kind = "scoremarks", argsOk = function(r) return r == "mark" or r == "marks" end },
   { word = "score",     min = 2, kind = "score" },    -- "sc" is score in Materia Magica
   { word = "affects",   min = 2, kind = "affects" },
   { word = "help",      min = 3, kind = "help" },     -- shown as-is in the help window
@@ -33569,9 +33571,10 @@ end)() end
 
 
 ---------------------------------------------------------------------------
--- Your marks: "marks list" (or "mark list") pages every mark in the game, the ones you have in green, and ends
--- "You have 104 of the 637 listed Marks." - read whenever you page through it, kept per character. Items'
--- "Mark of X equal to True" requirements are checked against it (M.markRequirement).
+-- Your marks, kept per character: "score mark" lists every one you have ("You have 130 of the 912 listed
+-- Marks.") - read when you type it, and quietly when score's mark count changes. "marks list" (all 637 it
+-- lists, yours in green) is read too, until score mark has been. Items' "Mark of X equal to True"
+-- requirements are checked against them (M.markRequirement).
 ---------------------------------------------------------------------------
 do (function()
 -- (a line's colour: "0,255,0" live, {0, 255, 0} replayed)
@@ -33598,7 +33601,7 @@ function M.markRequirement(what, op, val)
     local mark = part:match("^mark of (.+)$")
     if mark then
       names[#names + 1] = "Mark of " .. mark:gsub("^%l", string.upper)
-      if not mine or not mine.listed[mark] then unknownPart = true
+      if not mine or (not mine.complete and not mine.listed[mark]) then unknownPart = true
       elseif mine.names[mark] then any = true end
     else
       -- (a class: "paladin or mark of valor")
@@ -33620,17 +33623,56 @@ function M.markRequirement(what, op, val)
   return true, nil, true
 end
 
--- score's mark count (all your marks, some not listed): a change since the list was read - say so, once
+-- "score mark": "You have obtained the following Marks:", rows of [Name] [Name] [Name], then the count
+function M.scoreMarksRead(lines)
+  local names, n, started = {}, 0, false
+  for _, l in ipairs(lines or {}) do
+    local t = trim(l)
+    if t == "You have obtained the following Marks:" then started, names, n = true, {}, 0
+    elseif started then
+      local have = tonumber(t:match("^You have (%d+) of the %d+ listed Marks%.$"))
+      if have then
+        if have ~= n then return false end
+        local old = M.marksHave()
+        M.cfg.marksHave = M.cfg.marksHave or {}
+        M.cfg.marksHave[who()] = { names = names, listed = {}, n = n, at = os.time(), complete = true }
+        M.saveSettings()
+        if not (old and old.complete and old.n == n) then
+          M.say(("marks: %d kept · items' mark requirements are checked against them"):format(n))
+        end
+        return true
+      end
+      for name in t:gmatch("%[%s*(.-)%s*%]") do
+        if name ~= "" and not names[name:lower()] then names[name:lower()], n = true, n + 1 end
+      end
+    end
+  end
+  return false
+end
+
+-- score's mark count: not what's kept (a new mark, or only marks list read) - score mark read quietly, once a count
+local function readScoreMarks(count, tries)
+  if M.marksAsked ~= count then return end
+  if M.cap or M.quietNext or M.fighting() or M.walk or M.running or M.trip or not M.userIdle(2) then
+    if tries < 20 then tempTimer(3, function() readScoreMarks(count, tries + 1) end) end
+    return
+  end
+  M.quietly("score mark", "scoremarks", function(lines) if lines then pcall(M.scoreMarksRead, lines) end end)
+end
 function M.marksScore(count)
   M.marksScoreSeen = count
   local mine = M.marksHave()
-  if not mine then return end
-  if not mine.score then mine.score = count; return M.saveSettings() end
-  if count ~= mine.score and M.marksNudged ~= count then
-    M.marksNudged = count
-    M.say(("marks: score says %d now (was %d) · marks list (paged to the end) updates the mark checks"):format(count, mine.score))
-  end
+  if mine and mine.complete and mine.n == count then return end
+  if M.marksAsked == count then return end
+  M.marksAsked = count
+  tempTimer(2, function() readScoreMarks(count, 0) end)
 end
+M.addBlockReader("score_marks", "*", function(b)
+  for _, c in ipairs(b.cmds or {}) do
+    local r = trim(c):lower()
+    if r:match("^sc%a*%s+marks?$") then return M.scoreMarksRead(b.lines) end
+  end
+end)
 
 local pending
 M.addBlockReader("marks_list", "*", function(b)
@@ -33653,7 +33695,10 @@ M.addBlockReader("marks_list", "*", function(b)
       for _ in pairs(got.listed) do count = count + 1 end
       for _ in pairs(got.names) do n = n + 1 end
       got.n = n
-      if count == tonumber(listed) and n == tonumber(have) then
+      local kept = M.marksHave()
+      if kept and kept.complete then
+        -- (score mark has been read: it has them all)
+      elseif count == tonumber(listed) and n == tonumber(have) then
         M.cfg.marksHave = M.cfg.marksHave or {}
         M.cfg.marksHave[who()] = { names = got.names, listed = got.listed, n = n, at = os.time(), score = M.marksScoreSeen }
         M.saveSettings()
