@@ -5811,6 +5811,28 @@ def the_sigil_underground_is_planned_on_annwns_rock():
 
 
 @test
+def no_rest_is_tried_in_the_sigil_undergrounds_wilds():
+    o = Oven()
+    o.lua("""
+      MAPSTUB({})
+      sbo.isWildRoom = function(id) return id >= 17000000 end
+      sbo.worldPos = function(id) return { map = id >= 17000000 and "Sigil Underground" or "Alyria", x = 1, y = 1 } end
+      sbo.cfg.stNoRegen = {}
+      sbo.lastStatusPrompt = "<3016hp 2246sp 100st>"
+      sbo.inGame = function() return true end
+      sbo.stNow = function() return 100 end
+      sbo.stMax = function() return 1500 end
+      sent = {}; sbo.sendOwn = function(c) sent[#sent + 1] = c end
+      sbo.herbalEat = function(name) sent[#sent + 1] = "eat " .. name end
+      gmcp.room = { info = { num = "17000001" } }; sbo.mapRoom = 17000001
+      sbo.stRest(800, function() end, "before the walk")
+    """)
+    eq(o.ev("sent[1]"), "eat refresh", "refresh, not rest")
+    o.lua("sbo.stResting = nil; sent = {}; gmcp.room = { info = { num = '500' } }; sbo.mapRoom = 500; sbo.stRest(800, function() end)")
+    eq(o.ev("sent[1]"), "rest", "inside a place: rest")
+
+
+@test
 def trip_avoids_deep_water_after_sailing_refusal_and_reuses_recall_check():
     o = Oven()
     o.lua("""
@@ -13239,7 +13261,8 @@ def no_stamina_back_from_resting_mixes_refresh():
     o = Oven()
     o.lua("""
       MAPSTUB({})
-      sbo.dbx("INSERT INTO room_xy (room, map, x, y, zone) VALUES (17999999, 'Sigil Underground', 1, 1, NULL)")
+      -- (another map's wilds with no regen: learned from a rest that gives nothing back - the Underground's is the user's rule)
+      sbo.dbx("INSERT INTO room_xy (room, map, x, y, zone) VALUES (17999999, 'Dry Caves', 1, 1, NULL)")
       gmcp.room = {info={num="17999999"}}; sbo.mapRoom = 17999999
       gmcp.char = {vitals={st="600"}}
       sbo.cfg.maxes = {st = 1500}
@@ -13270,7 +13293,7 @@ def no_stamina_back_from_resting_mixes_refresh():
     eq(cmds[:2], ["rest", "stand"], "rested first, then stood up when nothing came back")
     eq(cmds.count("mix 'refresh'"), 2, "two mixtures: 600 -> 1136")
     eq(cmds.count('eat "a warm brown herbal mixture"'), 2, "each eaten")
-    assert o.ev("sbo.cfg.stNoRegen['wilds:Sigil Underground']"), "kept for the Underground's tunnels"
+    assert o.ev("sbo.cfg.stNoRegen['wilds:Dry Caves']"), "kept for that map's tunnels"
     o.lua("""sent, went = {}, false; gmcp.char.vitals.st = "500"
       sbo.stRest(700, function() went = true end)
       for i = 1, 200 do if went or not STEP() then break end end""")

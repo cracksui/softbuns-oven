@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.369"
+M.version = "1.99.370"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -28378,7 +28378,15 @@ local function stNoRegenKey()
   local key = M.placeKey(here)
   return key and tostring(key) or nil
 end
+-- the user's rule: resting in the Sigil Underground's wilds gives nothing back - refresh is mixed there, never a rest
+-- tried first (inside its places, resting works)
+M.ST_NO_REGEN_WILDS = { ["Sigil Underground"] = true }
 function M.stNoRegenHere()
+  local here = M.currentRoom()
+  if here and M.isWildRoom(here) then
+    local p = M.worldPos(here)
+    if p and M.ST_NO_REGEN_WILDS[p.map] then return true end
+  end
   local key = stNoRegenKey()
   return key ~= nil and (M.cfg.stNoRegen or {})[key] == true
 end
