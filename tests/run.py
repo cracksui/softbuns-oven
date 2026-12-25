@@ -10372,6 +10372,27 @@ def boat_water_is_learned_from_the_mini_map():
     assert not o.ev("ON_ROAD")
 
 
+@test
+def at_a_signpost_a_run_your_way_beats_walking_on():
+    o = Oven()
+    o.lua("""
+      sbo.isWildRoom = function(id) return id >= 1000000 end
+      sbo.worldPos = function(id) return { map = "Sigil Underground", x = (id - 1000000) % 2300, y = math.floor((id - 1000000) / 2300) } end
+      local function cell(x, y) return 1000000 + y * 2300 + x end
+      SIGN, TUNNEL, BACK = cell(100, 100), cell(150, 125), cell(60, 100)
+      sbo.signposts = function() return { { room = SIGN, dests = { tunnel = true, home = true } } } end
+      sbo.runData = function() return { ends = { home = BACK }, endsFrom = {} } end
+      sbo.runEndGuess = function(name) return name == "tunnel" and TUNNEL or nil end
+      local plan = { legs = { { kind = "wild", from = SIGN, to = TUNNEL }, { kind = "step", from = TUNNEL, to = 5, cmd = "e" } } }
+      LEG = sbo.tripSignpostRun(SIGN, plan, { used = {} })
+      local away = { legs = { { kind = "wild", from = SIGN, to = cell(100, 160) } } }
+      AWAY = sbo.tripSignpostRun(SIGN, away, { used = {} })
+    """)
+    eq(o.ev("LEG and LEG.name"), "tunnel", "the run toward the tunnel, its end guessed")
+    eq(o.ev("LEG.to"), o.ev("TUNNEL"))
+    assert not o.ev("AWAY"), "no run that heads your way: walked on"
+
+
 def plain(text):
     # (Oven's colour tags taken out: what's read)
     import re

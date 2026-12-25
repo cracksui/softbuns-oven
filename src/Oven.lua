@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.373"
+M.version = "1.99.374"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -28115,7 +28115,11 @@ function M.tripContinueInner()
   -- the user's rule: in a town, where is FIRST - where the plan goes in this place is one of its features (the
   -- Ebongate's shop: "sigil-underground"): the game's own path to it, walked, then planned on from there
   local whereLeg = (not outside(here) and not T.used.noWhereGo) and M.tripWhereFeature(here, plan.legs, T) or nil
-  if whereLeg then
+  -- the user's rule: signposts first - at one, a walk on through the wilds is a run instead when one heads your way
+  local signRun = not whereLeg and M.isWildRoom(here) and M.tripSignpostRun(here, plan, T) or nil
+  if signRun then
+    leg = signRun
+  elseif whereLeg then
     leg = { kind = "wherego", from = here, to = whereLeg.room, feature = whereLeg.feature, fallback = leg }
   elseif not plan.mapped and not outside(here) then
     local hk = M.placeKey(here)
@@ -28192,6 +28196,46 @@ function M.tripContinueInner()
     T.rest = { legs = rest, at = leg.to, cost = plan.cost, gold = gold, mapped = plan.mapped }
   end
   M.legStart(leg, T)
+end
+-- At a signpost, the plan walking on through the wilds: a run from it that heads your way instead - its end (known,
+-- else the guess: learned as you run) closer to where the plan leaves the wilds by a fair part of the run (it's faster and easier than
+-- the walk, the user's word: signposts first, when they go your way). Planned on from where it ends.
+M.SIGN_RUN_MIN = 15          -- cells closer at least
+M.SIGN_RUN_SHARE = 0.4       -- and at least this share of the run's length closer (not off to the side)
+function M.tripSignpostRun(here, plan, T)
+  local first = plan.legs[1]
+  if not first or first.kind ~= "wild" then return nil end
+  local sign
+  for _, sp in ipairs(M.signposts()) do if sp.room == here then sign = sp; break end end
+  if not sign then return nil end
+  -- (where the plan leaves the wilds: the last room of the wilds it reaches)
+  local goal
+  for _, L in ipairs(plan.legs) do
+    if L.to and M.isWildRoom(L.to) then goal = L.to
+    elseif L.from and M.isWildRoom(L.from) then goal = L.from; break end
+  end
+  local p, g = M.worldPos(here), goal and M.worldPos(goal)
+  if not (p and g and p.map == g.map) then return nil end
+  local function cheb(a, b) return math.max(math.abs(a.x - b.x), math.abs(a.y - b.y)) end
+  local now = cheb(p, g)
+  local r = M.runData()
+  local best
+  for name in pairs(sign.dests) do
+    local known = ((r.endsFrom or {})[name] or {})[tostring(here)] or r.ends[name]
+    local e = tonumber(known or M.runEndGuess(name))
+    local q = e and M.worldPos(e)
+    local refusedAt = (M.runRefused or {})[name .. ":" .. tostring(here)]
+    local refused = refusedAt and os.time() - refusedAt <= M.RUN_REFUSED_FOR
+    if q and q.map == p.map and e ~= here and not refused and not T.used["run:" .. name .. ":" .. here] then
+      local closer, length = now - cheb(q, g), cheb(p, q)
+      if closer >= M.SIGN_RUN_MIN and closer >= M.SIGN_RUN_SHARE * length and (not best or closer > best.closer) then
+        best = { name = name, to = e, closer = closer, guess = not known or nil }
+      end
+    end
+  end
+  if not best then return nil end
+  T.rest = nil
+  return { kind = "run", name = best.name, from = here, to = best.to, guess = best.guess }
 end
 -- a feature of the place you're in (its where is list) that the plan goes to before leaving it: the furthest one
 -- (asked once for each room and feature, so a walk that comes back to it plans as before)
