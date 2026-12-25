@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.368"
+M.version = "1.99.369"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -18724,6 +18724,123 @@ function M.worldImage(mapName, noFetch)
   return img
 end
 
+-- The Sigil Underground's rock. The game's bitmap (sigilug.bmp) is 98% one colour there - it doesn't show the
+-- tunnels, so routes went through rock and found its walls a step at a time. Annwn's map of it (the world view's,
+-- one pixel a room) does: black is rock (2026-12-24, the user's rooms: 16 of 3,348 stood in on black, 87% of the
+-- walls the game refused go into it). Routes are planned on the game's bitmap with Annwn's rock painted in
+-- (M.ROCK_HEX, never walked into), but not where you've been: rooms stood in (walls known there, entrances,
+-- wild_open) and the rooms their exits lead to. Terrain costs are the game's bitmap's colours, as before.
+-- Saved as its own file, for the Rust planner, rebuilt when the open cells change.
+M.ROCK_BASE, M.ROCK_FILE, M.ROCK_ROUTE_FILE, M.ROCK_HEX = "sigilug.bmp", "sigilug-annwn-20261023.bmp", "sigilug-route.bmp", "000000"
+function M.rockOpenCells(mapName, w, h)
+  local offset = ((M.cfg.world or {}).offsets or {})[mapName]
+  local open, n = {}, 0
+  if not offset then return open, n end
+  local function add(room)
+    local cell = tonumber(room) and tonumber(room) - offset
+    if cell and cell >= 0 and cell < w * h and not open[cell] then open[cell], n = true, n + 1 end
+  end
+  pcall(function()
+    M.dbx("CREATE TABLE IF NOT EXISTS wild_open (room INTEGER PRIMARY KEY, t INTEGER)")
+    for _, r in ipairs(M.dbRows("SELECT room FROM wild_open")) do add(r.room) end
+    for _, r in ipairs(M.dbRows("SELECT DISTINCT room FROM wild_blocked")) do add(r.room) end
+    for _, r in ipairs(M.dbRows("SELECT DISTINCT wild FROM entrances WHERE wild IS NOT NULL")) do add(r.wild) end
+  end)
+  return open, n
+end
+function M.sigilRockImage(base, mapName)
+  local f = io.open(dir() .. "/" .. M.ROCK_FILE, "rb")
+  if not f then
+    if not M.worldSigilDisplayRequested then
+      M.worldSigilDisplayRequested = true
+      M.worldFetch({ file = M.ROCK_FILE, url = "https://raw.githubusercontent.com/" .. M.REPO .. "/main/maps/" .. M.ROCK_FILE })
+    end
+    return nil
+  end
+  local rock = f:read("*a"); f:close()
+  local w, h, row, off = base.w, base.h, base.row, base.off
+  if #rock < 54 or rock:sub(1, 2) ~= "BM" or le(rock, 19, 4) ~= w or le(rock, 23, 4) ~= h or le(rock, 29, 2) ~= 24 then return nil end
+  local rockOff, rockRow = le(rock, 11, 4), math.ceil(w * 3 / 4) * 4
+  local open = M.rockOpenCells(mapName, w, h)
+  local function isRock(cell)
+    local x = cell % w
+    local o = rockOff + (h - 1 - (cell - x) / w) * rockRow + x * 3 + 1
+    local b, g, r = rock:byte(o, o + 2)
+    return b == 0 and g == 0 and r == 0
+  end
+  local n = 0
+  for cell in pairs(open) do if isRock(cell) then n = n + 1 else open[cell] = nil end end
+  local key = table.concat({ #rock, #base.data, n, 1 }, ":")
+  local path = dir() .. "/" .. M.ROCK_ROUTE_FILE
+  local W = M.cfg.world or {}
+  if W.rockRouteKey == key then
+    local cached = io.open(path, "rb")
+    if cached then
+      local data = cached:read("*a"); cached:close()
+      if #data == #base.data then
+        return { data = data, w = w, h = h, row = row, off = off, name = mapName, path = path, rock = true, base = base }
+      end
+    end
+  end
+  local black = string.char(0, 0, 0)
+  local parts = { base.data:sub(1, off) }
+  for y = 0, h - 1 do
+    local line = (h - 1 - y)
+    local src = base.data:sub(off + line * row + 1, off + line * row + row)
+    local r0 = rockOff + line * rockRow
+    local out, runStart = {}, 1
+    for x = 0, w - 1 do
+      local o = r0 + x * 3 + 1
+      local b, g, r = rock:byte(o, o + 2)
+      if b == 0 and g == 0 and r == 0 and not open[y * w + x] then
+        out[#out + 1] = src:sub(runStart, x * 3)
+        out[#out + 1] = black
+        runStart = x * 3 + 4
+      end
+    end
+    out[#out + 1] = src:sub(runStart)
+    parts[#parts + 1] = table.concat(out)
+  end
+  -- (rows are stored bottom-up: written in file order)
+  local rows = {}
+  for i = #parts, 2, -1 do rows[#rows + 1] = parts[i] end
+  local data = parts[1] .. table.concat(rows)
+  if #data ~= #base.data then return nil end
+  local out = io.open(path, "wb")
+  if out then out:write(data); out:close(); W.rockRouteKey = key; M.cfg.world = W; M.saveSettings() end
+  return { data = data, w = w, h = h, row = row, off = off, name = mapName, path = out and path or base.path, rock = true, base = base }
+end
+-- the picture routes are planned on: the map's own, but the Sigil Underground's with its rock painted in
+M.worldRouteImages = {}
+function M.worldRouteImage(mapName, noFetch)
+  local base, why = M.worldImage(mapName, noFetch)
+  local e = base and M.worldFileFor(mapName)
+  if not (e and e.file == M.ROCK_BASE) then return base, why end
+  local routed = M.worldRouteImages[e.file]
+  if routed and routed.base == base then return routed end
+  local okR, made = pcall(M.sigilRockImage, base, mapName)
+  if okR and made then M.worldRouteImages[e.file] = made; return made end
+  return base
+end
+-- a room of the wilds found open where the rock map has rock (stood in, or an exit leads to it): not rock from now on
+function M.rockOpenNote(room)
+  local p = room and M.worldPos(room)
+  local e = p and M.worldFileFor(p.map)
+  local img = e and e.file == M.ROCK_BASE and M.worldRouteImages[e.file]
+  if not (img and img.rock) or M.isWildRoom(room) ~= true then return end
+  local o = img.off + (img.h - 1 - p.y) * img.row + p.x * 3 + 1
+  local b, g, r = img.data:byte(o, o + 2)
+  if not (b == 0 and g == 0 and r == 0) then return end
+  M.rockOpened = M.rockOpened or {}
+  if M.rockOpened[room] then return end
+  M.rockOpened[room] = true
+  pcall(M.dbx, "CREATE TABLE IF NOT EXISTS wild_open (room INTEGER PRIMARY KEY, t INTEGER)")
+  pcall(M.dbx, "INSERT OR REPLACE INTO wild_open (room, t) VALUES (%s, %s)", room, os.time())
+  -- (open from now on in Oven's own planning; the saved map - the Rust planner's - is rebuilt with it next session)
+  M.rockOpenSet = M.rockOpenSet or {}
+  M.rockOpenSet[p.y * img.w + p.x] = true
+end
+
 -- fetched from the game's GitHub when first needed (only while you look at the world map)
 function M.worldFetch(e)
   M.worldFetching = M.worldFetching or {}
@@ -18807,6 +18924,7 @@ function M.worldNote(info)
   if wild then
     local worldFile = M.worldFileFor(name)
     local img = worldFile and M.worldImages[worldFile.file]
+    pcall(M.rockOpenNote, num)
     local width = img and img.w or worldFile and worldFile.width or 2300
     local off = num - (y * width + x)
     if w.offsets[name] ~= off then
@@ -23350,7 +23468,7 @@ function M.routeSnapshotBuild()
     for _, name in ipairs(ordered) do
       local file = M.worldFileFor(name)
       local offset = file and M.cellRoom(name, 0, 0)
-      local img = offset and not files[file.file] and M.worldImage(name, true)
+      local img = offset and not files[file.file] and M.worldRouteImage(name, true)
       if img and img.path then
         local map = { name = name, offset = offset, w = img.w, h = img.h }
         local id = #S.maps + 1
@@ -25668,7 +25786,13 @@ function M.wildExitsNote(info)
   if type(info) ~= "table" or tostring(info.wilds) ~= "true" or type(info.exits) ~= "table" then return end
   local room = tonumber(info.num)
   local any = false
-  for d in pairs(M.WILD_STEP) do if info.exits[d] then any = true end end
+  for d in pairs(M.WILD_STEP) do
+    if info.exits[d] then
+      any = true
+      local to = tonumber(info.exits[d])
+      if to and to > 0 then pcall(M.rockOpenNote, to) end
+    end
+  end
   if not room or not any then return end
   local added = false
   for d in pairs(M.WILD_STEP) do
@@ -25711,7 +25835,7 @@ end
 -- map's picture (not downloaded yet: the world map's view fetches it) every cell costs the typical step
 M.WORLD_SIZE = { w = 2300, h = 1500 }
 function M.gridCosts(mapName, noSailing)
-  local img = M.worldImage(mapName, true)
+  local img = M.worldRouteImage(mapName, true)
   if not img then
     local a0, b0 = M.terrainCosts()
     local typ = M.terrainTypical(a0, b0)
@@ -25727,7 +25851,9 @@ function M.gridCosts(mapName, noSailing)
   local data, w, h, row, off = img.data, img.w, img.h, img.row, img.off
   local minCost = typical
   for name, e in pairs(a) do if name:sub(1, 1) ~= "@" and (e.n or 0) >= 2 and e.avg < minCost then minCost = math.max(0.2, e.avg) end end
+  local rockOpen = img.rock and (M.rockOpenSet or {})
   local function cost(i)
+    if rockOpen and rockOpen[i] then return typical end
     local x = i % w
     local y = (i - x) / w
     local o = off + (h - 1 - y) * row + x * 3 + 1
@@ -25740,7 +25866,7 @@ function M.gridCosts(mapName, noSailing)
       local needsVessel = noSailing and (M.sailingTerrain(t)
         or (not t and ((M.worldEdges or {})[hex] == "sea" or M.worldUsualSym(hex) == "~")))
       if needsVessel or M.openOceanColour(hex, t, (W.look or {})[hex])
-          or (not t and (refused[hex] or 0) >= 2) then c = false
+          or (img.rock and hex == M.ROCK_HEX) or (not t and (refused[hex] or 0) >= 2) then c = false
       else c = M.terrainCost(t, a, b, typical) end
       byColour[k] = c
     end

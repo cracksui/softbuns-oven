@@ -5776,6 +5776,41 @@ def places_far_apart_in_the_wilds_are_joined_by_a_long_walk():
 
 
 @test
+def the_sigil_underground_is_planned_on_annwns_rock():
+    o = Oven()
+    folder = Path(o.home) / "oven_maps"
+    folder.mkdir(exist_ok=True)
+    import struct
+    def bmp(path, w, h, colour_at):
+        row = (w * 3 + 3) // 4 * 4
+        data = bytearray()
+        for y in range(h - 1, -1, -1):
+            line = bytearray()
+            for x in range(w): line += bytes(colour_at(x, y)[::-1])
+            data += line + b"\0" * (row - len(line))
+        head = b"BM" + struct.pack("<IHHI", 54 + len(data), 0, 0, 54) + struct.pack("<IiiHHIIiiII", 40, w, h, 1, 24, 0, len(data), 0, 0, 0, 0)
+        open(path, "wb").write(head + data)
+    # the game's: one colour; Annwn's: a tunnel along y = 2, rock elsewhere
+    bmp(folder / "sigilug.bmp", 8, 5, lambda x, y: (0x73, 0x3b, 0x71))
+    bmp(folder / "sigilug-annwn-20261023.bmp", 8, 5, lambda x, y: (128, 128, 128) if y == 2 else (0, 0, 0))
+    o.lua("""
+      sbo.cfg.world = { offsets = { ["Sigil Underground"] = 5000 }, terrain = { ["733b71"] = "gravel road" } }
+      sbo.worldFileFor = function(name) return { file = "sigilug.bmp" } end
+      sbo.gridBlocked = function() return {} end
+      sbo.dbx("INSERT OR REPLACE INTO wild_blocked (room, dir, t) VALUES (%s, 'n', 1)", 5000 + 4 * 8 + 6)   -- (stood in, at 6,4)
+      local G = sbo.gridCosts("Sigil Underground")
+      TUNNEL, ROCK, STOOD = G.cost(2 * 8 + 3) ~= nil, G.cost(0 * 8 + 3) ~= nil, G.cost(4 * 8 + 6) ~= nil
+      local base = sbo.worldImage("Sigil Underground", true)
+      BASE_UNTOUCHED = not base.rock
+    """)
+    assert o.ev("TUNNEL"), "the tunnel is walked"
+    assert not o.ev("ROCK"), "rock isn't"
+    assert o.ev("STOOD"), "a cell you've stood in is open, rock on Annwn's or not"
+    assert o.ev("BASE_UNTOUCHED"), "the game's own bitmap is kept for colours and the view"
+    assert (folder / "sigilug-route.bmp").exists(), "saved for the Rust planner"
+
+
+@test
 def trip_avoids_deep_water_after_sailing_refusal_and_reuses_recall_check():
     o = Oven()
     o.lua("""
