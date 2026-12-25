@@ -10427,6 +10427,28 @@ def a_tunnel_through_a_place_is_a_way_between_two_parts_of_the_wilds():
     assert not o.ev("INSIDE"), "a walk through a place goes on inside it"
 
 
+@test
+def in_the_sigil_underground_stamina_is_planned_at_the_herbs_rate():
+    o = Oven()
+    o.lua("""
+      sbo.stNow = function() return 200 end
+      sbo.stMax = function() return 3000 end
+      sbo.mounted = function() return false end
+      sbo.stLevitating = function() return false end
+      sbo.stWalkInPerRoom = function() return 4 end
+      sbo.stPassive = { [sbo.characterName or "x"] = 5 }
+      sbo.stNoRegenHere = function() return false end
+      INFO = { num = "80534", coord = { name = "Sigil Underground" } }
+      sbo.gmcpGet = function(k) if k == "room.info" then return INFO end end
+      INSIDE = sbo.routeRecovery()
+      INFO = { num = "10", coord = { name = "Alyria" } }
+      ELSEWHERE = sbo.routeRecovery()
+    """)
+    eq(o.ev("INSIDE.herbRate"), o.ev("sbo.ST_HERB_RATE"), "in a place of the Underground too: its herbs' rate")
+    eq(o.ev("INSIDE.restRate"), o.ev("sbo.ST_HERB_RATE"))
+    assert not o.ev("ELSEWHERE.herbRate"), "elsewhere: resting, as before"
+
+
 def plain(text):
     # (Oven's colour tags taken out: what's read)
     import re

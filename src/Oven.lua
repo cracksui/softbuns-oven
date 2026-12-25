@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.376"
+M.version = "1.99.377"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -24098,7 +24098,7 @@ function M.routeSnapshotPlan(here, targets, used, stats, retried)
   for _, target in ipairs(targets) do words[#words + 1] = target end
   local line = table.concat(words, " ")
   if recovery and S.staminaEta then
-    line = line .. string.format("|recovery %.8g %.8g %.8g", recovery.passive, recovery.maximum, recovery.walkCost)
+    line = line .. string.format("|recovery %.8g %.8g %.8g", recovery.herbRate or recovery.passive, recovery.maximum, recovery.walkCost)
   end
   local function option(kind, from, to, cost, seconds, cmd)
     line = line .. "|" .. table.concat({kind, from, to, string.format("%.17g", cost), seconds, 0, 0, cmd or "-"}, " ")
@@ -28920,8 +28920,18 @@ function M.routeRecovery()
   local passive = (M.stPassive or {})[M.characterName] or M.TRIP_REST_RATE
   local per = M.stLevitating() and M.stWalkInPerRoom("walkin+lev")
   per = per or M.stWalkInPerRoom("walkin") or 0
+  -- (where resting gives nothing back - the Sigil Underground's wilds - Oven eats refresh mixtures instead: stamina
+  -- comes back at their rate, seconds not minutes. The planners are told so: else a long walk looks like a long rest
+  -- with little stamina, a run is chosen, and once stamina's back the plan turns round - the user saw that)
+  -- (on that map at all - in one of its places too, where you could rest but slower: the plans made inside and
+  -- outside must count stamina alike, or they turn each other round)
+  local info = M.gmcpGet and M.gmcpGet("room.info")
+  local coord = type(info) == "table" and type(info.coord) == "table" and info.coord.name
+  local okH, noRegen = pcall(M.stNoRegenHere)
+  local onMap = (okH and noRegen) or (coord and M.ST_NO_REGEN_WILDS[coord])
+  local herbRate = onMap and math.max(M.stHerbRate or M.ST_HERB_RATE, passive) or nil
   return { stamina = stamina, maximum = M.stMax() or math.max(10000, stamina), passive = passive,
-    restRate = math.max(M.TRIP_REST_RATE, passive), walkCost = per }
+    restRate = herbRate or math.max(M.TRIP_REST_RATE, passive), walkCost = per, herbRate = herbRate }
 end
 
 function M.routeLegRecovery(model, available, leg)
@@ -28953,6 +28963,7 @@ end
 -- (or the place) - stamina otherwise comes back every second or so.
 M.ST_HERB = "refresh"
 M.ST_HERB_MAX = 8          -- mixtures at most, for one need
+M.ST_HERB_RATE = 40        -- stamina a second, mixing and eating them, before it's learned (M.stHerbRate)
 -- (by the wilds' map, or the place: stamina comes back in the places of the Underground, not out in its tunnels)
 local function stNoRegenKey()
   local here = M.currentRoom()
@@ -28981,6 +28992,13 @@ function M.stHerbs(R, gaveUp)
   if M.stResting ~= R then return end
   local st = M.stNow() or 0
   if st >= R.need then
+    -- (how fast the mixtures gave it back: learned for the planners, M.routeRecovery)
+    local took = now() - (R.at or now())
+    local got = st - (R.startSt or st)
+    if R.herbs and R.herbs > 0 and took > 1 and got > 0 then
+      local rate = got / took
+      M.stHerbRate = M.stHerbRate and (M.stHerbRate * 0.5 + rate * 0.5) or rate
+    end
     M.stResting = nil
     pcall(M.drawBar)
     return tempTimer(0.5, function() R.fn() end)
@@ -29017,7 +29035,7 @@ function M.stRest(need, fn, what)
   if M.stNoRegenHere() then
     say(string.format("no stamina back from resting here: mixing %s%s - %d stamina needed, you have %d (sbo stop to stop)",
       M.ST_HERB, what and (" " .. what) or "", need, M.stNow() or 0))
-    M.stResting = { need = need, fn = fn, at = now(), best = M.stNow() or 0, bestAt = now(), herbal = true }
+    M.stResting = { need = need, fn = fn, at = now(), best = M.stNow() or 0, bestAt = now(), herbal = true, startSt = M.stNow() or 0 }
     return M.stHerbs(M.stResting, gaveUp)
   end
   say(string.format("resting%s: %d stamina needed, you have %d - going on once there's enough (sbo stop to stop)",
