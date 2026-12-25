@@ -10393,6 +10393,32 @@ def at_a_signpost_a_run_your_way_beats_walking_on():
     assert not o.ev("AWAY"), "no run that heads your way: walked on"
 
 
+@test
+def a_tunnel_through_a_place_is_a_way_between_two_parts_of_the_wilds():
+    o = Oven()
+    o.lua("""
+      -- An Unreinforced Tunnel: in by its east door, down, west, up and out by its west door
+      MAPSTUB({ [700] = { d = 701 }, [701] = { u = 700, w = 702 }, [702] = { e = 701, u = 703 }, [703] = { d = 702 } })
+      getRoomArea = function(id) return (id >= 700 and id <= 703) and 226 or 1 end
+      sbo.worldPos = function(id) if id > 17000000 then return { map = "Sigil Underground", x = (id - 17000000) % 2300, y = 5 } end end
+      sbo.roamDbReady()
+      sbo.dbx("INSERT INTO entrances (wild, room, cmd, out, map, x, y, t) VALUES (17000020, 700, 'w', 'e', 'Sigil Underground', 20, 5, 1)")
+      sbo.dbx("INSERT INTO entrances (wild, room, cmd, out, map, x, y, t) VALUES (17000010, 703, 'w', 'e', 'Sigil Underground', 10, 5, 2)")
+      PASSES = sbo.placePassages("Sigil Underground", {})
+      WEST = nil
+      for _, p in ipairs(PASSES) do if p.from == 17000020 then WEST = table.concat(p.dirs, " ") end end
+      AVOIDED = #sbo.placePassages("Sigil Underground", { ["wild:17000020:17000010"] = true })
+      -- walked: its rooms too, not stopped at the first door as a walk of the wilds is
+      sbo.walkDirs = function(dirs, done) sbo.dirWalk = { dirs = dirs } end
+      sbo.legStart({ kind = "wild", from = 17000020, to = 17000010, dirs = { "w", "d", "w", "u", "e" }, long = true, pass = true }, { used = {} })
+      INSIDE = sbo.dirWalk.wildOnly
+    """)
+    eq(o.ev("#PASSES"), 2, "both ways through")
+    eq(o.ev("WEST"), "w d w u e", "in by the east door, across, out by the west one")
+    eq(o.ev("AVOIDED"), 1, "a way through that failed isn't offered again")
+    assert not o.ev("INSIDE"), "a walk through a place goes on inside it"
+
+
 def plain(text):
     # (Oven's colour tags taken out: what's read)
     import re

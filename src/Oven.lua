@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.374"
+M.version = "1.99.375"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -18757,12 +18757,24 @@ function M.rockOpenCells(mapName, w, h)
       if been then stood[cell] = true end
     end
   end
+  -- (each read on its own: one that fails - an older table - doesn't lose the others)
   pcall(function()
     M.dbx("CREATE TABLE IF NOT EXISTS wild_open (room INTEGER PRIMARY KEY, t INTEGER)")
-    pcall(function() M.dbx("ALTER TABLE wild_open ADD COLUMN stood INTEGER") end)
-    for _, r in ipairs(M.dbRows("SELECT room, stood FROM wild_open")) do add(r.room, tonumber(r.stood) == 1) end
+    for _, r in ipairs(M.dbRows("SELECT room FROM wild_open")) do add(r.room, false) end
+  end)
+  pcall(function()
+    for _, r in ipairs(M.dbRows("SELECT room FROM wild_open WHERE stood = 1")) do add(r.room, true) end
+  end)
+  pcall(function()
     for _, r in ipairs(M.dbRows("SELECT DISTINCT room FROM wild_blocked")) do add(r.room, true) end
+  end)
+  pcall(function()
     for _, r in ipairs(M.dbRows("SELECT DISTINCT wild FROM entrances WHERE wild IS NOT NULL")) do add(r.wild, true) end
+    -- (every room of the map you've been in: room_xy, kept from the game's own coordinates)
+    for _, r in ipairs(M.dbRows("SELECT x, y FROM room_xy WHERE map = %s", mapName)) do
+      local x, y = tonumber(r.x), tonumber(r.y)
+      if x and y and x >= 0 and y >= 0 and x < w and y < h then add(offset + y * w + x, true) end
+    end
   end)
   return open, n, stood
 end
@@ -18902,6 +18914,8 @@ function M.vesselCells(mapName, w, h, rock, rockOff, rockRow, stood)
     if start and start >= 0 and start < w * h and not cells[start] and water(start) then
       local patch, queue, swum = { [start] = true }, { start }, false
       local i = 1
+      local sx = start % w
+      local sy = (start - sx) / w
       while queue[i] and #queue < 50000 do
         local cell = queue[i]; i = i + 1
         if stood[cell] then swum = true; break end
@@ -18910,7 +18924,8 @@ function M.vesselCells(mapName, w, h, rock, rockOff, rockRow, stood)
         for dy = -1, 1 do for dx = -1, 1 do
           local nx, ny = cx + dx, cy + dy
           local nc = ny * w + nx
-          if nx >= 0 and ny >= 0 and nx < w and ny < h and not patch[nc] and water(nc) then
+          if nx >= 0 and ny >= 0 and nx < w and ny < h and not patch[nc]
+              and math.max(math.abs(nx - sx), math.abs(ny - sy)) <= M.VESSEL_REACH and water(nc) then
             patch[nc] = true; queue[#queue + 1] = nc
           end
         end end
@@ -18964,7 +18979,8 @@ function M.rockOpenNote(room, been)
   end
   pcall(M.dbx, "CREATE TABLE IF NOT EXISTS wild_open (room INTEGER PRIMARY KEY, t INTEGER)")
   pcall(function() M.dbx("ALTER TABLE wild_open ADD COLUMN stood INTEGER") end)
-  pcall(M.dbx, "INSERT OR REPLACE INTO wild_open (room, t, stood) VALUES (%s, %s, %s)", room, os.time(), been and 1 or 0)
+  local okI, saved = pcall(M.dbx, "INSERT OR REPLACE INTO wild_open (room, t, stood) VALUES (%s, %s, %s)", room, os.time(), been and 1 or 0)
+  if not (okI and saved) then pcall(M.dbx, "INSERT OR REPLACE INTO wild_open (room, t) VALUES (%s, %s)", room, os.time()) end
   -- (open from now on in Oven's own planning; the saved map - the Rust planner's - is rebuilt with it next session)
   M.rockOpenSet = M.rockOpenSet or {}
   if rock then M.rockOpenSet[p.y * img.w + p.x] = true end
@@ -20666,6 +20682,9 @@ end
 -- a refused step's water: the "~" the mini-map drew around it, joined to it, is boat water from now on (routed
 -- round) - unless you've stood in any of it (water you swim). Returns the cells.
 M.VESSEL_FLOOD_MAX = 20000
+-- (the water marked is only what's near the refused step: a big lake can be boat water at one shore and water you
+-- swim at the other - Annwn's cyan, the underground's underwater ways, is one body across half the map)
+M.VESSEL_REACH = 10
 function M.vesselFlood(room, stood, lookOf)
   local offset = ((M.cfg.world or {}).offsets or {})["Sigil Underground"]
   if not offset then return {} end
@@ -20674,6 +20693,8 @@ function M.vesselFlood(room, stood, lookOf)
   local start = room - offset
   if lookOf(room) ~= "~" then return { [start] = true } end
   local patch, queue, i = { [start] = true }, { start }, 1
+  local sx = start % w
+  local sy = (start - sx) / w
   while queue[i] do
     local cell = queue[i]; i = i + 1
     if stood and stood[cell] then return { [start] = true } end
@@ -20682,7 +20703,8 @@ function M.vesselFlood(room, stood, lookOf)
     local cy = (cell - cx) / w
     for dy = -1, 1 do for dx = -1, 1 do
       local nc = (cy + dy) * w + cx + dx
-      if not patch[nc] and lookOf(offset + nc) == "~" then patch[nc] = true; queue[#queue + 1] = nc end
+      local near = math.max(math.abs(cx + dx - sx), math.abs(cy + dy - sy)) <= M.VESSEL_REACH
+      if near and not patch[nc] and lookOf(offset + nc) == "~" then patch[nc] = true; queue[#queue + 1] = nc end
     end end
   end
   return patch
@@ -24081,6 +24103,13 @@ function M.routeSnapshotPlan(here, targets, used, stats, retried)
   for _, bridge in ipairs(used.longBridges or {}) do
     option("step", bridge.from, bridge.to, bridge.cost, bridge.seconds, M.routeSnapshotHex("oven-wild:" .. table.concat(bridge.dirs, " ")))
   end
+  local okW, herePos = pcall(M.worldPos, here)
+  if not okW then herePos = nil end
+  local okP, passes = pcall(M.placePassages, herePos and herePos.map, used)
+  for _, pass in ipairs(herePos and okP and passes or {}) do
+    option("step", pass.from, pass.to, pass.n * typical, pass.n * M.TRIP_WALK_SECONDS,
+      M.routeSnapshotHex("oven-pass:" .. table.concat(pass.dirs, " ")))
+  end
   for _, recall in ipairs(M.recallOptions(here, used)) do
     if not S.recallHubs then return nil, "the Rust worker needs an update for recall routes" end
     local command = recall.kind == "defaultrecall" and
@@ -24225,6 +24254,8 @@ function M.routeSnapshotDecode(reply, S, here, targets, recall, age, noSailing, 
       if not leg.cmd then return end
       -- (a long walk through the wilds Oven measured itself: M.longWildBridges)
       local walked = leg.cmd:match("^oven%-wild:(.+)$")
+      local passed = leg.cmd:match("^oven%-pass:(.+)$")
+      if passed then walked, leg.pass = passed, true end
       if walked then
         leg.kind, leg.cmd, leg.dirs, leg.long = "wild", nil, {}, true
         for d in walked:gmatch("%a+") do leg.dirs[#leg.dirs + 1] = d end
@@ -26515,6 +26546,73 @@ end
 -- closest few, kept until the walls change.
 M.LONG_BRIDGES, M.LONG_BRIDGE_MAX = 3, 1500
 M.longBridgeCache = {}
+-- Through a place, door to door: in from the wilds by one gate, across its rooms, out by another - a tunnel through
+-- rock (An Unreinforced Tunnel, between the Pumpworks and the Vaatt road) is the only way between some parts of
+-- the wilds. The planners join a place's gates to here and the targets only, so these are offered as legs of
+-- their own: { from = wild cell, to = wild cell, dirs = { in, rooms..., out }, n }. Gates more than a step or two
+-- apart only, every command a direction; cached until a gate is learned.
+M.PASS_MIN_APART = 3
+M.PASS_MAX_ROOMS = 60
+function M.placePassages(mapName, used)
+  local okR, rows = pcall(M.dbRows, "SELECT room, cmd, out, wild, t FROM entrances WHERE map = %s AND wild IS NOT NULL", mapName)
+  if not okR or not rows then return {} end
+  local key = #rows
+  for _, r in ipairs(rows) do key = math.max(key, tonumber(r.t) or 0) end
+  M.passageCache = M.passageCache or {}
+  local cached = M.passageCache[mapName]
+  local list
+  if cached and cached.key == key then list = cached.list
+  else
+    list = {}
+    local function dir(cmd)
+      local c = trim(tostring(cmd or "")):lower()
+      c = M.DIR_SHORT[c] or c
+      return (M.WILD_STEP[c] or c == "up" or c == "down" or c == "u" or c == "d" or c == "in" or c == "out") and c or nil
+    end
+    local byArea = {}
+    for _, r in ipairs(rows) do
+      local room, wild = tonumber(r.room), tonumber(r.wild)
+      local area = room and roomExists(room) and getRoomArea(room)
+      if area and wild and dir(r.cmd) and dir(r.out) then
+        byArea[area] = byArea[area] or {}
+        table.insert(byArea[area], { room = room, wild = wild, cmd = dir(r.cmd), out = dir(r.out), pos = M.worldPos(wild) })
+      end
+    end
+    for _, gates in pairs(byArea) do
+      for _, a in ipairs(gates) do
+        for _, b in ipairs(gates) do
+          if a.wild ~= b.wild and a.pos and b.pos
+              and math.max(math.abs(a.pos.x - b.pos.x), math.abs(a.pos.y - b.pos.y)) >= M.PASS_MIN_APART then
+            local inside = {}
+            local fine = true
+            if a.room ~= b.room then
+              fine = getPath(a.room, b.room) and #speedWalkDir <= M.PASS_MAX_ROOMS
+              if fine then
+                for _, d in ipairs(speedWalkDir) do
+                  local step = dir(d)
+                  if not step then fine = false; break end
+                  inside[#inside + 1] = step
+                end
+              end
+            end
+            if fine then
+              local dirs = { a.cmd }
+              for _, d in ipairs(inside) do dirs[#dirs + 1] = d end
+              dirs[#dirs + 1] = b.out
+              list[#list + 1] = { from = a.wild, to = b.wild, dirs = dirs, n = #dirs }
+            end
+          end
+        end
+      end
+    end
+    M.passageCache[mapName] = { key = key, list = list }
+  end
+  local out = {}
+  for _, p in ipairs(list) do
+    if not (used and used["wild:" .. p.from .. ":" .. p.to]) then out[#out + 1] = p end
+  end
+  return out
+end
 function M.longWildBridges(here, targets, used)
   local function entranceCells(room)
     local cells = {}
@@ -27472,6 +27570,18 @@ function M.planTrip(here, targets, used, trace, stats, memo)
       walks(room, dist, false, tree)
     end
   end
+  -- (through a place, door to door: M.placePassages)
+  local okW, herePos = pcall(M.worldPos, here)
+  if not okW then herePos = nil end
+  local okP, passes = pcall(M.placePassages, herePos and herePos.map, used)
+  if herePos and okP then
+    for _, pass in ipairs(passes) do
+      local p = node(pass.from)
+      node(pass.to)
+      edge(pass.from, pass.to, pass.n * typical, { kind = "wild", map = herePos.map, dirs = pass.dirs, n = pass.n,
+        seconds = pass.n * M.TRIP_WALK_SECONDS, long = true, pass = true })
+    end
+  end
   -- (Oven's own long walks through the wilds, when there was no route without them: M.longWildBridges)
   for _, bridge in ipairs(used.longBridges or {}) do
     local p = node(bridge.from)
@@ -28416,7 +28526,8 @@ function M.legStart(leg, T)
       return tempTimer(0, cont)
     end
     M.walkDirs(dirs, cont)
-    if M.dirWalk then M.dirWalk.wildOnly, M.dirWalk.crossing = true, leg.vessel end
+    -- (through a place, door to door: its rooms walked too)
+    if M.dirWalk then M.dirWalk.wildOnly, M.dirWalk.crossing = not leg.pass, leg.vessel end
     return
   elseif k == "teleport" then
     local wait = {from = leg.from, to = leg.to, continue = cont}
