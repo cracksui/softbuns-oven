@@ -13019,6 +13019,33 @@ def roam_with_no_way_known_pauses_and_plans_again_as_you_walk():
 
 
 @test
+def dinger_list_shows_this_resets_checks_and_the_places_left():
+    o = Oven()
+    o.lua("""
+      MAPSTUB({})
+      sbo.roamDbReady()
+      for _, e in ipairs({ {1001, 500, 'Goblam'}, {1003, 600, 'Renn'}, {1005, 700, 'Vaatt'}, {1007, 800, 'Gath'} }) do
+        sbo.dbx("INSERT INTO entrances (wild, room, cmd, map, x, y, t) VALUES (%s, %s, 'n', 'Sigil Underground', 1, 1, 1)", e[1] + 17000000, e[2])
+        sbo.dbx("INSERT INTO room_xy (room, map, x, y, zone) VALUES (%s, 'Sigil Underground', 1, 1, %s)", e[2], e[3])
+      end
+      sbo.cfg.roamResetHours = 6; sbo.cfg.roamTries = 10; sbo.cfg.gameBootAt = nil
+      local key = function(room) return (sbo.placeKey(room)) end
+      sbo.dbx("INSERT INTO roam_checks (name, place, label, room, tries, found, t) VALUES ('dinger', %s, 'Gath', 800, 10, 0, %s)", key(800), os.time() - 3600)
+      sbo.dbx("INSERT INTO roam_checks (name, place, label, room, tries, found, t) VALUES ('dinger', %s, 'Renn', 600, 4, 0, %s)", key(600), os.time() - 600)
+      sbo.dbx("INSERT INTO roam_checks (name, place, label, room, tries, found, t) VALUES ('dinger', %s, 'Vaatt', 700, 10, 0, %s)", key(700), os.time() - 8 * 3600)
+      sbo.viewOut = function(rows) TEXT = table.concat(sbo.segsToDecho(rows), "\\n"):gsub("<[^>]*>", "") end
+      sbo.command("dinger list")
+    """)
+    text = o.ev("TEXT")
+    done = text.index("checked this reset")
+    partly = text.index("partly checked")
+    left = text.index("still to check")
+    assert done < text.index("Gath") < partly, text
+    assert partly < text.index("Renn") < left and "4 of 10 tracks" in text, text
+    assert text.index("Vaatt") > left and text.index("Goblam") > left, "checked before this reset: to check again\n" + text
+
+
+@test
 def roam_keeps_levitation_up():
     o = Oven()
     o.lua("""

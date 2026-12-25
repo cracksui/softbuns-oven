@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.365"
+M.version = "1.99.366"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -33574,10 +33574,83 @@ function M.roamShow(word)
   M.viewOut(out, {})
 end
 
+-- sbo dinger list / sbo roam list {name} in {map}: this reset's state of every place on the map - where it was
+-- seen, the places checked since the reset (skipped by a run until the next one), and the ones still to check
+function M.roamStatus(word, mapName)
+  word = trim(word or ""):lower()
+  if not M.roamDbReady() then return say("roam needs Oven's database (oven.db)") end
+  local map = M.roamMap(word, mapName)
+  if not map then return say("which map? sbo roam list " .. word .. " in {map}") end
+  local places, byKey = M.roamPlaces(map)
+  local since, tries, hours = M.roamSince(), M.roamTries(), M.roamResetHours()
+  local width = M.cfg.window and M.viewCols() or 80
+  local out = { header("map", "", width, word .. " on " .. map) }
+  local boot = tonumber(M.cfg.gameBootAt)
+  out[#out + 1] = { { C.dim, string.format("  this reset: since %s (the last %s h · roam.reset%s)", os.date("%a %H:%M", since),
+    tostring(hours), boot and (", game booted " .. os.date("%a %d %b %H:%M", boot)) or "") } }
+  local seen = M.dbRow("SELECT room, place, label, t FROM roam_sightings WHERE name = %s ORDER BY t DESC LIMIT 1", word)
+  local seenPlace = nil
+  if seen then
+    local seenAt, room = tonumber(seen.t) or 0, tonumber(seen.room)
+    local current = seenAt >= since
+    if current then seenPlace = seen.place end
+    local row = { { current and C.plus or C.dim, "  last seen: " .. tostring(byKey[seen.place] and byKey[seen.place].label or seen.label or "?") },
+      { C.dim, string.format("  #%s  %s ago%s", tostring(room), M.shortDur(os.time() - seenAt), current and " - this reset" or " - before this reset") } }
+    if room and roomExists(room) then row[#row + 1] = { C.slot, "  go ▸", action = function() M.mapWalkTo(room) end } end
+    out[#out + 1] = row
+  end
+  local checked = {}
+  for _, r in ipairs(M.dbRows([[SELECT place, SUM(tries) AS tries, MAX(t) AS last FROM roam_checks
+      WHERE name = %s AND t >= %s AND found = 0 GROUP BY place]], word, since)) do
+    checked[r.place] = { tries = tonumber(r.tries) or 0, last = tonumber(r.last) or 0 }
+  end
+  local done, partly, left = {}, {}, {}
+  for _, p in ipairs(places) do
+    local c = checked[p.key]
+    if p.key == seenPlace then -- (shown above)
+    elseif c and c.tries >= tries then done[#done + 1] = { p = p, c = c }
+    elseif c then partly[#partly + 1] = { p = p, c = c }
+    else left[#left + 1] = { p = p } end
+  end
+  table.sort(done, function(a, b) return a.c.last < b.c.last end)
+  local function goLink(row, p)
+    local room = p.rooms and p.rooms[1]
+    if room and roomExists(room) then row[#row + 1] = { C.slot, "  go ▸", action = function() M.mapWalkTo(room) end } end
+    return row
+  end
+  out[#out + 1] = {}
+  subhead(out, string.format("checked this reset, not there (%d) - a run skips these", #done))
+  if #done == 0 then out[#out + 1] = { { C.dim, "  none" } } end
+  for _, e in ipairs(done) do
+    out[#out + 1] = goLink({ { C.text, "  " .. e.p.label }, { C.dim, string.format("  %d tracks · %s ago · counts until %s, or a reboot",
+      e.c.tries, M.shortDur(os.time() - e.c.last), os.date("%a %H:%M", e.c.last + math.floor(hours * 3600))) } }, e.p)
+  end
+  if #partly > 0 then
+    out[#out + 1] = {}
+    subhead(out, string.format("partly checked (%d) - a run finishes these", #partly))
+    for _, e in ipairs(partly) do
+      out[#out + 1] = goLink({ { C.text, "  " .. e.p.label }, { C.dim, string.format("  %d of %d tracks · %s ago",
+        e.c.tries, tries, M.shortDur(os.time() - e.c.last)) } }, e.p)
+    end
+  end
+  out[#out + 1] = {}
+  subhead(out, string.format("still to check (%d)", #left))
+  if #left == 0 then out[#out + 1] = { { C.dim, "  none" } } end
+  for _, e in ipairs(left) do out[#out + 1] = goLink({ { C.text, "  " .. e.p.label } }, e.p) end
+  out[#out + 1] = {}
+  out[#out + 1] = { { C.dim, string.format("%d places on %s · sbo roam %s all checks them all again · sbo roam %s: every check ever",
+    #places, map, word, word == "dinger" and "list dinger" or ("list " .. word)) } }
+  M.viewOut(out, {})
+end
+
 function M.roamCommand(r)
   r = trim(r or "")
   local first, rest = r:match("^(%S*)%s*(.-)$")
   first = first:lower()
+  if first == "list" then
+    local listWord, listMap = rest:match("^(%S+)%s+in%s+(.+)$")
+    if listWord then return M.roamStatus(listWord, listMap) end
+  end
   if first == "" or first == "list" then return M.roamShow(rest) end
   if first == "stop" then
     if not M.roamStop("roam stopped") then say("no roam run going") end
@@ -33782,8 +33855,10 @@ M.CMDS = {
   { name = "wait", args = "<mob> <command>", desc = "wait for a mob in this room, then run a command once", run = M.startMobWait },
   { name = "roam", args = "[{name} [in {map}] [all]|list [{name}]|stop]", desc = "track a roaming NPC through every place on a map; none: what's been learned",
     run = function(r) return M.roamCommand(r) end },
-  { name = "dinger", min = 2, args = "[all]", desc = "track Dingereal the Sage through the Sigil Underground (sbo roam dinger in Sigil Underground)",
-    run = function(r) return M.roamCommand("dinger in Sigil Underground" .. ((r or ""):lower():match("all") and " all" or "")) end },
+  { name = "dinger", min = 2, args = "[all|list]", desc = "track Dingereal the Sage through the Sigil Underground (sbo roam dinger in Sigil Underground); list: this reset's checked places and the ones left",
+    run = function(r)
+      if (r or ""):lower():match("^%s*list") then return M.roamStatus("dinger", "Sigil Underground") end
+      return M.roamCommand("dinger in Sigil Underground" .. ((r or ""):lower():match("all") and " all" or "")) end },
   { name = "loot", args = "corpse", desc = "take a corpse's contents one item at a time (loot history is under log loot)",
     run = function(r) if r:lower() == "corpse" then return M.startCorpseLoot() end; return M.oldCommand("loot", "loot " .. r, r) end },
   { name = "limbo", desc = "find the down exit in Limbo Maze and accept the hermit's offer", run = function() return M.startLimbo() end },
