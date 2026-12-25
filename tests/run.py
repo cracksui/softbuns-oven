@@ -13075,6 +13075,23 @@ def roam_keeps_levitation_up():
 
 
 @test
+def a_place_entered_from_the_map_stays_on_it():
+    o = Oven()
+    o.lua("""
+      MAPSTUB({})
+      sbo.roamDbReady()
+      sbo.dbx("INSERT INTO entrances (wild, room, cmd, map, x, y, t) VALUES (17001001, 600, 's', 'Sigil Underground', 1, 1, 1)")
+      sbo.dbx("INSERT INTO room_xy (room, map, x, y, zone) VALUES (600, 'Alyria', 1, 2, 'A Labyrinthine Molehill')")
+      sbo.dbx("INSERT INTO room_xy (room, map, x, y, zone) VALUES (601, 'Alyria', 1, 3, 'A Labyrinthine Molehill')")
+      sbo.dbx("INSERT INTO room_xy (room, map, x, y, zone) VALUES (10, 'Alyria', 1, 1, 'Sigil')")
+      sbo.dbx("INSERT INTO room_xy (room, map, x, y, zone) VALUES (17001001, 'Sigil Underground', 1, 1, NULL)")
+    """)
+    assert not o.ev("sbo.legLeavesMap({ kind = 'step', from = 17001001, to = 600 }, 'Sigil Underground')"), "into the Molehill: on the map"
+    assert not o.ev("sbo.legLeavesMap({ kind = 'walk', from = 600, to = 601 }, 'Sigil Underground')"), "inside it too"
+    assert o.ev("sbo.legLeavesMap({ kind = 'walk', from = 17001001, to = 10 }, 'Sigil Underground')"), "Sigil itself: off the map"
+
+
+@test
 def stay_on_map_trips_never_recall():
     o = Oven()
     o.lua("""

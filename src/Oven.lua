@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.366"
+M.version = "1.99.367"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -23938,16 +23938,38 @@ end
 -- Underground, recall isn't. A plan whose word of recall leaves the map is planned again without it.
 M.STAY_ON_USED = { noGates = true, clan = true, defaultrecall = true }
 M.STAY_ON_NO_RECALL = { recall = true, defaultrecall = true }
+-- a place entered from a map is on it, wherever its rooms were saved (A Labyrinthine Molehill: entered from the
+-- Sigil Underground, its rooms saved on Alyria, as it has a way up too)
+M.placesEnteredFrom = {}
+function M.placeEnteredFrom(room, map)
+  local key = room and M.placeKey(room)
+  if not key then return false end
+  local known = M.placesEnteredFrom[map]
+  if not known or os.time() - known.at > 60 then
+    known = { at = os.time(), keys = {} }
+    local ok, rows = pcall(M.dbRows, "SELECT DISTINCT room FROM entrances WHERE map = %s AND room IS NOT NULL", map)
+    for _, r in ipairs(ok and rows or {}) do
+      local entered = tonumber(r.room) and M.placeKey(tonumber(r.room))
+      if entered then known.keys[entered] = true end
+    end
+    M.placesEnteredFrom[map] = known
+  end
+  return known.keys[key] == true
+end
+function M.roomOnMap(room, map)
+  local p = room and M.worldPos(room)
+  if not (p and p.map) or p.map == map then return true end
+  return not M.isWildRoom(room) and M.placeEnteredFrom(room, map)
+end
 function M.legLeavesMap(leg, map)
   local k = leg.kind
   if k == "clan" or k == "gate" or k == "ride" or k == "defaultrecall" or leg.link then return true end
   if k == "recall" then
     local p = leg.to and M.worldPos(leg.to)
-    return not (p and p.map == map)
+    return not (p and (p.map == map or M.roomOnMap(leg.to, map)))
   end
   for _, room in ipairs({ leg.from, leg.to }) do
-    local p = room and M.worldPos(room)
-    if p and p.map and p.map ~= map then return true end
+    if room and not M.roomOnMap(room, map) then return true end
   end
   return false
 end
