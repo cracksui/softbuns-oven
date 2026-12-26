@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.378"
+M.version = "1.99.379"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -16989,8 +16989,9 @@ function M.onLineWork()
   pcall(M.noteLootContext, line)
   -- the moment you die: save the fight now, before the walk out of the death maze pushes it
   -- out of memory (the death itself is logged at "restore your soul", where the body is)
-  if line:find("^%s*Your disembodied soul rises from your ravaged corpse") and not M.rec then
-    tempTimer(1, function() pcall(M.windowSave, "you died") end)
+  if line:find("^%s*Your disembodied soul rises from your ravaged corpse") then
+    pcall(M.deathTrapNote)
+    if not M.rec then tempTimer(1, function() pcall(M.windowSave, "you died") end) end
   end
   if line:find("^%s*The Powers take pity on you and restore your soul to your body") then
     M.sess.deathsLive = (M.sess.deathsLive or 0) + 1
@@ -25144,6 +25145,7 @@ function M.wayRoom()
   local prev = M.wayPrev
   M.wayPrev = { room = id, wild = tostring(info.wilds) == "true" or M.isWildRoom(id), info = info }
   if not prev or prev.room == id then return end
+  pcall(M.roomTrailNote, id, prev, info)
   if prev.info then
     pcall(M.gateNote, prev.info, info)
     pcall(M.noteHomeExit, prev.info, info, M.stepPending)
@@ -25159,6 +25161,46 @@ function M.wayRoom()
   if not A then return end
   if A.from ~= prev.room or A.to or M.deathArrival(id, info) then M.wayAttempt = nil; return end
   A.to = id
+end
+
+-- the last few rooms you went into, with the exit taken and when (for death traps)
+M.ROOM_TRAIL_KEEP = 4
+function M.roomTrailNote(id, prev, info)
+  local dir = prev.info and M.exitTo(prev.info.exits, id)
+  local trail = M.roomTrail or {}
+  trail[#trail + 1] = { room = id, from = prev.room, dir = dir, at = now(), wild = M.isWildRoom(id),
+    name = type(info) == "table" and info.name or nil }
+  while #trail > M.ROOM_TRAIL_KEEP do table.remove(trail, 1) end
+  M.roomTrail = trail
+end
+
+-- "Your disembodied soul rises": if you died within a few seconds of walking into a room, with no fight,
+-- the room killed you (a death trap: "Tumbling Down The Mighty Spire"). It's locked on the map, so
+-- sbo go, trips and roams never walk into it again. The room you died in is the last one entered by an exit:
+-- the death rooms after it aren't reached by one.
+M.DEATH_TRAP_SECONDS = 15
+function M.deathTrapNote()
+  if M.fighting() then return end
+  local last
+  for i = #(M.roomTrail or {}), 1, -1 do
+    local e = M.roomTrail[i]
+    if e.dir then last = e; break end
+  end
+  if not last or last.wild or now() - last.at > M.DEATH_TRAP_SECONDS then return end
+  local room = last.room
+  if not roomExists(room) or M.deathArrival(room) then return end
+  pcall(M.dbx, "CREATE TABLE IF NOT EXISTS death_traps (room INTEGER PRIMARY KEY, from_room INTEGER, dir TEXT, t INTEGER)")
+  M.dbx("INSERT OR REPLACE INTO death_traps (room, from_room, dir, t) VALUES (%s, %s, %s, %s)",
+    room, last.from, last.dir, os.time())
+  local locked = roomLocked and roomLocked(room)
+  if not locked and pcall(lockRoom, room, true) then
+    M.roomGraphCache = nil
+    pcall(M.routeSnapshotChanged)
+    pcall(M.mapLearned)
+  end
+  M.say(string.format("%s (#%d, %s from %s) killed you seconds after you went in, with no fight - it's a death trap: "
+    .. "locked on the map, so Oven's walks never go there (unlock it in the mapper if that's wrong)",
+    last.name or getRoomName(room) or "that room", room, last.dir, getRoomName(last.from) or ("#" .. tostring(last.from))))
 end
 
 -- The resurrection room is reached by dying. The command before that move is not an exit.

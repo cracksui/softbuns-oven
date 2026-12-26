@@ -10491,6 +10491,40 @@ def short_of_stamina_by_a_door_in_the_underground_it_sleeps_inside_not_herbs():
     assert o.ev("ROOM == HERE")
 
 
+@test
+def a_room_that_kills_you_seconds_after_you_walk_in_is_locked_as_a_death_trap():
+    o = Oven()
+    o.lua("""
+      MAPSTUB({[23006] = {n = 23143}, [23143] = {}, [2000021003] = {}, [500] = {e = 501}, [501] = {}})
+      getRoomName = function(id) return ({[23006] = "Mighty Spire", [23143] = "Tumbling Down The Mighty Spire"})[id] end
+      LOCKED = {}
+      lockRoom = function(id, on) LOCKED[id] = on end
+      roomLocked = function(id) return LOCKED[id] == true end
+      function AT(id, exits)
+        sbo.mapRoom = id
+        gmcp.room = { info = {num = tostring(id), wilds = "false", exits = exits or {}} }
+        sbo.wayRoom()
+      end
+      AT(23006, {n = 23143}); AT(23143, {})
+    """)
+    # (the death void comes with no exit from the spire)
+    o.feed("                      SPLAT", "Your disembodied soul rises from your ravaged corpse.")
+    o.lua("AT(2000021003, {})")
+    assert o.ev("LOCKED[23143] == true"), "the room you fell into is locked on the map"
+    assert not o.ev("LOCKED[23006]"), "not the room you walked in from"
+    eq([r["room"] for r in o.rows("SELECT room FROM death_traps")], [23143])
+    # dying in a fight, or long after walking in, isn't a trap
+    o.lua("""
+      AT(500, {e = 501}); AT(501, {})
+      sbo.fighting = function() return true end
+    """)
+    o.feed("Your disembodied soul rises from your ravaged corpse.")
+    assert not o.ev("LOCKED[501]"), "a fight killed you there, not the room"
+    o.lua("sbo.fighting = function() return false end; sbo.roomTrail[#sbo.roomTrail].at = sbo.roomTrail[#sbo.roomTrail].at - 60")
+    o.feed("Your disembodied soul rises from your ravaged corpse.")
+    assert not o.ev("LOCKED[501]"), "a minute in the room: something else killed you"
+
+
 def plain(text):
     # (Oven's colour tags taken out: what's read)
     import re
