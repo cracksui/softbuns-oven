@@ -10525,6 +10525,29 @@ def a_room_that_kills_you_seconds_after_you_walk_in_is_locked_as_a_death_trap():
     assert not o.ev("LOCKED[501]"), "a minute in the room: something else killed you"
 
 
+@test
+def a_refused_guessed_way_out_of_a_place_makes_its_gate_a_way_in_only():
+    o = Oven()
+    o.lua("""
+      MAPSTUB({[18745] = {n = 18746}, [18746] = {s = 18745}})
+      getRoomName = function(id) return id == 18745 and "The Temple of Nadazar" or nil end
+      sbo.isWildRoom = function(id) return id > 1000000 end
+      sbo.entrancesOut()
+      sbo.dbx("INSERT INTO entrances (wild, room, cmd, map, x, y, t) VALUES (12351179, 18745, 'e', 'Alyrian Underworld', 1645, 1019, 1)")
+      sbo.mapRoom = 18745
+      sbo.trip = { used = {}, targets = {12426873} }
+      SAID = {}
+      sbo.notifyWalk = function() end
+      sbo.tripContinue = function() end
+    """)
+    eq(o.ev("sbo.allGates()[1].out"), "w", "the way back from the step in, guessed")
+    o.lua("sbo.wrongDir('w')")
+    eq(o.rows("SELECT out FROM entrances")[0]["out"], "none")
+    assert o.ev("sbo.trip.used[sbo.exitUseKey(18745, 'w')]"), "this trip plans without it"
+    assert o.ev("sbo.allGates()[1].out == nil"), "the gate is a way in only now"
+    eq(o.ev("sbo.allGates()[1].cmd"), "e", "still a way in")
+
+
 def plain(text):
     # (Oven's colour tags taken out: what's read)
     import re

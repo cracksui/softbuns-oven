@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.379"
+M.version = "1.99.380"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -25710,6 +25710,27 @@ function M.placeOf(room)
   if r and r.zone and r.zone ~= "" then return "zone:" .. r.zone, r.zone end
   return a, nil
 end
+-- a gate's step out: the one learned, else the way back from the step in (a guess). "none": that guess was
+-- refused ("You cannot move in that direction" - the Temple of Nadazar, entered from the Alyrian Underworld
+-- going east, has no way west): the gate is a way in only
+M.GATE_NO_OUT = "none"
+function M.gateOutOf(e)
+  if e.out == M.GATE_NO_OUT then return nil end
+  return (e.out and e.out ~= "") and e.out or (M.DIR_OPP[e.cmd] or nil)
+end
+-- a place's room where `dir` was refused: a gate whose step out from it was only guessed is a way in only now
+function M.gateOutRefused(room, dir)
+  local okR, rows = pcall(M.dbRows, "SELECT wild, cmd, out FROM entrances WHERE room = %s", room)
+  local n = 0
+  for _, r in ipairs(okR and rows or {}) do
+    if (r.out == nil or r.out == "") and M.DIR_OPP[r.cmd or ""] == dir then
+      M.dbx("UPDATE entrances SET out = %s WHERE wild = %s AND room = %s", M.GATE_NO_OUT, r.wild, room)
+      n = n + 1
+    end
+  end
+  if n > 0 then M.entranceRows, M.worldTownList, M.gridBlockedCache, M.passageCache = nil, nil, nil, nil end
+  return n
+end
 -- an area's gates: { wild, room, x, y, map, cmd (in), out } with the area room on the map (area: a placeOf key)
 function M.gatesOf(area)
   if not M.entranceRows then
@@ -25721,7 +25742,7 @@ function M.gatesOf(area)
     local room = tonumber(e.room)
     if room and roomExists(room) and not M.deathArrival(room) and M.placeOf(room) == area then
       out[#out + 1] = { wild = tonumber(e.wild), room = room, x = tonumber(e.x), y = tonumber(e.y), map = e.map, cmd = e.cmd,
-        out = (e.out and e.out ~= "") and e.out or (M.DIR_OPP[e.cmd] or nil) }
+        out = M.gateOutOf(e) }
     end
   end
   return out
@@ -26190,6 +26211,14 @@ function M.wrongDir(dir)
   if room and not M.isWildRoom(room) and roomExists(room) and M.DIR_OPP[d] then
     -- (a place's room: the exit's locked on the map - routes go round it until you've been through it)
     if pcall(lockExit, room, d, true) then M.roomGraphCache = nil; M.routeSnapshotChanged() end
+    -- (a step out to the wilds the map has no exit for: this trip leaves it out, and a guessed one is forgotten)
+    local okG, forgot = pcall(M.gateOutRefused, room, d)
+    if okG and forgot > 0 then
+      pcall(M.routeSnapshotChanged)
+      say(string.format("there's no way %s out of %s - Oven won't plan to leave by it again",
+        M.DIR_LONG[d] or d, getRoomName(room) or ("#" .. room)))
+    end
+    if M.trip then M.trip.used[M.exitUseKey(room, d)] = true end
     if (M.walk or M.dirWalk) and M.trip then
       M.walk, M.dirWalk = nil, nil
       local T = M.trip
@@ -26795,7 +26824,7 @@ function M.allGates()
     if w and r and not (M.DIR_OPP[e.cmd] or M.wayCommand(e.cmd)) then w = nil end
     if w and r and not M.deathArrival(r) then
       seen[w .. ">" .. r] = true
-      out[#out + 1] = { wild = w, room = r, cmd = e.cmd, out = (e.out and e.out ~= "") and e.out or M.DIR_OPP[e.cmd] }
+      out[#out + 1] = { wild = w, room = r, cmd = e.cmd, out = M.gateOutOf(e) }
     end
   end
   for _, g in ipairs(M.mapGates()) do
