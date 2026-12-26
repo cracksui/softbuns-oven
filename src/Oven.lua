@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.380"
+M.version = "1.99.381"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -18980,7 +18980,12 @@ function M.rockOpenNote(room, been)
     if known and tonumber(known.stood) == 1 then return end
   end
   pcall(M.dbx, "CREATE TABLE IF NOT EXISTS wild_open (room INTEGER PRIMARY KEY, t INTEGER)")
-  pcall(function() M.dbx("ALTER TABLE wild_open ADD COLUMN stood INTEGER") end)
+  -- (the column added once a session, quietly: it's there after the first time, and the refusal isn't news)
+  if not M.wildOpenStoodOk then
+    M.wildOpenStoodOk = true
+    local conn = M.dbOpen()
+    if conn then pcall(function() conn:execute("ALTER TABLE wild_open ADD COLUMN stood INTEGER") end) end
+  end
   local okI, saved = pcall(M.dbx, "INSERT OR REPLACE INTO wild_open (room, t, stood) VALUES (%s, %s, %s)", room, os.time(), been and 1 or 0)
   if not (okI and saved) then pcall(M.dbx, "INSERT OR REPLACE INTO wild_open (room, t) VALUES (%s, %s)", room, os.time()) end
   -- (open from now on in Oven's own planning; the saved map - the Rust planner's - is rebuilt with it next session)
