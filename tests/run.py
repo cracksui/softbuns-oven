@@ -10439,10 +10439,16 @@ def at_a_signpost_a_run_your_way_beats_walking_on():
       LEG = sbo.tripSignpostRun(SIGN, plan, { used = {} })
       local away = { legs = { { kind = "wild", from = SIGN, to = cell(100, 160) } } }
       AWAY = sbo.tripSignpostRun(SIGN, away, { used = {} })
+      -- a short walk, then a step through a portal far across the map: judged by the short walk's end
+      local portal = { legs = { { kind = "wild", from = SIGN, to = cell(108, 100) },
+        { kind = "step", from = cell(108, 100), to = cell(150, 126), cmd = "enter portal" },
+        { kind = "step", from = cell(150, 126), to = 5, cmd = "n" } } }
+      PORTAL = sbo.tripSignpostRun(SIGN, portal, { used = {} })
     """)
     eq(o.ev("LEG and LEG.name"), "tunnel", "the run toward the tunnel, its end guessed")
     eq(o.ev("LEG.to"), o.ev("TUNNEL"))
     assert not o.ev("AWAY"), "no run that heads your way: walked on"
+    assert not o.ev("PORTAL"), "the walk is 8 cells to a portal: no run off toward where the portal goes"
 
 
 @test

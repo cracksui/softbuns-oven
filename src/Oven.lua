@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.385"
+M.version = "1.99.386"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -28577,11 +28577,13 @@ function M.tripSignpostRun(here, plan, T)
   local sign
   for _, sp in ipairs(M.signposts()) do if sp.room == here then sign = sp; break end end
   if not sign then return nil end
-  -- (where the plan leaves the wilds: the last room of the wilds it reaches)
+  -- (where the walk from here ends: the wilds legs in a row from the signpost. Not past them - a step after them
+  -- can be a portal to the other side of the map (into the Wizarding Faire); judged against that, a run "your
+  -- way" took you off the other way from a walk 10 seconds long)
   local goal
   for _, L in ipairs(plan.legs) do
-    if L.to and M.isWildRoom(L.to) then goal = L.to
-    elseif L.from and M.isWildRoom(L.from) then goal = L.from; break end
+    if L.kind ~= "wild" then break end
+    goal = L.to
   end
   local p, g = M.worldPos(here), goal and M.worldPos(goal)
   if not (p and g and p.map == g.map) then return nil end
