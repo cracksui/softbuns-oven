@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.381"
+M.version = "1.99.382"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -19771,6 +19771,7 @@ local function crystalCandidates(rows, anchors, width, height, bounds)
   return ranked, searched
 end
 
+M.CRYSTAL_SAME_PLACE = 3   -- cells apart (each way) that two alignments are still one place
 function M.matchCrystalScroll(clue)
   local width, anchors, known = 0, crystalAnchors(clue.rows), 0
   local mask, glyphCounts, patterns = {}, {}, {}
@@ -19823,6 +19824,7 @@ function M.matchCrystalScroll(clue)
   local function search(useHint)
     local best, runner, coverage = nil, 0, 0
     local exact, exactMatches
+    local scored = {}
     exactMatches = 0
     local missing = {}
     for _, file in ipairs(M.WORLD_FILES) do
@@ -19875,16 +19877,22 @@ function M.matchCrystalScroll(clue)
                 end
                 score, shifts[j] = score + most, shift
               end
-              if not best or score > best.score then
-                runner = best and best.score or runner
-                best = { x = x, y = y, score = score, rows = rows, shifts = shifts, map = img.name, image = img, width = width }
-              elseif score > runner then
-                runner = score
-              end
+              scored[#scored + 1] = { x = x, y = y, score = score, rows = rows, shifts = shifts, map = img.name, image = img,
+                width = width }
             end
           end
         end
       end
+    end
+    -- the best, and the runner-up: the best somewhere else - a cell or two off is the same place (a forest's rows all
+    -- look alike), not a second one
+    for _, c in ipairs(scored) do
+      if not best or c.score > best.score then best = c end
+    end
+    for _, c in ipairs(best and scored or {}) do
+      local apart = c.map ~= best.map or math.abs(c.x - best.x) > M.CRYSTAL_SAME_PLACE
+        or math.abs(c.y - best.y) > M.CRYSTAL_SAME_PLACE
+      if apart and c.score > runner then runner = c.score end
     end
     if exactMatches == 1 then return exact end
     if exactMatches > 1 then return nil, "Multiple plausible locations", missing end

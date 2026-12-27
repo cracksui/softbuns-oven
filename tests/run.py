@@ -7083,6 +7083,27 @@ def crystal_scroll_combines_coastline_rows_with_sparse_forest_tiles():
 
 
 @test
+def crystal_scroll_of_lookalike_forest_rows_is_one_place_not_several():
+    # (forest and hills whose edge moves a cell every few rows: one row up or down scores nearly as well - that's
+    # the same place, not a second one)
+    o = Oven()
+    edges = [10 + j // 3 for j in range(24)]
+    terrain = ["*" * e + "%" * (34 - e) for e in edges]
+    clue = list(terrain)
+    for j in range(0, 24, 4):   # (a few cells the scroll shows differently: no exact match)
+        row = clue[j]
+        clue[j] = row[:2 + j % 5] + "=" + row[3 + j % 5:]
+    clue[12] = clue[12][:20] + "X" + clue[12][21:]
+    world = ["=" * 50] * 6 + ["===" + row + "=" * 13 for row in terrain] + ["=" * 50] * 6
+    o.L.globals().TERRAIN = o.L.table_from(world)
+    o.lua("""sbo.worldImage = function(name)
+      if name == "alyria" then return {name=name, w=50, h=#TERRAIN, crystalRows=TERRAIN} end
+    end""")
+    o.L.globals().CLUE = o.L.table_from({"area": "Beltane", "rows": o.L.table_from(clue)})
+    eq(o.ev("(function() local m, why = sbo.matchCrystalScroll(CLUE) return m and (m.x .. ',' .. m.y) or why end)()"), "4,7")
+
+
+@test
 def crystal_scroll_downloads_world_map_and_uses_the_shared_palette():
     import random
 
