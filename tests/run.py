@@ -10569,6 +10569,24 @@ def a_refused_guessed_way_out_of_a_place_makes_its_gate_a_way_in_only():
     eq(o.ev("sbo.allGates()[1].cmd"), "e", "still a way in")
 
 
+@test
+def the_underground_is_priced_by_annwns_colours_as_walked():
+    o = Oven()
+    o.lua("""
+      sbo.annwnHex = function(x, y) return x < 10 and "808080" or "00ffff" end
+      sbo.terrainCosts = function()
+        return { ["gravel road"] = { avg = 1, n = 9 }, ["slippery floor"] = { avg = 3, n = 9 }, underwater = { avg = 10, n = 9 } }, {}
+      end
+      for _ = 1, 3 do sbo.annwnTerrainNote(1, 1, "gravel road", true) end
+      sbo.annwnTerrainNote(2, 1, "slippery floor", true)
+      sbo.annwnTerrainNote(20, 1, "underwater", true)
+    """)
+    eq(o.ev("sbo.annwnCost('808080', sbo.terrainCosts())"), 1.5, "grey: 3 rooms of road, 1 of slippery floor")
+    eq(o.ev("sbo.annwnCost('00ffff', sbo.terrainCosts())"), 10)
+    assert o.ev("sbo.annwnRoad('808080')") and not o.ev("sbo.annwnRoad('00ffff')")
+    assert o.ev("sbo.annwnCost('ffffff', sbo.terrainCosts()) == nil"), "a colour not walked yet: not known"
+
+
 def plain(text):
     # (Oven's colour tags taken out: what's read)
     import re

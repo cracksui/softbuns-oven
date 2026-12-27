@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.382"
+M.version = "1.99.383"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -18746,6 +18746,89 @@ end
 -- wild_open) and the rooms their exits lead to. Terrain costs are the game's bitmap's colours, as before.
 -- Saved as its own file, for the Rust planner, rebuilt when the open cells change.
 M.ROCK_BASE, M.ROCK_FILE, M.ROCK_ROUTE_FILE, M.ROCK_HEX = "sigilug.bmp", "sigilug-annwn-20261023.bmp", "sigilug-route.bmp", "000000"
+-- Annwn's map is the game's ASCII map, drawn a pixel a room in the colour of each room's symbol (16 colours): the
+-- terrain the planner prices in the Underground. A colour stands for a few terrains (grey: gravel road or slippery
+-- floor), so each is priced by what the game said of the rooms of that colour you've been in (W().annwn: colour ->
+-- terrain -> rooms) - learned as you walk, and once from the recordings
+function M.annwnPixels()
+  if M.annwnData ~= nil then return M.annwnData or nil end
+  local f = io.open(dir() .. "/" .. M.ROCK_FILE, "rb")
+  if not f then return nil end
+  local data = f:read("*a"); f:close()
+  if #data < 54 or data:sub(1, 2) ~= "BM" or le(data, 29, 2) ~= 24 then M.annwnData = false; return nil end
+  local w, h = le(data, 19, 4), le(data, 23, 4)
+  M.annwnData = { data = data, w = w, h = h, off = le(data, 11, 4), row = math.ceil(w * 3 / 4) * 4 }
+  return M.annwnData
+end
+function M.annwnHex(x, y)
+  local A = M.annwnPixels()
+  if not A or x < 0 or y < 0 or x >= A.w or y >= A.h then return nil end
+  local o = A.off + (A.h - 1 - y) * A.row + x * 3 + 1
+  local b, g, r = A.data:byte(o, o + 2)
+  return r and string.format("%02x%02x%02x", r, g, b) or nil
+end
+function M.annwnTerrainNote(x, y, terrain, quiet)
+  if not terrain or terrain == "" then return end
+  local hex = M.annwnHex(x, y)
+  if not hex or hex == M.ROCK_HEX then return end
+  local w = W()
+  w.annwn = w.annwn or {}
+  local votes = w.annwn[hex] or {}
+  w.annwn[hex] = votes
+  local new = not votes[terrain]
+  votes[terrain] = (votes[terrain] or 0) + 1
+  -- (a terrain new to a colour changes its price: the route map's costs are worked out again)
+  if new and not quiet then pcall(M.routeSnapshotChanged); M.saveSettings() end
+end
+-- a colour's price: the stamina of its terrains, weighted by how many of its rooms were each; nil: not known yet
+function M.annwnCost(hex, a, b, typical)
+  local votes = (W().annwn or {})[hex]
+  if not votes then return nil end
+  local total, sum = 0, 0
+  for terrain, n in pairs(votes) do
+    total = total + n
+    sum = sum + n * M.terrainCost(terrain, a, b, typical)
+  end
+  return total > 0 and sum / total or nil
+end
+-- one of Annwn's colours (the route map's, as opposed to the game's own where rock was opened)
+function M.annwnColour(hex)
+  local w = W()
+  return (w.annwnColours or {})[hex] or (w.annwn or {})[hex] ~= nil
+end
+-- a road colour: most of its rooms are road
+function M.annwnRoad(hex)
+  local votes = (W().annwn or {})[hex]
+  local total, road = 0, 0
+  for terrain, n in pairs(votes or {}) do
+    total = total + n
+    if M.isRoadTerrain(terrain) then road = road + n end
+  end
+  return total > 0 and road * 2 > total
+end
+-- the recordings' rooms of the Underground's wilds: their terrain against Annwn's colour (once)
+function M.annwnTerrainImport()
+  local w = W()
+  if w.annwnImport1 or not M.annwnPixels() then return 0 end
+  w.annwnImport1 = true
+  local n = 0
+  for _, f in ipairs({ "oven_record.old.txt", "oven_record.txt" }) do
+    local fh = io.open(getMudletHomeDir() .. "/" .. f, "r")
+    if fh then
+      for l in fh:lines() do
+        if l:sub(1, 15) == "@gmcp room.info" and l:find('"Sigil Underground"', 1, true)
+            and l:find('["wilds"]="true"', 1, true) then
+          local terrain = l:match('%["terrain"%]="([^"]*)"')
+          local x, y = tonumber(l:match('%["x"%]=(%d+)')), tonumber(l:match('%["y"%]=(%d+)'))
+          if terrain and x and y then M.annwnTerrainNote(x, y, terrain, true); n = n + 1 end
+        end
+      end
+      fh:close()
+    end
+  end
+  M.saveSettings()
+  return n
+end
 -- (open: not rock - stood in, or an exit leads there; stood: you've been in it - the game lists an exit toward
 -- water it then refuses for want of a vessel, so an exit isn't being there)
 function M.rockOpenCells(mapName, w, h)
@@ -18808,7 +18891,7 @@ function M.sigilRockImage(base, mapName)
   if not (M.cfg.world or {}).vesselImport1 then pcall(M.vesselImport) end
   local vessel, nv = M.vesselCells(mapName, w, h, rock, rockOff, rockRow, stood)
   for cell in pairs(vessel) do open[cell] = nil end
-  local key = table.concat({ #rock, #base.data, n, nv, 2 }, ":")
+  local key = table.concat({ #rock, #base.data, n, nv, 3 }, ":")
   local path = dir() .. "/" .. M.ROCK_ROUTE_FILE
   local W = M.cfg.world or {}
   if W.rockRouteKey == key then
@@ -18822,21 +18905,26 @@ function M.sigilRockImage(base, mapName)
   end
   local black = string.char(0, 0, 0)
   local parts = { base.data:sub(1, off) }
+  local seenColours = {}
   for y = 0, h - 1 do
     local line = (h - 1 - y)
     local src = base.data:sub(off + line * row + 1, off + line * row + row)
     local r0 = rockOff + line * rockRow
-    local out, runStart = {}, 1
+    -- (Annwn's colour, the room's symbol's; rock opened - you've been there - the game's own, priced as before)
+    local out = {}
     for x = 0, w - 1 do
       local o = r0 + x * 3 + 1
       local b, g, r = rock:byte(o, o + 2)
-      if (b == 0 and g == 0 and r == 0 and not open[y * w + x]) or vessel[y * w + x] then
-        out[#out + 1] = src:sub(runStart, x * 3)
-        out[#out + 1] = black
-        runStart = x * 3 + 4
+      if vessel[y * w + x] then out[#out + 1] = black
+      elseif b == 0 and g == 0 and r == 0 then
+        out[#out + 1] = open[y * w + x] and src:sub(x * 3 + 1, x * 3 + 3) or black
+      else
+        local px = rock:sub(o, o + 2)
+        out[#out + 1] = px
+        seenColours[px] = true
       end
     end
-    out[#out + 1] = src:sub(runStart)
+    out[#out + 1] = src:sub(w * 3 + 1)
     parts[#parts + 1] = table.concat(out)
   end
   -- (rows are stored bottom-up: written in file order)
@@ -18844,6 +18932,11 @@ function M.sigilRockImage(base, mapName)
   for i = #parts, 2, -1 do rows[#rows + 1] = parts[i] end
   local data = parts[1] .. table.concat(rows)
   if #data ~= #base.data then return nil end
+  W.annwnColours = {}
+  for px in pairs(seenColours) do
+    local b, g, r = px:byte(1, 3)
+    W.annwnColours[string.format("%02x%02x%02x", r, g, b)] = true
+  end
   local out = io.open(path, "wb")
   if out then out:write(data); out:close(); W.rockRouteKey = key; M.cfg.world = W; M.saveSettings() end
   return { data = data, w = w, h = h, row = row, off = off, name = mapName, path = out and path or base.path, rock = true, base = base }
@@ -19098,6 +19191,7 @@ function M.worldNote(info)
         local key = string.format("%02x%02x%02x", r, g, b)
         if w.terrain[key] ~= info.terrain then w.terrain[key] = info.terrain end
         M.worldLookNote(key, info.coord.sym, info.coord.color)
+        if worldFile.file == M.ROCK_BASE then pcall(M.annwnTerrainNote, x, y, info.terrain) end
       end
     end
   else
@@ -24050,8 +24144,9 @@ function M.routeSnapshotQuery(request, done)
       local x, y = cell % img.w, math.floor(cell / img.w)
       local o = img.off + (img.h - 1 - y) * img.row + x * 3 + 1
       local b, g, r = img.data:byte(o, o + 2)
-      local cost = terrain[string.format("%02x%02x%02x", r, g, b)]
-      road[i] = M.isRoadTerrain(cost) and 1 or 0
+      local hex = string.format("%02x%02x%02x", r, g, b)
+      local isRoad = M.isRoadTerrain(terrain[hex]) or (img.rock and M.annwnRoad(hex))
+      road[i] = isRoad and 1 or 0
     end
     for k, v in pairs(grid.moves or {}) do
       if v and k >= 0 and k < grid.w * grid.h * 8 then blocked[#blocked + 1] = k end
@@ -26360,7 +26455,10 @@ function M.gridCosts(mapName, noSailing)
       local t = terr[hex]
       local needsVessel = noSailing and (M.sailingTerrain(t)
         or (not t and ((M.worldEdges or {})[hex] == "sea" or M.worldUsualSym(hex) == "~")))
-      if needsVessel or M.openOceanColour(hex, t, (W.look or {})[hex])
+      local annwn = img.rock and hex ~= M.ROCK_HEX and M.annwnCost(hex, a, b, typical)
+      if annwn then c = annwn
+      elseif img.rock and M.annwnColour(hex) then c = typical   -- (an Annwn colour no room of has been walked yet)
+      elseif needsVessel or M.openOceanColour(hex, t, (W.look or {})[hex])
           or (img.rock and hex == M.ROCK_HEX) or (not t and (refused[hex] or 0) >= 2) then c = false
       else c = M.terrainCost(t, a, b, typical) end
       byColour[k] = c
@@ -37967,5 +38065,5 @@ if M.notesConsole and M.notesLayout ~= 3 and M.tabPages and M.tabPages.notes the
 end
 if M.notesConsole then pcall(M.notesRender, M.notesFilter) end
 -- the world map's waterways: the wrong terrain colours learned from them gone, the ones in your recordings read once
-tempTimer(4, function() pcall(M.worldWaterUnlearn); pcall(M.worldWaterImport); pcall(M.clanHallImport); pcall(M.tripCleanup); pcall(M.worldPaletteImport); pcall(M.worldLookImport); pcall(M.targetLight); pcall(M.questNextTick); pcall(M.rideLandImport); pcall(M.ebongateImport); pcall(M.mmLookImport); pcall(M.wearMarginImport); pcall(M.mountLight); pcall(M.wayCleanup); pcall(M.worldZoneImport); pcall(M.gateImport); pcall(M.gateCmdFix); pcall(M.stRunFix); pcall(M.worldOffsetsFromMap); pcall(M.terrainImport); pcall(M.zoneMapImport); pcall(M.wildExitsImport) end)
+tempTimer(4, function() pcall(M.worldWaterUnlearn); pcall(M.worldWaterImport); pcall(M.clanHallImport); pcall(M.tripCleanup); pcall(M.worldPaletteImport); pcall(M.worldLookImport); pcall(M.targetLight); pcall(M.questNextTick); pcall(M.rideLandImport); pcall(M.ebongateImport); pcall(M.mmLookImport); pcall(M.annwnTerrainImport); pcall(M.wearMarginImport); pcall(M.mountLight); pcall(M.wayCleanup); pcall(M.worldZoneImport); pcall(M.gateImport); pcall(M.gateCmdFix); pcall(M.stRunFix); pcall(M.worldOffsetsFromMap); pcall(M.terrainImport); pcall(M.zoneMapImport); pcall(M.wildExitsImport) end)
 pcall(M.chatLoad); if M.chatConsole then pcall(M.chatRender); pcall(M.chatChips) end

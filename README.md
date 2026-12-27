@@ -135,7 +135,7 @@ you're idle it also learns each area's features by itself, one question at a tim
 
 The Sigil Underground world view uses [Annwn’s Ogle Alyria tiles](https://annwn.info/tools/map/?plane=8),
 version 1792777045, assembled at one pixel per room. The world view falls back to the original
-bitmap while the display file is unavailable. Travel planning uses the original bitmap for terrain costs, with the Annwn map's rock (black) painted in as impassable, except rooms you have stood in or seen an exit lead to.
+bitmap while the display file is unavailable. Travel planning uses the Annwn map: black is rock (impassable, except rooms you have stood in or seen an exit lead to), and each other colour - the colour of the room's symbol on the game's ASCII map - is priced by the terrain the game reported in the rooms of that colour you have walked.
 
 ## Combat planner
 
