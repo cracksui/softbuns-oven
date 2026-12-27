@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.386"
+M.version = "1.99.387"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -2457,9 +2457,10 @@ function M.formatters.score(raw, width)
     end
   end
   if #cells > 0 then subhead(out, "Character"); grid(out, cells, width) end
+  -- the game's other lines (archon points, your god, Crystal Guild, death insurance…): each its own line, as sent
   if #rest > 0 then
     blank(out)
-    addAll(out, wrapWords(table.concat(rest, "  ·  "), width, 0, C.dim))
+    for _, o in ipairs(rest) do addAll(out, wrapWords(o, width, 0, C.dim)) end
   end
   return out, sc.title
 end

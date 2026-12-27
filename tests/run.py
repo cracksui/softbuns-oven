@@ -11447,6 +11447,8 @@ def score_display():
         "* You have 500 building points and 0 reward units.",
         "* The next phase of quest #3390 is: Phase 10: Keep cooking for players.",
         "* Review your equipment, affects, faction relationships, gold",
+        "* Crystal Guild quests completed: 27",
+        "* Death insurance policies remaining: 13",
     ])
     o.lua("OUT = sbo.formatters.score(RAW, 100)")
     rows = ["".join(str(seg[2]) for seg in row.values()) for row in o.ev("OUT").values()]
@@ -11463,6 +11465,8 @@ def score_display():
     assert not any("Quests" in r or "#3390" in r for r in rows), rows
     assert "▸ Character" in rows and any(r.startswith("Played           221 hours") for r in rows), rows
     assert any("Building points  500" in r for r in rows) and not any("Review your" in r for r in rows), rows
+    # the game's other lines: each its own line, not one paragraph with dots
+    assert "Crystal Guild quests completed: 27" in rows and "Death insurance policies remaining: 13" in rows, rows
 
 
 @test
