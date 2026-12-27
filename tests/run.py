@@ -10648,6 +10648,32 @@ def an_items_game_links_stay_clickable_in_ovens_layout():
     eq(list(o.ev("SENT").values()), ["study scroll", "ltb scroll", "appraise scroll"])
 
 
+@test
+def an_archons_points_to_advance_are_its_to_level_in_the_bar():
+    o = Oven()
+    o.lua("""
+      sbo.cfg.char = {}
+      sbo.live = {}
+      gmcp.char = { status = { tnl = 0, level = 241 } }
+      sbo.onGmcpStatus()
+    """)
+    raw = ["Player Information for: Tester the Archon",
+           "  Class Level:        241       Total Level:    241",
+           "* You have 29,407 archon points and need 1,642 to advance."]
+    o.L.globals().RAW = o.L.table_from(raw)
+    o.lua("sbo.updateMaxes(RAW)")
+    eq(o.ev("sbo.cfg.char.tnl"), 1642, "score's archon points to advance")
+    o.lua("gmcp.char.status.tnl = 0; sbo.onGmcpStatus()")
+    eq(o.ev("sbo.cfg.char.tnl"), 1642, "the status's 0 doesn't wipe it")
+    o.feed("You receive 42 archon points.")
+    eq(o.ev("sbo.cfg.char.tnl"), 1600, "archon points count it down")
+    o.feed("You receive 2,704 experience points.")
+    eq(o.ev("sbo.cfg.char.tnl"), 1600, "experience isn't archon points")
+    o.lua("OUT = sbo.formatters.score(RAW, 100)")
+    rows = ["".join(str(seg[2]) for seg in row.values()) for row in o.ev("OUT").values()]
+    assert any("1,642 archon points to level 242" in r for r in rows), rows
+
+
 def plain(text):
     # (Oven's colour tags taken out: what's read)
     import re

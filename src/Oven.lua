@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.387"
+M.version = "1.99.388"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -2247,6 +2247,9 @@ function M.parseScore(raw)
     elseif t:match("^%*") then
       local s2 = trim(t:gsub("^%*%s*", ""))
       local e, need = s2:match("^You have ([%d,]+) experience points and need ([%d,]+) to advance")
+      -- an archon's: "You have 29,407 archon points and need 1,642 to advance." - its experience
+      local ae, aneed = s2:match("^You have ([%d,]+) archon points and need ([%d,]+) to advance")
+      if ae then e, need, sc.archon = ae, aneed, true end
       local mk, md = s2:match("^You have killed ([%d,]+) and been killed by ([%d,]+) creatures")
       local pk, pd = s2:match("^You have killed ([%d,]+) and been killed by ([%d,]+) players")
       local hoard = s2:match("^If CPKed, your hoard would be valued at ([%d,]+) gp")
@@ -2304,7 +2307,7 @@ function M.formatters.score(raw, width)
   out[#out + 1] = head
   if sc.tnl then
     local nxt = tonumber(lvl or "") and (" to level " .. (tonumber(lvl) + 1)) or " to next level"
-    out[#out + 1] = { { C.plus, commaNum(sc.tnl) }, { C.text, " exp" .. nxt },
+    out[#out + 1] = { { C.plus, commaNum(sc.tnl) }, { C.text, (sc.archon and " archon points" or " exp") .. nxt },
                       { C.dim, "   (" .. commaNum(sc.exp) .. " total)" } }
     local T = M.cfg.levelTable
     local L = tonumber(I["Class Level"] or "")
@@ -11762,6 +11765,17 @@ M.expGain = { "^You receive ([%d,]+) experience", "^You gain ([%d,]+) experience
               "([%d,]+) experience points?[%.!]" }
 local observed = {}
 function M.observe(l)
+  -- "You receive 12 archon points.": an archon's experience - to level counts down
+  local ap = trim(l):match("^You receive ([%d,]+) archon points?")
+  if ap then
+    local n, c = tonumber((ap:gsub(",", ""))), M.cfg.char or {}
+    if n and n > 0 and c.archonTnl and c.tnl then
+      c.tnl = math.max(0, c.tnl - n); M.live.tnl = c.tnl
+      if c.exp then c.exp = c.exp + n end
+      M.drawBar()
+    end
+    return
+  end
   if not l:find("xperience", 1, true) then return end
   local t = trim(l)
   if M.cfg.samples and not observed[t] and #observed < 100 then
@@ -11779,8 +11793,8 @@ function M.observe(l)
         M.sess.gained = (M.sess.gained or 0) + n
         if M.sess.exp0 then M.sess.gainedAfterScore = (M.sess.gainedAfterScore or 0) + n end
         local c = M.cfg.char or {}
-        if c.tnl then c.tnl = math.max(0, c.tnl - n) end
-        if c.exp then c.exp = c.exp + n end
+        if c.tnl and not c.archonTnl then c.tnl = math.max(0, c.tnl - n) end
+        if c.exp and not c.archonTnl then c.exp = c.exp + n end
         M.drawBar()
       end
       return
@@ -11848,7 +11862,11 @@ function M.updateMaxes(raw)
         M.say("gear score: Oven doesn't know the class '" .. c.class .. "' yet, so it's using the balanced build - type help classes once, or pick one with sbo eq build")
       end)
     end
-    if sc.tnl then c.tnl = tonumber((sc.tnl:gsub(",", ""))); c.exp = tonumber((sc.exp:gsub(",", ""))) end
+    if sc.tnl then
+      c.tnl = tonumber((sc.tnl:gsub(",", ""))); c.exp = tonumber((sc.exp:gsub(",", "")))
+      c.archonTnl = sc.archon or nil   -- (the game's status says 0 to level for an archon: score's figure kept)
+      if sc.archon then M.live.tnl = c.tnl; pcall(M.drawBar) end
+    end
   end
   for _, l in ipairs(raw) do
     for key, cur, mx in l:gmatch("([%a][%a ]-):%s+(%-?%d+)/(%d+)") do
@@ -12404,9 +12422,10 @@ function M.drawBar()
   end
   if tnl then
     tail[#tail + 1] = { C.dim, ((lvl or p.questTime) and "  " or "") .. "tnl " }; tail[#tail + 1] = { C.plus, commaNum(tnl) }
-    local info = M.levelInfo()
+    -- (an archon's is archon points: the level table and the exp rate are experience, so not shown with it)
+    local info = not c.archonTnl and M.levelInfo()
     if info then tail[#tail + 1] = { C.dim, string.format(" %d%%", math.floor(info.frac * 100)) } end
-    local rate = M.expRate()
+    local rate = not c.archonTnl and M.expRate()
     if rate and rate > 0 then tail[#tail + 1] = { C.dim, " ≈" .. M.shortDur(tnl * 3600 / rate) } end
   end
   p.vals = pools
@@ -12539,8 +12558,9 @@ function M.onGmcpStatus()
   local lvl, total, tnl = tonumber(s.level), tonumber(s.totallevel), tonumber(s.tnl)
   if lvl then L.level, c.level = lvl, lvl end
   if total then L.total, c.total = total, total end
-  if tnl then
+  if tnl and not (tnl == 0 and c.archonTnl) then
     L.tnl, c.tnl = tnl, tnl
+    if tnl > 0 then c.archonTnl = nil end
   end
   L.enemy = (s.enemy and s.enemy ~= "_empty") and s.enemy or nil
   L.statusAt = os.time()
