@@ -1937,6 +1937,29 @@ def world_map_sigil_display_uses_new_tiles_without_replacing_routing_bitmap():
 
 
 @test
+def world_map_draws_alyria_from_annwn_unless_turned_off():
+    o = Oven()
+    folder = Path(o.home) / "oven_maps"
+    folder.mkdir(exist_ok=True)
+    asset = "alyria-annwn-20261023.bmp"
+    o.lua("""
+      BASE_MAP = {}
+      sbo.worldImage = function(name) return BASE_MAP end
+      sbo.worldFetch = function(entry) FETCH = entry end
+      assert(sbo.worldDisplayImage("Alyria") == BASE_MAP)
+      assert(FETCH.url == "https://raw.githubusercontent.com/x/y/main/maps/alyria-annwn-20261023.bmp")
+    """)
+    shutil.copyfile(Path(ROOT) / "maps" / asset, folder / asset)
+    o.lua("""
+      local img = sbo.worldDisplayImage("Alyria")
+      assert(img ~= BASE_MAP and img.w == 2300 and img.h == 1500)
+      assert(not sbo.worldImages["alyria-annwn-20261023.bmp"], "never the planner's map")
+      sbo.cfg.worldAnnwn = false
+      assert(sbo.worldDisplayImage("Alyria") == BASE_MAP, "map.annwn off: Oven's own colours")
+    """)
+
+
+@test
 def world_map_follows_through_a_portal():
     o = Oven()
     o.lua("""DL = {}; downloadFile = function(path, url) DL[#DL+1] = url end

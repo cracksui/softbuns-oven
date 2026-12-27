@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.383"
+M.version = "1.99.384"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -18866,8 +18866,9 @@ end
 function M.sigilRockImage(base, mapName)
   local f = io.open(dir() .. "/" .. M.ROCK_FILE, "rb")
   if not f then
-    if not M.worldSigilDisplayRequested then
-      M.worldSigilDisplayRequested = true
+    M.worldDisplayRequested = M.worldDisplayRequested or {}
+    if not M.worldDisplayRequested[M.ROCK_FILE] then
+      M.worldDisplayRequested[M.ROCK_FILE] = true
       M.worldFetch({ file = M.ROCK_FILE, url = "https://raw.githubusercontent.com/" .. M.REPO .. "/main/maps/" .. M.ROCK_FILE })
     end
     return nil
@@ -19108,15 +19109,23 @@ function M.worldFetch(e)
   return downloadFile(dir() .. "/" .. e.file, e.url or BASE .. e.file)
 end
 
--- Annwn's newer Sigil Underground artwork is for the world-map panel.
--- Keep it out of the terrain palette and the worker's navigable map.
+-- Annwn's pictures of a map, for the world-map panel only - never the terrain palette or the planner's map:
+-- the Sigil Underground's (drawn from the game's ASCII map; the game's own bitmap is nearly blank there), and
+-- Alyria's (the game's bitmap in Annwn's colours: sbo config map.annwn off for Oven's own colours instead)
+M.WORLD_DISPLAY = {
+  ["sigilug.bmp"] = { file = "sigilug-annwn-20261023.bmp" },
+  ["alyria.bmp"] = { file = "alyria-annwn-20261023.bmp", setting = "worldAnnwn" },
+}
 function M.worldDisplayImage(mapName)
   local base, why = M.worldImage(mapName)
   local layer = M.worldFileFor(mapName)
-  if not layer or layer.file ~= "sigilug.bmp" then return base, why end
-  if M.worldSigilDisplay then return M.worldSigilDisplay end
-  local file = "sigilug-annwn-20261023.bmp"
-  if M.worldSigilDisplayInvalid then return base, why end
+  local entry = layer and M.WORLD_DISPLAY[layer.file]
+  if not entry or (entry.setting and M.cfg[entry.setting] == false) then return base, why end
+  M.worldDisplays = M.worldDisplays or {}
+  local cached = M.worldDisplays[entry.file]
+  if cached then return cached end
+  if cached == false then return base, why end
+  local file = entry.file
   local f = io.open(dir() .. "/" .. file, "rb")
   if f then
     local data = f:read("*a")
@@ -19126,13 +19135,16 @@ function M.worldDisplayImage(mapName)
     if #data == off + row * h and data:sub(1, 2) == "BM" and le(data, 11, 4) == off
         and le(data, 19, 4) == w and le(data, 23, 4) == h and le(data, 29, 2) == 24
         and le(data, 31, 4) == 0 then
-      M.worldSigilDisplay = { data = data, w = w, h = h, row = row, off = off }
-      return M.worldSigilDisplay
+      M.worldDisplays[file] = { data = data, w = w, h = h, row = row, off = off }
+      return M.worldDisplays[file]
     end
-    M.worldSigilDisplayInvalid = true
-  elseif not M.worldSigilDisplayRequested then
-    M.worldSigilDisplayRequested = true
-    M.worldFetch({ file = file, url = "https://raw.githubusercontent.com/" .. M.REPO .. "/main/maps/" .. file })
+    M.worldDisplays[file] = false
+  else
+    M.worldDisplayRequested = M.worldDisplayRequested or {}
+    if not M.worldDisplayRequested[file] then
+      M.worldDisplayRequested[file] = true
+      M.worldFetch({ file = file, url = "https://raw.githubusercontent.com/" .. M.REPO .. "/main/maps/" .. file })
+    end
   end
   return base, why
 end
@@ -36242,6 +36254,11 @@ M.SETTINGS = {
     function(v)
       M.cfg.worldColours = v; M.cfg.worldNatural = nil; M.saveSettings(); M.worldNaturalReset(); pcall(M.worldDraw)
       say("world map: " .. ({ ascii = "the ASCII colour palette (the mini-map's colours)", natural = "the natural colour palette", game = "the game's bitmap colours" })[v])
+    end },
+  { "map.annwn", "Map panel", BOOL, function() return onoff(M.cfg.worldAnnwn ~= false) end,
+    function(v)
+      M.cfg.worldAnnwn = v == "on"; M.saveSettings(); pcall(M.worldDraw)
+      say("world map: Alyria " .. (v == "on" and "drawn from Annwn's map" or "in Oven's own colours (map.colours)"))
     end },
   { "map.card", "Map panel", BOOL, function() return onoff(M.cfg.mapCard) end, function(v) legacy("map card " .. v) end },
   { "map.wherelearn", "Map panel", BOOL, function() return onoff(M.cfg.whereLearn ~= false) end,

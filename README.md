@@ -134,7 +134,7 @@ you're idle it also learns each area's features by itself, one question at a tim
 (`sbo config map.wherelearn off` to stop).
 
 The Sigil Underground world view uses [Annwn’s Ogle Alyria tiles](https://annwn.info/tools/map/?plane=8),
-version 1792777045, assembled at one pixel per room. The world view falls back to the original
+version 1792777045, assembled at one pixel per room. Alyria is drawn from Annwn's Alyria tiles (version 1792776878) the same way - the game's own map in Annwn's colours, for display only (`sbo config map.annwn off` for Oven's own colours). The world view falls back to the original
 bitmap while the display file is unavailable. Travel planning uses the Annwn map: black is rock (impassable, except rooms you have stood in or seen an exit lead to), and each other colour - the colour of the room's symbol on the game's ASCII map - is priced by the terrain the game reported in the rooms of that colour you have walked.
 
 ## Combat planner
