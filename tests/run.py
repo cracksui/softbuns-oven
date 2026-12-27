@@ -10610,6 +10610,38 @@ def the_underground_is_priced_by_annwns_colours_as_walked():
     assert o.ev("sbo.annwnCost('ffffff', sbo.terrainCosts()) == nil"), "a colour not walked yet: not known"
 
 
+@test
+def an_items_game_links_stay_clickable_in_ovens_layout():
+    o = Oven()
+    o.lua("""
+      local raw = {
+        "You focus your powers of observation on a tightly-rolled scroll:",
+        "Item 'a tightly-rolled scroll' is type parchment, alignment 0, made of paper (in (new) condition),[Study][LTB]",
+        "has keywords 'magic map scroll tadamir'.",
+        "This item weighs 0 stones and 1 pebbles, and is valued at 50 gold. {Cat. 1}",
+        "This level 6 item has the attributes: no-save",
+      }
+      local cap = {}
+      sbo.capMxpNote(cap, { text = "Study", actions = { "send([[study scroll]])" }, hints = { "study it" } })
+      sbo.capMxpNote(cap, { text = "LTB", actions = { "send([[ltb scroll]])" } })
+      sbo.capMxpNote(cap, { text = "Appraise", actions = { "send([[appraise scroll]])" } })
+      sbo.capMxpNote(cap, { text = "Bad", actions = { "os.execute([[rm]])" } })
+      SENT = {}
+      send = function(c) SENT[#SENT + 1] = c end
+      sbo.renderMxp = cap.mxp
+      LINES = sbo.format("item", "scroll", raw, 80)
+      sbo.renderMxp = nil
+      FOUND = {}
+      for _, segs in ipairs(LINES) do
+        for _, seg in ipairs(segs) do
+          if seg.action then FOUND[#FOUND + 1] = seg[2]; seg.action() end
+        end
+      end
+    """)
+    eq(list(o.ev("FOUND").values()), ["Study", "LTB", "[Appraise]"], "the flags in place, the other link on a line of its own; an unsafe one dropped")
+    eq(list(o.ev("SENT").values()), ["study scroll", "ltb scroll", "appraise scroll"])
+
+
 def plain(text):
     # (Oven's colour tags taken out: what's read)
     import re

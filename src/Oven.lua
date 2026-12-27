@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.384"
+M.version = "1.99.385"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -1990,7 +1990,34 @@ function M.renderItem(it, width, auction, crystalDestination)
   end
   if it.questEffect then kvLine(out, "Effect", kw, { { C.item, it.questEffect } }, width) end
   if it.keywords then kvLine(out, "Keywords", kw, { { C.slot, it.keywords } }, width) end
-  if #(it.flags or {}) > 0 then kvLine(out, "Flags", kw, { { C.flag, table.concat(it.flags, " · ") } }, width) end
+  -- the game's links (MXP) come back clickable: a flag that is one ([Study]) in place, any others on a line of their own
+  local links, used = M.renderMxp or {}, {}
+  local function linkFor(text)
+    for i, link in ipairs(links) do
+      if not used[i] and (link.text == text or link.text == "[" .. text .. "]") then used[i] = true; return link end
+    end
+  end
+  local function linkSeg(link, text)
+    return { C.slot, text, action = function() M.mxpLinkRun(link) end, hint = link.hint }
+  end
+  if #(it.flags or {}) > 0 then
+    local segs = {}
+    for i, f in ipairs(it.flags) do
+      if i > 1 then segs[#segs + 1] = { C.dim, " · " } end
+      local link = linkFor(f)
+      segs[#segs + 1] = link and linkSeg(link, f) or { C.flag, f }
+    end
+    kvLine(out, "Flags", kw, segs, width)
+  end
+  local rest = {}
+  for i, link in ipairs(links) do
+    if not used[i] then
+      if #rest > 0 then rest[#rest + 1] = { C.dim, " " } end
+      local text = link.text:match("^%[.*%]$") and link.text or "[" .. link.text .. "]"
+      rest[#rest + 1] = linkSeg(link, text)
+    end
+  end
+  if #rest > 0 then kvLine(out, "Links", kw, rest, width) end
   if it.attrs and it.attrs ~= "" then
     kvLine(out, "Attribs", kw, { { it.attrs == "none" and C.dim or C.flag, it.attrs } }, width)
   end
@@ -8743,6 +8770,7 @@ end
 -- a link the game sent (Mudlet's mxp.send event): while an eqdb list comes in, keep each result's lookup
 function M.onMxpSend()
   if type(mxp) == "table" then pcall(M.chatMxpSend, mxp.send) end
+  if type(mxp) == "table" and M.cap then pcall(M.capMxpNote, M.cap, mxp.send) end
   local cap = M.questShopMxpCap or M.cap
   local questShop = M.isQuestShopHelp(cap)
   if not questShop and (not M.eqdbAt or os.time() - M.eqdbAt > 30) then return end
@@ -15826,6 +15854,32 @@ function M.chatMxpBatch()
   return batch
 end
 
+-- a game link that came in with a reply Oven lays out again (an item: [Study][LTB]) - kept, so the layout keeps
+-- it clickable: { text, fn (send, printCmdLine or openUrl), arg, hint }
+function M.mxpLinkOf(event)
+  if type(event) ~= "table" or type(event.text) ~= "string" or trim(event.text) == ""
+      or type(event.actions) ~= "table" then return nil end
+  for i, action in ipairs(event.actions) do
+    if type(action) == "string" then
+      local fn, _, arg = action:match("^(%a+)%(%[(=*)%[(.-)%]%2%][^()]*%)$")
+      if (fn == "send" or fn == "printCmdLine" or (fn == "openUrl" and arg:match("^https?://"))) and not arg:find("[%c]") then
+        return { text = trim(event.text), fn = fn, arg = arg, hint = type(event.hints) == "table" and event.hints[i] or arg }
+      end
+    end
+  end
+end
+function M.capMxpNote(cap, event)
+  local link = M.mxpLinkOf(event)
+  if not link then return end
+  cap.mxp = cap.mxp or {}
+  cap.mxp[#cap.mxp + 1] = link
+end
+function M.mxpLinkRun(link)
+  if link.fn == "send" then send(link.arg)
+  elseif link.fn == "printCmdLine" then printCmdLine(link.arg)
+  elseif link.fn == "openUrl" then openUrl(link.arg) end
+end
+
 function M.chatMxpSend(event)
   if type(event) ~= "table" or type(event.text) ~= "string" or trim(event.text) == ""
       or type(event.actions) ~= "table" then return end
@@ -17373,7 +17427,12 @@ function M.finish(reason)
       if getCurrentLine("main") ~= "" then echo("main", "\n") end
       local windowOnly = worth and M.cfg.window and M.cfg.mirror.view == false
       local destination = M.cfg.window and (crystalTab and "Crystal Map" or "Inspector") or nil
-      local lines = worth and not windowOnly and M.format(cap.kind, cap.target, cap.plain, columns("main"), cap.decho, nil, destination)
+      M.renderMxp = cap.mxp
+      local okF, formatted = pcall(function()
+        return worth and not windowOnly and M.format(cap.kind, cap.target, cap.plain, columns("main"), cap.decho, nil, destination)
+      end)
+      M.renderMxp = nil
+      local lines = okF and formatted or nil
       if windowOnly then
         -- in the Inspector only
       elseif lines then
@@ -17388,8 +17447,11 @@ function M.finish(reason)
     local entry, crystalMap
     if worth and M.cfg.window then
       M.pendingLinks = nil
-      local lines, clue = M.format(cap.kind, cap.target, cap.plain, M.viewCols(), cap.decho, nil,
+      M.renderMxp = cap.mxp
+      local okF, lines, clue = pcall(M.format, cap.kind, cap.target, cap.plain, M.viewCols(), cap.decho, nil,
         crystalTab and "Crystal Map" or nil)
+      M.renderMxp = nil
+      if not okF then lines, clue = nil, nil end
       if crystalTab and clue and #clue.rows > 0 then crystalMap = clue end
       if lines then entry = { lines = lines, links = M.pendingLinks or {} } end
       M.pendingLinks = nil
