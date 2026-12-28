@@ -10744,6 +10744,47 @@ def cooks_go_link_finds_the_npc_by_name_in_its_own_area():
     eq(o.ev("sbo.cookNpcRoom({ name = 'a busy bartender', area = 'Nowhere' })"), None, "an area not on the map")
 
 
+@test
+def blackjack_gives_a_voucher_and_plays_each_hand_by_basic_strategy():
+    o = Oven()
+    o.lua("""sent = {}; sbo.sendOwn = function(c) sent[#sent+1] = c end; sbo.mayAutoSend = function() return true end
+             timers = {}; tempTimer = function(delay, fn) timers[#timers+1] = { delay, fn } end
+             function fire(delay) local keep = {} for _, t in ipairs(timers) do if t[1] == delay then t[2]() else keep[#keep+1] = t end end timers = keep end""")
+    # the strategy table: (cards, dealer's up card, double offered) -> move
+    for cards, up, dbl, want in [("{10,9}", 8, True, "stay"), ("{10,6}", 10, True, "hit"), ("{10,6}", 6, True, "stay"),
+                                 ("{6,5}", 10, True, "double"), ("{6,5}", 11, True, "hit"), ("{6,5}", 6, False, "hit"),
+                                 ("{10,2}", 3, True, "hit"), ("{10,2}", 4, True, "stay"), ("{11,7}", 9, True, "hit"),
+                                 ("{11,7}", 5, True, "double"), ("{11,7}", 5, False, "stay"), ("{11,7}", 8, True, "stay"),
+                                 ("{11,2}", 5, True, "double"), ("{11,11}", 6, True, "hit"), ("{5,4}", 2, True, "hit"),
+                                 ("{4,3,4}", 6, True, "hit"), ("{11,6,4}", 10, True, "stay")]:
+        eq(o.ev("sbo.bjDecide(%s, %d, %s)" % (cards, up, "true" if dbl else "false")), want, "%s vs %d" % (cards, up))
+    # the recorded hand: 9 + J against the dealer's 8 - stay; won 10,000 on a 5,000 voucher
+    o.lua("sbo.bjStart('2')")
+    eq(o.ev("sent[1]"), "give voucher dealer", "the voucher first")
+    for line in ["You give a blackjack voucher notated with a little '5,000' to a blackjack dealer.",
+                 "A blackjack dealer says, 'You have bet 5,000 gold pieces, Softbuns.'",
+                 "A blackjack dealer deals a Nine of Hearts face down to you.",
+                 "A blackjack dealer deals a card face down to himself.",
+                 "A blackjack dealer deals a Jack of Diamonds face up to you.",
+                 "A blackjack dealer deals an Eight of Hearts face up to himself.",
+                 "'Will you hit, stay, or double down, Softbuns?' a blackjack dealer asks."]:
+        o.feed(line)
+    eq(o.ev("sent[2]"), "say stay", "19 against 8")
+    for line in ["'I will hit.' a blackjack dealer says.",
+                 "A blackjack dealer deals a Four of Hearts face up to himself.",
+                 "A blackjack dealer reveals his hidden Five of Diamonds.",
+                 "a blackjack dealer gives you 10,000 gold coins.",
+                 "A blackjack dealer collects the cards from your game and tosses them back into the sack."]:
+        o.feed(line)
+    eq(o.ev("sbo.bj.won"), 1, "a win")
+    eq(o.ev("sbo.bj.net"), 10000, "the dealer's pay")
+    o.lua("fire(3)")
+    eq(o.ev("sent[3]"), "give voucher dealer", "the next hand")
+    # no bet taken: out of vouchers - it stops
+    o.lua("fire(6)")
+    eq(o.ev("sbo.bj"), None, "stopped")
+
+
 def plain(text):
     # (Oven's colour tags taken out: what's read)
     import re

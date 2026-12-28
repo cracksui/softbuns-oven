@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.392"
+M.version = "1.99.393"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -17063,6 +17063,7 @@ function M.onLineWork()
   -- It goes on the bar; it's never part of a command's output.
   pcall(M.noteLootContext, line)
   if line:find("^%s*You give ") then pcall(M.cookGiveNote, line) end
+  if M.bj then pcall(M.bjLine, line) end
   -- the moment you die: save the fight now, before the walk out of the death maze pushes it
   -- out of memory (the death itself is logged at "restore your soul", where the body is)
   if line:find("^%s*Your disembodied soul rises from your ravaged corpse") then
@@ -35198,6 +35199,111 @@ function M.cookStatus(args)
   M.viewOut(out, {})
 end
 
+-- sbo blackjack: give the dealer a voucher, then play each hand by basic strategy (the dealer asks
+-- "Will you hit, stay, or double down?"; no split is offered) - until the vouchers run out, or sbo stop
+M.BJ_RANKS = { ace = 11, two = 2, three = 3, four = 4, five = 5, six = 6, seven = 7, eight = 8, nine = 9, ten = 10,
+  jack = 10, queen = 10, king = 10 }
+
+-- total and softness of a hand of card values (aces 11, dropped to 1 as needed)
+function M.bjTotal(cards)
+  local total, aces = 0, 0
+  for _, v in ipairs(cards) do total = total + v; if v == 11 then aces = aces + 1 end end
+  while total > 21 and aces > 0 do total, aces = total - 10, aces - 1 end
+  return total, aces > 0
+end
+
+-- basic strategy, dealer standing on 17, no split, no surrender: "hit", "stay" or "double"
+function M.bjDecide(cards, up, canDouble)
+  local total, soft = M.bjTotal(cards)
+  local double = canDouble and #cards == 2
+  local function dbl(fallback) if double then return "double" end return fallback end
+  if soft then
+    if total >= 19 then return "stay" end
+    if total == 18 then
+      if up >= 3 and up <= 6 then return dbl("stay") end
+      if up == 2 or up == 7 or up == 8 then return "stay" end
+      return "hit"
+    end
+    if total == 17 and up >= 3 and up <= 6 then return dbl("hit") end
+    if (total == 15 or total == 16) and up >= 4 and up <= 6 then return dbl("hit") end
+    if (total == 13 or total == 14) and up >= 5 and up <= 6 then return dbl("hit") end
+    return "hit"
+  end
+  if total >= 17 then return "stay" end
+  if total >= 13 then return (up >= 2 and up <= 6) and "stay" or "hit" end
+  if total == 12 then return (up >= 4 and up <= 6) and "stay" or "hit" end
+  if total == 11 then return up <= 10 and dbl("hit") or "hit" end
+  if total == 10 then return up <= 9 and dbl("hit") or "hit" end
+  if total == 9 then return (up >= 3 and up <= 6) and dbl("hit") or "hit" end
+  return "hit"
+end
+
+function M.bjStart(args)
+  if M.bj then return say("blackjack: already playing - sbo stop ends it") end
+  local hands = tonumber((args or ""):match("%d+"))
+  M.bj = { hands = hands, played = 0, won = 0, lost = 0, pushed = 0, net = 0, started = now() }
+  say("blackjack: playing " .. (hands and (hands .. " hand" .. (hands == 1 and "" or "s")) or "until your vouchers run out")
+    .. " by basic strategy · sbo stop ends it")
+  M.bjNextHand()
+end
+
+function M.bjNextHand()
+  local B = M.bj
+  if not B then return end
+  if B.hands and B.played >= B.hands then return M.bjFinish("done") end
+  B.hand = { mine = {}, up = nil, bet = nil, paid = 0, gave = now() }
+  local hand = B.hand
+  M.sendOwn("give voucher dealer", true)
+  -- (no bet taken: no voucher, or no dealer here)
+  tempTimer(6, function()
+    if M.bj == B and B.hand == hand and not hand.bet then M.bjFinish("the dealer didn't take a voucher") end
+  end)
+end
+
+function M.bjFinish(why)
+  local B = M.bj
+  if not B then return end
+  M.bj = nil
+  say(string.format("blackjack: %s · %d hand%s · %d won, %d lost, %d pushed · net %s%s gold", why, B.played,
+    B.played == 1 and "" or "s", B.won, B.lost, B.pushed, B.net >= 0 and "+" or "", M.commaNum(B.net)))
+end
+
+function M.bjLine(line)
+  local B = M.bj
+  if not B or not B.hand then return end
+  local hand = B.hand
+  local t = trim(line)
+  local bet = t:match("^A blackjack dealer says, 'You have bet ([%d,]+) gold pieces")
+  if bet then hand.bet = tonumber((bet:gsub(",", ""))); return end
+  local rank, whom = t:match("^A blackjack dealer deals an? (%a+) of %a+ face %a+ to (%a+)%.$")
+  if rank then
+    local value = M.BJ_RANKS[rank:lower()]
+    if value and whom == "you" then hand.mine[#hand.mine + 1] = value
+    elseif value and whom == "himself" and not hand.up then hand.up = value end
+    return
+  end
+  local options = t:match("^'Will you (.-), %a+%?' a blackjack dealer asks%.$")
+  if options and hand.up and #hand.mine >= 2 then
+    local move = M.bjDecide(hand.mine, hand.up, options:lower():find("double", 1, true) ~= nil)
+    hand.moves = (hand.moves or "") .. move:sub(1, 1)
+    if move == "double" then hand.doubled = true end
+    M.sendOwn(move == "double" and "say double down" or ("say " .. move), true)
+    return
+  end
+  local paid = t:match("^a blackjack dealer gives you ([%d,]+) gold coins?%.$")
+  if paid then hand.paid = hand.paid + tonumber((paid:gsub(",", ""))); return end
+  if t:match("^A blackjack dealer collects the cards from your game") then
+    local stake = (hand.bet or 0) * (hand.doubled and 2 or 1)
+    B.played = B.played + 1
+    if hand.paid > stake then B.won = B.won + 1 elseif hand.paid > 0 and hand.paid == stake then B.pushed = B.pushed + 1
+    else B.lost = B.lost + 1 end
+    -- (the voucher's bet isn't your gold: the net is what the dealer paid, less any gold a double down added)
+    B.net = B.net + hand.paid - (hand.doubled and (hand.bet or 0) or 0)
+    B.hand = nil
+    tempTimer(3, function() if M.bj == B then M.bjNextHand() end end)
+  end
+end
+
 function M.roamCommand(r)
   r = trim(r or "")
   local first, rest = r:match("^(%S*)%s*(.-)$")
@@ -35414,6 +35520,8 @@ M.CMDS = {
     run = function(r)
       if (r or ""):lower():match("^%s*list") then return M.roamStatus("dinger", "Sigil Underground") end
       return M.roamCommand("dinger in Sigil Underground" .. ((r or ""):lower():match("all") and " all" or "")) end },
+  { name = "blackjack", min = 2, args = "[{hands}]", desc = "give the dealer a voucher and play by basic strategy, hand after hand, until the vouchers run out (or {hands}); sbo stop ends it",
+    run = function(r) return M.bjStart(r) end },
   { name = "cook", args = "[{recipe}]", desc = "the NPCs that can grant a culinary mark (help 2688): who's had the meal on your index card, and go ▸ to the rest",
     run = function(r) return M.cookStatus(r) end },
   { name = "loot", args = "corpse", desc = "take a corpse's contents one item at a time (loot history is under log loot)",
@@ -36188,6 +36296,7 @@ function M.stopAll()
     M.loginIdentity.after = nil
     report("Planner")
   end
+  if M.bj then M.bjFinish("stopped"); stopped = true end
   if M.bossStop() then report("BOSS") end
   if M.buffStop and M.buffStop("Stopped") then stopped = true end
   if M.questShopPending then M.questShopPending = nil; report("QUEST SHOP") end
