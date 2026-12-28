@@ -10711,6 +10711,31 @@ def cooking_tracks_which_listed_npcs_have_had_the_index_cards_meal():
     assert all(l.strip() for l in shown[first:last + 1]), "no blank lines between areas"
 
 
+@test
+def cooks_go_link_finds_the_npc_by_name_in_its_own_area():
+    o = Oven()
+    o.lua("""
+      local areas = { ["Towne of Rune"] = 1, ["Templeton"] = 2, ["A Hill Giant Refuge"] = 3 }
+      local roomArea = { [10722] = 1, [73087] = 1, [47034] = 2, [99999] = 2, [345845] = 3 }
+      local names = { [10722] = "Flam's Steak House", [73087] = "A Street", [47034] = "Fool's Gold Tavern", [99999] = "Back Alley", [345845] = "Finn's Tavern" }
+      getAreaTable = function() return areas end
+      getRoomArea = function(r) return roomArea[r] end
+      roomExists = function(r) return roomArea[r] ~= nil end
+      getRoomName = function(r) return names[r] end
+      getAreaRooms = function(id) local t = {} for r, a in pairs(roomArea) do if a == id then t[#t+1] = r end end return t end
+      sbo.dbx("CREATE TABLE IF NOT EXISTS room_npcs (room INTEGER, key TEXT, text TEXT, tags TEXT, seen INTEGER, last INTEGER, src TEXT)")
+      sbo.dbx("INSERT INTO room_npcs (room, key, text, seen) VALUES (73087, 'a flamboyantly-dressed merchant is here.', 'A flamboyantly-dressed merchant is here.', 50)")
+      sbo.dbx("INSERT INTO room_npcs (room, key, text, seen) VALUES (10722, 'flam the dracon bartender is here.', 'Flam the dracon bartender is here.', 3)")
+      sbo.dbx("INSERT INTO room_npcs (room, key, text, seen) VALUES (99999, 'shady stands here.', 'Shady stands here.', 9)")
+      sbo.dbx("INSERT INTO room_npcs (room, key, text, seen) VALUES (47034, 'shady stands behind the bar.', 'Shady stands behind the bar.', 1)")
+    """)
+    eq(o.ev("sbo.cookNpcRoom({ name = 'Flam', area = 'Towne of Rune' })"), 10722, "whole word, not flamboyantly")
+    eq(o.ev("sbo.cookNpcRoom({ name = 'Shady', area = 'Templeton' })"), 99999, "most seen in its area")
+    eq(o.ev("sbo.cookNpcRoom({ name = 'Shady', area = 'Towne of Rune' })"), None, "not outside its area")
+    eq(o.ev("sbo.cookNpcRoom({ name = 'Finn', area = 'A Hill Giant Refuge' })"), 345845, "a room named for them")
+    eq(o.ev("sbo.cookNpcRoom({ name = 'a busy bartender', area = 'Nowhere' })"), None, "an area not on the map")
+
+
 def plain(text):
     # (Oven's colour tags taken out: what's read)
     import re

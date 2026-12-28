@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.390"
+M.version = "1.99.391"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -35071,6 +35071,55 @@ function M.cookGiveNote(line)
     M.cfg.cookNpcs and string.format(" · %d of the list's NPCs still to feed it (sbo cook)", left) or ""))
 end
 
+-- where a listed NPC is: the room whose NPC line names them (room_npcs, then room_mobs) in the NPC's own area -
+-- as whole words ("Flam", not "flamboyantly"); the name's own words ("Miller" in "The bartender, Miller, leans…")
+M.COOK_GENERIC_WORDS = { bartender = true, barkeep = true, proprietor = true, hungry = true }
+function M.cookNpcRoom(npc)
+  if not (getAreaTable and getRoomArea) then return nil end
+  local areaWanted = npc.area:lower():gsub("^the ", "")
+  local areaIds = {}
+  for name, id in pairs(getAreaTable() or {}) do
+    local low = name:lower():gsub("^the ", "")
+    if low == areaWanted or low:find(areaWanted, 1, true) or areaWanted:find(low, 1, true) then areaIds[id] = true end
+  end
+  if not next(areaIds) then return nil end
+  local base = npc.name:gsub(",.*$", ""):lower():gsub("^an? ", ""):gsub("^the ", "")
+  local terms, properNames = { base }, {}
+  for word in npc.name:gsub(",.*$", ""):gmatch("%u%a+") do
+    local low = word:lower()
+    if #low >= 3 and not M.COOK_GENERIC_WORDS[low] then
+      properNames[#properNames + 1] = low
+      if low ~= base then terms[#terms + 1] = low end
+    end
+  end
+  local function wordMatch(text, term)
+    return (" " .. text:lower() .. " "):find("%f[%w]" .. term:gsub("[%-%.%+%[%]%(%)%$%^%%%?%*]", "%%%0") .. "%f[%W]") ~= nil
+  end
+  for _, term in ipairs(terms) do
+    for _, tableName in ipairs({ "room_npcs", "room_mobs" }) do
+      local best, bestSeen
+      for _, r in ipairs(M.dbRows("SELECT room, text, seen FROM " .. tableName .. " WHERE instr(key, %s) > 0", term)) do
+        local room = tonumber(r.room)
+        if room and wordMatch(r.text or "", term) and roomExists and roomExists(room) and areaIds[getRoomArea(room)] then
+          local seen = tonumber(r.seen) or 0
+          if not bestSeen or seen > bestSeen then best, bestSeen = room, seen end
+        end
+      end
+      if best then return best end
+    end
+  end
+  -- a room named for them ("Finn's Tavern"): their own name only, not "bartender"
+  for _, proper in ipairs(properNames) do
+    for id in pairs(areaIds) do
+      for _, room in ipairs(getAreaRooms and getAreaRooms(id) or {}) do
+        local name = getRoomName(room) or ""
+        if wordMatch(name, proper .. "'s") then return room end
+      end
+    end
+  end
+  return nil
+end
+
 function M.cookStatus(args)
   pcall(M.cookHelpImport)
   local npcs = M.cfg.cookNpcs
@@ -35114,10 +35163,15 @@ function M.cookStatus(args)
         row[#row + 1] = had and { C.plus, "  fed" .. (#recipes > 1 and (" " .. rec) or "") }
           or { C.flag, "  to feed" .. (#recipes > 1 and (" " .. rec) or "") }
       end
+      -- (where you fed them, else where Oven has seen them, else their area)
       local known = rooms[key]
-      local target = known and roomExists and roomExists(known.room) and tostring(known.room) or area
+      local fedRoom = known and roomExists and roomExists(known.room) and known.room
+      local okRoom, seenRoom = pcall(M.cookNpcRoom, n)
+      local room = fedRoom or (okRoom and seenRoom) or nil
+      local target = room and tostring(room) or area
       row[#row + 1] = { C.slot, "  go ▸", action = function() M.command("go " .. target) end,
-        hint = known and ("to where you fed " .. n.name) or ("to " .. area) }
+        hint = room and ("to " .. n.name .. " (#" .. room .. ")") or ("to " .. area .. " - Oven hasn't seen " .. n.name .. " yet") }
+      if not room then row[#row + 1] = { C.dim, "  (area)" } end
       out[#out + 1] = row
     end
   end
