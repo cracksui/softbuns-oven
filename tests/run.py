@@ -10690,7 +10690,7 @@ def cooking_tracks_which_listed_npcs_have_had_the_index_cards_meal():
              sbo.mapRoom = 10722""")
     o.feed("You give a token for Sigil passage to Ganuk.")
     eq(o.ev("sbo.dbRow('SELECT COUNT(*) AS n FROM cook_fed') and tonumber(sbo.dbRow('SELECT COUNT(*) AS n FROM cook_fed').n) or 0"), 0, "not a meal")
-    o.feed("You give a plate of spaghetti and pesto to Flam.")
+    o.feed("<3575hp 2174sp 2125st> You give a plate of spaghetti and pesto to Flam.")
     o.feed("You give a plate of spaghetti and pesto to Urkfet, the bartender.")
     o.feed("You give a plate of spaghetti and pesto to A busy bartender.")
     o.feed("You give a plate of spaghetti and pesto to Somebody.")
@@ -10763,11 +10763,11 @@ def blackjack_gives_a_voucher_and_plays_each_hand_by_basic_strategy():
     eq(o.ev("sent[1]"), "give voucher dealer", "the voucher first")
     for line in ["You give a blackjack voucher notated with a little '5,000' to a blackjack dealer.",
                  "A blackjack dealer says, 'You have bet 5,000 gold pieces, Softbuns.'",
-                 "A blackjack dealer deals a Nine of Hearts face down to you.",
-                 "A blackjack dealer deals a card face down to himself.",
-                 "A blackjack dealer deals a Jack of Diamonds face up to you.",
-                 "A blackjack dealer deals an Eight of Hearts face up to himself.",
-                 "'Will you hit, stay, or double down, Softbuns?' a blackjack dealer asks."]:
+                 "<3575hp 2174sp 2125st> A blackjack dealer deals a Nine of Hearts face down to you.",
+                 "<3575hp 2174sp 2127st> A blackjack dealer deals a card face down to himself.",
+                 "<3575hp 2174sp 2129st> A blackjack dealer deals a Jack of Diamonds face up to you.",
+                 "<3575hp 2174sp 2131st> A blackjack dealer deals an Eight of Hearts face up to himself.",
+                 "<3575hp 2174sp 2133st> 'Will you hit, stay, or double down, Softbuns?' a blackjack dealer asks."]:
         o.feed(line)
     eq(o.ev("sent[2]"), "say stay", "19 against 8")
     for line in ["'I will hit.' a blackjack dealer says.",

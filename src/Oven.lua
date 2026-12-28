@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.393"
+M.version = "1.99.394"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -17062,7 +17062,7 @@ function M.onLineWork()
   -- "(Mount: 764st)": your mount's stamina, sent just before each prompt while riding.
   -- It goes on the bar; it's never part of a command's output.
   pcall(M.noteLootContext, line)
-  if line:find("^%s*You give ") then pcall(M.cookGiveNote, line) end
+  if line:find("You give ", 1, true) then pcall(M.cookGiveNote, line) end
   if M.bj then pcall(M.bjLine, line) end
   -- the moment you die: save the fight now, before the walk out of the death maze pushes it
   -- out of memory (the death itself is logged at "restore your soul", where the body is)
@@ -35055,7 +35055,8 @@ end
 
 -- "You give a bowl of spaghetti and pesto to Flam.": the meal of a known recipe - Flam has had it
 function M.cookGiveNote(line)
-  local item, who = trim(line):match("^You give (.-) to (.-)%.$")
+  local head = M.promptHead(line)
+  local item, who = trim(head and line:sub(#head + 1) or line):match("^You give (.-) to (.-)%.$")
   if not item then return end
   local recipe = M.cookRecipeOf(item)
   if not recipe or not M.cookDbReady() then return end
@@ -35272,7 +35273,9 @@ function M.bjLine(line)
   local B = M.bj
   if not B or not B.hand then return end
   local hand = B.hand
-  local t = trim(line)
+  -- (a line straight after a prompt starts with it: "<3575hp 2174sp 2125st> A blackjack dealer deals…")
+  local head = M.promptHead(line)
+  local t = trim(head and line:sub(#head + 1) or line)
   local bet = t:match("^A blackjack dealer says, 'You have bet ([%d,]+) gold pieces")
   if bet then hand.bet = tonumber((bet:gsub(",", ""))); return end
   local rank, whom = t:match("^A blackjack dealer deals an? (%a+) of %a+ face %a+ to (%a+)%.$")
@@ -35283,9 +35286,16 @@ function M.bjLine(line)
     return
   end
   local options = t:match("^'Will you (.-), %a+%?' a blackjack dealer asks%.$")
-  if options and hand.up and #hand.mine >= 2 then
+  if options and not (hand.up and #hand.mine >= 2) then
+    return say(string.format("blackjack: the dealer asked, but Oven missed the cards (yours: %d, the dealer's: %s) - answer this one yourself",
+      #hand.mine, hand.up and "seen" or "not seen"))
+  end
+  if options then
     local move = M.bjDecide(hand.mine, hand.up, options:lower():find("double", 1, true) ~= nil)
     hand.moves = (hand.moves or "") .. move:sub(1, 1)
+    local total, soft = M.bjTotal(hand.mine)
+    say(string.format("blackjack: %s%d against the dealer's %s - %s", soft and "soft " or "", total,
+      hand.up == 11 and "ace" or tostring(hand.up), move == "double" and "double down" or move))
     if move == "double" then hand.doubled = true end
     M.sendOwn(move == "double" and "say double down" or ("say " .. move), true)
     return
