@@ -10674,6 +10674,40 @@ def an_archons_points_to_advance_are_its_to_level_in_the_bar():
     assert any("1,642 archon points to level 242" in r for r in rows), rows
 
 
+@test
+def cooking_tracks_which_listed_npcs_have_had_the_index_cards_meal():
+    o = Oven()
+    page = ["[2688 ] CUISINE", "DESCRIPTION",
+            "There are certain NPCs in the world that can possibly grant you a culinary",
+            "mark if you give them a cooked meal.  They are as follows: ", " ",
+            "a busy bartender - Genauras", "Urkfet, the bartender - Tellerium", "Flam - Towne of Rune",
+            "Hungry Harmook -Towne of Decara", "", "SEE ALSO:", " [2605] food - gain unique benefits from your meals"]
+    o.L.globals().PAGE = o.L.table_from(page)
+    o.lua("sbo.noteCookHelp(PAGE)")
+    eq(o.ev("#sbo.cfg.cookNpcs"), 4, "the help page's NPCs")
+    eq(o.ev("sbo.cfg.cookNpcs[4].area"), "Towne of Decara", "a dash without a space")
+    o.lua("""sbo.cfg.carried = { inv = { "an index card containing a recipe for spaghetti and pesto (new)", "a loaf of bread" }, bags = {} }
+             sbo.mapRoom = 10722""")
+    o.feed("You give a token for Sigil passage to Ganuk.")
+    eq(o.ev("sbo.dbRow('SELECT COUNT(*) AS n FROM cook_fed') and tonumber(sbo.dbRow('SELECT COUNT(*) AS n FROM cook_fed').n) or 0"), 0, "not a meal")
+    o.feed("You give a plate of spaghetti and pesto to Flam.")
+    o.feed("You give a plate of spaghetti and pesto to Urkfet, the bartender.")
+    o.feed("You give a plate of spaghetti and pesto to A busy bartender.")
+    o.feed("You give a plate of spaghetti and pesto to Somebody.")
+    eq(o.ev("tonumber(sbo.dbRow('SELECT COUNT(*) AS n FROM cook_fed WHERE npc = 1').n)"), 3, "three of the list")
+    eq(o.ev("tonumber(sbo.dbRow('SELECT COUNT(*) AS n FROM cook_fed WHERE npc = 0').n)"), 1, "one other")
+    o.lua("""SHOWN = {}
+             sbo.viewOut = function(out) for _, row in ipairs(out) do local t = {} for _, seg in ipairs(row) do t[#t+1] = tostring(seg[2]) end SHOWN[#SHOWN+1] = table.concat(t) end end
+             sbo.cookStatus("")""")
+    shown = list(o.ev("SHOWN").values())
+    text = "\n".join(shown)
+    assert "spaghetti and pesto   3 of 4 fed" in text, text
+    flam = [l for l in shown if l.strip().startswith("Flam")][0]
+    assert "fed" in flam and "to feed" not in flam and "go" in flam, flam
+    harmook = [l for l in shown if "Harmook" in l][0]
+    assert "to feed" in harmook, harmook
+
+
 def plain(text):
     # (Oven's colour tags taken out: what's read)
     import re

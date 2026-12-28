@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.388"
+M.version = "1.99.389"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -17062,6 +17062,7 @@ function M.onLineWork()
   -- "(Mount: 764st)": your mount's stamina, sent just before each prompt while riding.
   -- It goes on the bar; it's never part of a command's output.
   pcall(M.noteLootContext, line)
+  if line:find("^%s*You give ") then pcall(M.cookGiveNote, line) end
   -- the moment you die: save the fight now, before the walk out of the death maze pushes it
   -- out of memory (the death itself is logged at "restore your soul", where the body is)
   if line:find("^%s*Your disembodied soul rises from your ravaged corpse") then
@@ -17414,7 +17415,7 @@ function M.finish(reason)
       if cap.kind == "affects" then pcall(M.noteAff, cap.plain) end
       if cap.kind == "contents" then pcall(M.updateCarried, cap) end
       if cap.kind == "score" then pcall(M.updateMaxes, cap.plain) end
-      if cap.kind == "help" then pcall(M.noteSpellHelp, cap.plain); pcall(M.noteAbilityHelp, cap.plain) end
+      if cap.kind == "help" then pcall(M.noteSpellHelp, cap.plain); pcall(M.noteAbilityHelp, cap.plain); pcall(M.noteCookHelp, cap.plain) end
       if cap.kind == "item" then   -- remembered only: no comparison shown (sbo on brings it back)
         pcall(function() local it = M.parseItem(cap.plain); if it and it.name then M.remember(it) end end)
       end
@@ -17423,6 +17424,7 @@ function M.finish(reason)
     if cap.kind == "help" then
       pcall(M.noteSpellHelp, cap.plain)
       pcall(M.noteAbilityHelp, cap.plain)
+      pcall(M.noteCookHelp, cap.plain)
       if replace then
         moveCursorEnd("main")
         if getCurrentLine("main") ~= "" then echo("main", "\n") end
@@ -34939,6 +34941,198 @@ function M.roamStatus(word, mapName)
   M.viewOut(out, {})
 end
 
+-- Cooking (help 2688, cuisine): each player or NPC that eats a meal cooked from your index card has one chance to
+-- grant its mark. The NPCs that can are listed on that help page; Oven reads them from it, and keeps who you gave
+-- which meal to ("You give <meal> to <NPC>."), so sbo cook shows who's still to feed for the card you hold.
+function M.cookDbReady()
+  if M.cookDbOk then return true end
+  local conn = M.dbOpen()
+  if not conn then return false end
+  pcall(function()
+    conn:execute("CREATE TABLE IF NOT EXISTS cook_fed (who TEXT, recipe TEXT, item TEXT, room INTEGER, npc INTEGER, t INTEGER, PRIMARY KEY (who, recipe))")
+  end)
+  M.cookDbOk = true
+  return true
+end
+
+-- help 2688's list: "a malnourished girl - Refuge of the Xanai" lines after "They are as follows:"
+function M.parseCookHelp(lines)
+  local text = {}
+  for _, l in ipairs(lines or {}) do text[#text + 1] = trim(l) end
+  local joined = table.concat(text, " "):gsub("%s+", " ")
+  if not joined:find("culinary mark if you give them a cooked meal", 1, true) then return nil end
+  local npcs, inList = {}, false
+  for _, l in ipairs(text) do
+    if inList then
+      if l:match("^SEE ALSO") or l:match("^%[%d+") then break end
+      local name, area = l:match("^(.-)%s+%-%s*(%S.-)$")
+      if name and name ~= "" then npcs[#npcs + 1] = { name = name, area = area } end
+    elseif l:find("They are as follows:", 1, true) then inList = true end
+  end
+  return #npcs > 0 and npcs or nil
+end
+
+function M.noteCookHelp(lines)
+  local npcs = M.parseCookHelp(lines)
+  if not npcs then return end
+  M.cfg.cookNpcs = npcs
+  M.saveSettings()
+end
+
+-- the list from a help page already in oven_samples.txt (read before Oven knew it)
+function M.cookHelpImport()
+  if M.cfg.cookNpcs then return end
+  for _, file in ipairs({ M.samplesFile, (M.samplesFile:gsub("%.txt$", ".old.txt")) }) do
+    local f = io.open(file, "r")
+    if f then
+      local page
+      for l in f:lines() do
+        if l:match("^===== .-kind=help") then page = {}
+        elseif l:match("^===== end") then
+          if page then
+            local npcs = M.parseCookHelp(page)
+            if npcs then f:close(); M.cfg.cookNpcs = npcs; M.saveSettings(); return end
+          end
+          page = nil
+        elseif page then page[#page + 1] = l end
+      end
+      f:close()
+    end
+  end
+end
+
+-- the recipes on the index cards you hold or carry ("an index card containing a recipe for spaghetti and pesto")
+function M.cookCards()
+  local found, seen = {}, {}
+  local function scan(list)
+    for _, name in ipairs(list or {}) do
+      local recipe = tostring(name):lower():match("index card containing a recipe for (.-)%s*$")
+      recipe = recipe and trim((recipe:gsub("%s*%(.-%)", "")))
+      if recipe and recipe ~= "" and not seen[recipe] then seen[recipe] = true; found[#found + 1] = recipe end
+    end
+  end
+  scan(M.eqNames)
+  scan(((M.cfg.carried or {}).inv))
+  for _, bag in pairs(((M.cfg.carried or {}).bags) or {}) do scan(bag) end
+  if #found > 0 then
+    M.cfg.cookRecipes = M.cfg.cookRecipes or {}
+    local changed = false
+    for _, r in ipairs(found) do if not M.cfg.cookRecipes[r] then M.cfg.cookRecipes[r] = true; changed = true end end
+    if changed then M.saveSettings() end
+  end
+  return found
+end
+
+-- which recipe a given item is: one whose words (4 letters or more) are all in the item's name
+function M.cookRecipeOf(item)
+  item = tostring(item or ""):lower()
+  local best, bestWords
+  local recipes = {}
+  for _, r in ipairs(M.cookCards()) do recipes[r] = true end
+  for r in pairs(M.cfg.cookRecipes or {}) do recipes[r] = true end
+  for recipe in pairs(recipes) do
+    local words, all = 0, true
+    for w in recipe:gmatch("%a+") do
+      if #w >= 4 then
+        words = words + 1
+        if not item:find(w, 1, true) then all = false end
+      end
+    end
+    if all and words > 0 and (not bestWords or words > bestWords) then best, bestWords = recipe, words end
+  end
+  return best
+end
+
+-- the list's NPC a give went to ("Urkfet, the bartender"; "A busy bartender")
+function M.cookNpcOf(who)
+  who = trim(tostring(who or "")):lower()
+  for i, npc in ipairs(M.cfg.cookNpcs or {}) do
+    local name = npc.name:lower()
+    if who == name or who == (name:match("^(.-),") or "") then return i, npc end
+  end
+end
+
+-- "You give a bowl of spaghetti and pesto to Flam.": the meal of a known recipe - Flam has had it
+function M.cookGiveNote(line)
+  local item, who = trim(line):match("^You give (.-) to (.-)%.$")
+  if not item then return end
+  local recipe = M.cookRecipeOf(item)
+  if not recipe or not M.cookDbReady() then return end
+  local index, npc = M.cookNpcOf(who)
+  local key = npc and npc.name or who
+  local room = tonumber(M.mapRoom)
+  M.dbx("INSERT OR REPLACE INTO cook_fed (who, recipe, item, room, npc, t) VALUES (%s, %s, %s, %s, %s, %s)",
+    key:lower(), recipe, item, room or 0, npc and 1 or 0, os.time())
+  local left = 0
+  for _, n in ipairs(M.cfg.cookNpcs or {}) do
+    if not M.dbRow("SELECT 1 AS x FROM cook_fed WHERE who = %s AND recipe = %s", n.name:lower(), recipe) then left = left + 1 end
+  end
+  say(string.format("cook: %s has had %s%s", key, recipe,
+    M.cfg.cookNpcs and string.format(" · %d of the list's NPCs still to feed it (sbo cook)", left) or ""))
+end
+
+function M.cookStatus(args)
+  pcall(M.cookHelpImport)
+  local npcs = M.cfg.cookNpcs
+  if not npcs then
+    return say("cook: Oven doesn't know help 2688's NPC list yet - type help cuisine once, then sbo cook")
+  end
+  if not M.cookDbReady() then return say("cook needs Oven's database (oven.db)") end
+  local width = columns("main")
+  local cards = M.cookCards()
+  local recipe = trim((args or ""):lower())
+  local recipes = recipe ~= "" and { recipe } or cards
+  local out = { header("cook", "", width, "cooking: the NPCs that can grant a culinary mark") }
+  if #recipes == 0 then
+    out[#out + 1] = { { C.dim, "  no index card seen in your hands or inventory - type inventory (or sbo cook <recipe>)" } }
+  end
+  local fed, rooms = {}, {}
+  for _, r in ipairs(M.dbRows("SELECT who, recipe, room, t FROM cook_fed")) do
+    fed[r.who .. "\n" .. r.recipe] = r
+    local room = tonumber(r.room)
+    if room and room > 0 and (not rooms[r.who] or tonumber(r.t) > rooms[r.who].t) then rooms[r.who] = { room = room, t = tonumber(r.t) } end
+  end
+  for _, rec in ipairs(recipes) do
+    local count = 0
+    for _, n in ipairs(npcs) do if fed[n.name:lower() .. "\n" .. rec] then count = count + 1 end end
+    out[#out + 1] = { { C.title, "  " .. rec }, { C.dim, string.format("   %d of %d fed", count, #npcs) } }
+  end
+  local byArea, areas = {}, {}
+  for _, n in ipairs(npcs) do
+    if not byArea[n.area] then byArea[n.area] = {}; areas[#areas + 1] = n.area end
+    table.insert(byArea[n.area], n)
+  end
+  local nameWidth = 0
+  for _, n in ipairs(npcs) do nameWidth = math.max(nameWidth, ulen(n.name)) end
+  for _, area in ipairs(areas) do
+    subhead(out, area)
+    for _, n in ipairs(byArea[area]) do
+      local key = n.name:lower()
+      local row = { { C.text, "  " .. n.name .. string.rep(" ", nameWidth - ulen(n.name)) } }
+      for _, rec in ipairs(recipes) do
+        local had = fed[key .. "\n" .. rec]
+        row[#row + 1] = had and { C.plus, "  fed" .. (#recipes > 1 and (" " .. rec) or "") }
+          or { C.flag, "  to feed" .. (#recipes > 1 and (" " .. rec) or "") }
+      end
+      local known = rooms[key]
+      local target = known and roomExists and roomExists(known.room) and tostring(known.room) or area
+      row[#row + 1] = { C.slot, "  go ▸", action = function() M.command("go " .. target) end,
+        hint = known and ("to where you fed " .. n.name) or ("to " .. area) }
+      out[#out + 1] = row
+    end
+  end
+  local others = {}
+  for _, rec in ipairs(recipes) do
+    local r = M.dbRow("SELECT COUNT(*) AS n FROM cook_fed WHERE npc = 0 AND recipe = %s", rec)
+    local n = r and tonumber(r.n) or 0
+    if n > 0 then others[#others + 1] = string.format("%s: %d", rec, n) end
+  end
+  out[#out + 1] = {}
+  if #others > 0 then out[#out + 1] = { { C.dim, "  others fed (players, other NPCs) - " .. table.concat(others, " · ") } } end
+  out[#out + 1] = { { C.dim, "  from help 2688 · a meal you give counts as fed · sbo cook <recipe>: another recipe's" } }
+  M.viewOut(out, {})
+end
+
 function M.roamCommand(r)
   r = trim(r or "")
   local first, rest = r:match("^(%S*)%s*(.-)$")
@@ -35155,6 +35349,8 @@ M.CMDS = {
     run = function(r)
       if (r or ""):lower():match("^%s*list") then return M.roamStatus("dinger", "Sigil Underground") end
       return M.roamCommand("dinger in Sigil Underground" .. ((r or ""):lower():match("all") and " all" or "")) end },
+  { name = "cook", args = "[{recipe}]", desc = "the NPCs that can grant a culinary mark (help 2688): who's had the meal on your index card, and go ▸ to the rest",
+    run = function(r) return M.cookStatus(r) end },
   { name = "loot", args = "corpse", desc = "take a corpse's contents one item at a time (loot history is under log loot)",
     run = function(r) if r:lower() == "corpse" then return M.startCorpseLoot() end; return M.oldCommand("loot", "loot " .. r, r) end },
   { name = "limbo", desc = "find the down exit in Limbo Maze and accept the hermit's offer", run = function() return M.startLimbo() end },
@@ -38167,5 +38363,5 @@ if M.notesConsole and M.notesLayout ~= 3 and M.tabPages and M.tabPages.notes the
 end
 if M.notesConsole then pcall(M.notesRender, M.notesFilter) end
 -- the world map's waterways: the wrong terrain colours learned from them gone, the ones in your recordings read once
-tempTimer(4, function() pcall(M.worldWaterUnlearn); pcall(M.worldWaterImport); pcall(M.clanHallImport); pcall(M.tripCleanup); pcall(M.worldPaletteImport); pcall(M.worldLookImport); pcall(M.targetLight); pcall(M.questNextTick); pcall(M.rideLandImport); pcall(M.ebongateImport); pcall(M.mmLookImport); pcall(M.annwnTerrainImport); pcall(M.wearMarginImport); pcall(M.mountLight); pcall(M.wayCleanup); pcall(M.worldZoneImport); pcall(M.gateImport); pcall(M.gateCmdFix); pcall(M.stRunFix); pcall(M.worldOffsetsFromMap); pcall(M.terrainImport); pcall(M.zoneMapImport); pcall(M.wildExitsImport) end)
+tempTimer(4, function() pcall(M.worldWaterUnlearn); pcall(M.worldWaterImport); pcall(M.clanHallImport); pcall(M.tripCleanup); pcall(M.worldPaletteImport); pcall(M.worldLookImport); pcall(M.targetLight); pcall(M.questNextTick); pcall(M.rideLandImport); pcall(M.ebongateImport); pcall(M.mmLookImport); pcall(M.annwnTerrainImport); pcall(M.cookHelpImport); pcall(M.wearMarginImport); pcall(M.mountLight); pcall(M.wayCleanup); pcall(M.worldZoneImport); pcall(M.gateImport); pcall(M.gateCmdFix); pcall(M.stRunFix); pcall(M.worldOffsetsFromMap); pcall(M.terrainImport); pcall(M.zoneMapImport); pcall(M.wildExitsImport) end)
 pcall(M.chatLoad); if M.chatConsole then pcall(M.chatRender); pcall(M.chatChips) end
