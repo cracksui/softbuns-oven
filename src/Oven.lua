@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.391"
+M.version = "1.99.392"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -35074,14 +35074,21 @@ end
 -- where a listed NPC is: the room whose NPC line names them (room_npcs, then room_mobs) in the NPC's own area -
 -- as whole words ("Flam", not "flamboyantly"); the name's own words ("Miller" in "The bartender, Miller, leans…")
 M.COOK_GENERIC_WORDS = { bartender = true, barkeep = true, proprietor = true, hungry = true }
-function M.cookNpcRoom(npc)
-  if not (getAreaTable and getRoomArea) then return nil end
-  local areaWanted = npc.area:lower():gsub("^the ", "")
+-- the map's areas an area name from help 2688 is ("The Hamlet of Winton", "Towne of Rune")
+function M.cookAreaIds(area)
   local areaIds = {}
+  if not getAreaTable then return areaIds end
+  local areaWanted = area:lower():gsub("^the ", "")
   for name, id in pairs(getAreaTable() or {}) do
     local low = name:lower():gsub("^the ", "")
     if low == areaWanted or low:find(areaWanted, 1, true) or areaWanted:find(low, 1, true) then areaIds[id] = true end
   end
+  return areaIds
+end
+
+function M.cookNpcRoom(npc)
+  if not (getAreaTable and getRoomArea) then return nil end
+  local areaIds = M.cookAreaIds(npc.area)
   if not next(areaIds) then return nil end
   local base = npc.name:gsub(",.*$", ""):lower():gsub("^an? ", ""):gsub("^the ", "")
   local terms, properNames = { base }, {}
@@ -35154,7 +35161,11 @@ function M.cookStatus(args)
   local nameWidth = 0
   for _, n in ipairs(npcs) do nameWidth = math.max(nameWidth, ulen(n.name)) end
   for _, area in ipairs(areas) do
-    out[#out + 1] = { { C.title, "▸ " .. area } }   -- (no blank line between areas: the whole list fits)
+    -- (no blank line between areas: the whole list fits; the area you're in, in green - as roam's "now")
+    local here = tonumber(M.mapRoom)
+    local inArea = here and getRoomArea and roomExists and roomExists(here) and M.cookAreaIds(area)[getRoomArea(here)]
+    if inArea then out[#out + 1] = { { C.plus, "▸ " .. area }, { C.plus, "  ◂ you're here" } }
+    else out[#out + 1] = { { C.title, "▸ " .. area } } end
     for _, n in ipairs(byArea[area]) do
       local key = n.name:lower()
       local row = { { C.text, "  " .. n.name .. string.rep(" ", nameWidth - ulen(n.name)) } }
