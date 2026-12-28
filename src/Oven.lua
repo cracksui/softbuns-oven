@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.389"
+M.version = "1.99.390"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -35105,7 +35105,7 @@ function M.cookStatus(args)
   local nameWidth = 0
   for _, n in ipairs(npcs) do nameWidth = math.max(nameWidth, ulen(n.name)) end
   for _, area in ipairs(areas) do
-    subhead(out, area)
+    out[#out + 1] = { { C.title, "▸ " .. area } }   -- (no blank line between areas: the whole list fits)
     for _, n in ipairs(byArea[area]) do
       local key = n.name:lower()
       local row = { { C.text, "  " .. n.name .. string.rep(" ", nameWidth - ulen(n.name)) } }

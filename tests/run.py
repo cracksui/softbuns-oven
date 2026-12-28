@@ -10706,6 +10706,9 @@ def cooking_tracks_which_listed_npcs_have_had_the_index_cards_meal():
     assert "fed" in flam and "to feed" not in flam and "go" in flam, flam
     harmook = [l for l in shown if "Harmook" in l][0]
     assert "to feed" in harmook, harmook
+    first = next(i for i, l in enumerate(shown) if l.startswith("▸ "))
+    last = max(i for i, l in enumerate(shown) if "go ▸" in l)
+    assert all(l.strip() for l in shown[first:last + 1]), "no blank lines between areas"
 
 
 def plain(text):
