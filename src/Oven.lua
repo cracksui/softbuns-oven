@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.398"
+M.version = "1.99.399"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -18014,9 +18014,11 @@ function M.onRoom()
     if W.prepared and W.expected and id ~= W.expected then
       return M.stopPreparedExit(W.prepared, "reached #" .. id .. ", expected #" .. W.expected)
     end
-    if W.expected and id ~= W.expected and M.rejectTripExit(W.at, W.dirs[W.i - 1], W.expected, id) then
+    if W.expected and id ~= W.expected then
+      -- (cleared first: a refusal may plan again and start the next walk straight away)
       M.dirWalk = nil
-      return
+      if M.rejectTripExit(W.at, W.dirs[W.i - 1], W.expected, id) then return end
+      M.dirWalk = W
     end
     local info = M.gmcpGet and M.gmcpGet("room.info")
     local T, back = M.trip, M.DIR_OPP[W.dirs[W.i - 1]]
@@ -28683,9 +28685,33 @@ function M.exitUseKey(from, cmd)
   return "exit:" .. tostring(from) .. ":" .. tostring(cmd)
 end
 
+-- a way into a place from the wilds that led on into the wilds instead: it isn't there (any more) - forgotten
+-- (the Wizarding Faire moves: "n" from where it stood led on through the jungle, and every plan tried it again)
+function M.gateInRefused(wild, cmd, room)
+  local okR, rows = pcall(M.dbRows, "SELECT wild FROM entrances WHERE wild = %s AND room = %s AND cmd = %s", wild, room, cmd)
+  if not (okR and rows and rows[1]) then return 0 end
+  M.dbx("DELETE FROM entrances WHERE wild = %s AND room = %s AND cmd = %s", wild, room, cmd)
+  M.entranceRows, M.worldTownList, M.gridBlockedCache, M.passageCache, M.mapGatesCache = nil, nil, nil, nil, nil
+  pcall(M.routeSnapshotChanged)
+  return #rows
+end
+
 function M.rejectTripExit(from, cmd, expected, actual)
   local T = M.trip
-  if not T or not expected or not cmd or M.WAY_DIRS[cmd] then return end
+  if not T or not expected or not cmd then return end
+  if M.WAY_DIRS[cmd] then
+    -- (a plain direction: only a way into a place that went on into the wilds is refused here)
+    if not (actual and M.isWildRoom(from) and M.isWildRoom(actual) and not M.isWildRoom(expected)) then return end
+    T.used[M.exitUseKey(from, cmd)] = true
+    local place = M.placeLabel(expected) or ("#" .. expected)
+    local okForgot, forgotRows = pcall(M.gateInRefused, from, cmd, expected)
+    local forgot = okForgot and (forgotRows or 0) > 0
+    M.recordRouteFailure(from, T.targets, { string.format("way '%s' into %s led on into the wilds (#%s)", cmd, place, actual) })
+    say(string.format("'%s' here no longer leads into %s - %splanning again from here", cmd, place,
+      forgot and "forgotten, " or ""))
+    M.tripContinue()
+    return true
+  end
   T.used[M.exitUseKey(from, cmd)] = true
   local reason = actual and ("landed in #" .. actual .. ", expected #" .. expected) or ("did not reach #" .. expected)
   M.recordRouteFailure(from, T.targets, { string.format("exit '%s' %s", cmd, reason) })

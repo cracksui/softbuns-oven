@@ -10800,6 +10800,33 @@ def sitting_at_the_recall_list_stands_you_up_and_asks_again():
     eq(o.ev("DONE"), 0, "still waiting for the list")
 
 
+@test
+def a_way_into_a_place_that_leads_on_into_the_wilds_is_forgotten_not_tried_again():
+    # the record: the Wizarding Faire had moved - "n" from where it stood led on through Connod Jungle, and every
+    # plan tried it again
+    o = Oven()
+    o.lua("""SENT = {}; sbo.sendOwn = function(c) SENT[#SENT+1] = c end; sbo.mayAutoSend = function() return true end
+      sbo.busyWhy = function() return nil end
+      roomExists = function(id) return false end; getRoomArea = function() return nil end; getRoomName = function() return nil end
+      sbo.dbx("CREATE TABLE IF NOT EXISTS entrances (wild INTEGER, room INTEGER, cmd TEXT, map TEXT, x INTEGER, y INTEGER, t INTEGER, out TEXT)")
+      sbo.dbx("INSERT INTO entrances (wild, room, cmd, map, x, y, t, out) VALUES (3572753, 173885, 'n', 'Alyria', 319, 1092, 1795734194, 's')")
+      sbo.dbx("INSERT INTO entrances (wild, room, cmd, map, x, y, t, out) VALUES (2034927, 173885, 'n', 'Alyria', 1193, 423, 1797564379, 's')")
+      CONT = 0; sbo.tripContinue = function() CONT = CONT + 1 end
+      sbo.trip = { used = {}, targets = { 10844375 } }
+      sbo.recordRouteFailure = function() end
+      sbo.mapRoom = 3572753
+      sbo.walkDirs({ 'n' }, function() DONE = true end, 173885)
+      TIMERS = 0; for _ in pairs(timers) do TIMERS = TIMERS + 1 end
+      sbo.onRoomStub = true; sbo.mapRoomId = function() return 3570453 end; sbo.onRoom()""")
+    eq(o.ev("SENT[1]"), "n", "stepped in")
+    eq(o.ev("CONT"), 1, "planned again from here, once")
+    eq(o.ev("DONE"), None, "not taken as arrived")
+    eq(o.ev("sbo.trip.used[sbo.exitUseKey(3572753, 'n')]"), True, "not tried again on this trip")
+    eq(o.ev("tonumber(sbo.dbRow('SELECT COUNT(*) AS n FROM entrances WHERE wild = 3572753').n)"), 0, "forgotten")
+    eq(o.ev("tonumber(sbo.dbRow('SELECT COUNT(*) AS n FROM entrances WHERE wild = 2034927').n)"), 1, "the other way in kept")
+    eq(o.ev("(function() local n = 0 for _ in pairs(timers) do n = n + 1 end return n end)()"), o.ev("TIMERS"), "no timer")
+
+
 def plain(text):
     # (Oven's colour tags taken out: what's read)
     import re
