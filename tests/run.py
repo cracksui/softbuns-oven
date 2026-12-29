@@ -12136,13 +12136,21 @@ def switching_characters_restores_home_recall_before_planning():
       assert(after == before, 'no retry timer')
       sbo.goToNow(601)
       assert(requested and not ROUTED, 'sbo go asks again')
-      -- (failing again: that trip goes on without asking a third time)
+      -- (failing again: that trip isn't planned without the name - it says so, and asks nothing more)
       requested = false
-      sbo.runRouteJob = function() ROUTED = sbo.characterName or 'nameless' end
+      local said = {}; local oldLog = sbo.log; sbo.log = function(m) said[#said+1] = m end
       finish({'For a list of acceptable commands, type ?.'})
-      assert(ROUTED == 'nameless' and not requested, 'planned once, no loop')
-      ROUTED = nil
+      sbo.log = oldLog
+      assert(not ROUTED and not requested, 'not planned nameless, no loop')
+      assert(table.concat(said, ' '):find('type score', 1, true), 'tells you to type score')
+      -- (score typed: its name line sets the character - planned)
+      sbo.bossLine('Player Information for: Softbuns the Adventurer')
       sbo.runRouteJob = function() assert(sbo.characterName); ROUTED = sbo.characterName end
+      sbo.goToNow(601)
+      assert(ROUTED == 'softbuns' and not requested, 'planned with the name, no score sent')
+      ROUTED = nil
+      sbo.setCharacterName = sbo.setCharacterName
+      sbo.characterName = nil
       sbo.goToNow(601)
       assert(requested and not ROUTED, 'the next sbo go asks again')
       finish({'Player Information for: Softbuns the Adventurer'})

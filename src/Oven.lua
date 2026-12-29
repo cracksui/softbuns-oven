@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.397"
+M.version = "1.99.398"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -15615,7 +15615,7 @@ end
 -- Use the first confirmed playing prompt if login GMCP did not identify the character.
 function M.identifyLogin(prompt, after)
   local login = M.loginIdentity
-  if M.characterName or not login or not M.inGame(prompt) or login.justFailed then return false end
+  if M.characterName or not login or not M.inGame(prompt) then return false end
   if login.pending then
     if after then login.after = after end
     return true
@@ -15634,8 +15634,9 @@ function M.identifyLogin(prompt, after)
     if not M.characterName then
       local after = login.after
       login.pending, login.failed, login.after = nil, true, nil
-      -- (the trip that asked goes on as it is - it doesn't ask again itself)
-      if after then login.justFailed = true; after(); login.justFailed = nil end
+      -- (the trip that asked isn't planned: without the name it would leave recall out - the route the user called
+      -- stupid. It says so; sbo go again asks again)
+      if after then M.say("sbo go stopped: Oven doesn't know which character you are (the game rejected its score), so it can't use your recall - type score, then sbo go again") end
       return
     end
     M.loginIdentity = nil
