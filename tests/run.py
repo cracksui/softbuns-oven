@@ -10747,9 +10747,7 @@ def cooks_go_link_finds_the_npc_by_name_in_its_own_area():
 @test
 def blackjack_gives_a_voucher_and_plays_each_hand_by_basic_strategy():
     o = Oven()
-    o.lua("""sent = {}; sbo.sendOwn = function(c) sent[#sent+1] = c end; sbo.mayAutoSend = function() return true end
-             timers = {}; tempTimer = function(delay, fn) timers[#timers+1] = { delay, fn } end
-             function fire(delay) local keep = {} for _, t in ipairs(timers) do if t[1] == delay then t[2]() else keep[#keep+1] = t end end timers = keep end""")
+    o.lua("""sent = {}; sbo.sendOwn = function(c) sent[#sent+1] = c end; sbo.mayAutoSend = function() return true end""")
     # the strategy table: (cards, dealer's up card, double offered) -> move
     for cards, up, dbl, want in [("{10,9}", 8, True, "stay"), ("{10,6}", 10, True, "hit"), ("{10,6}", 6, True, "stay"),
                                  ("{6,5}", 10, True, "double"), ("{6,5}", 11, True, "hit"), ("{6,5}", 6, False, "hit"),
@@ -10759,7 +10757,7 @@ def blackjack_gives_a_voucher_and_plays_each_hand_by_basic_strategy():
                                  ("{4,3,4}", 6, True, "hit"), ("{11,6,4}", 10, True, "stay")]:
         eq(o.ev("sbo.bjDecide(%s, %d, %s)" % (cards, up, "true" if dbl else "false")), want, "%s vs %d" % (cards, up))
     # the recorded hand: 9 + J against the dealer's 8 - stay; won 10,000 on a 5,000 voucher
-    o.lua("sbo.bjStart('2')")
+    o.lua("sbo.bjStart('3')")
     eq(o.ev("sent[1]"), "give voucher dealer", "the voucher first")
     for line in ["You give a blackjack voucher notated with a little '5,000' to a blackjack dealer.",
                  "A blackjack dealer says, 'You have bet 5,000 gold pieces, Softbuns.'",
@@ -10778,23 +10776,44 @@ def blackjack_gives_a_voucher_and_plays_each_hand_by_basic_strategy():
         o.feed(line)
     eq(o.ev("sbo.bj.won"), 1, "a win")
     eq(o.ev("sbo.bj.net"), 10000, "the dealer's pay")
-    o.lua("fire(3)")
+    eq(o.ev("#sent"), 2, "no voucher until the dealer calls for the next player")
+    o.feed("'Who is next?' a blackjack dealer asks.")
     eq(o.ev("sent[3]"), "give voucher dealer", "the next hand")
-    # the game also asks it the other way round (no double down after a hit): 10 + 6 against a 10 - hit
-    for line in ["A blackjack dealer says, 'You have bet 5,000 gold pieces, Softbuns.'",
-                 "A blackjack dealer deals a Ten of Clubs face down to you.",
+    # the second paste: the bet the other way round, a hit card, and the question the other way round - played on,
+    # however long it takes
+    for line in ["You give a blackjack voucher notated with a little '1,000' to a blackjack dealer.",
+                 "'You have bet 1,000 gold pieces, Softbuns.' a blackjack dealer says.",
+                 "A blackjack dealer gives its sack of cards a good shaking.", "",
+                 "A blackjack dealer deals a Five of Spades face down to you.", "Your current total is: 5",
+                 "A blackjack dealer thinks, 'Hmmmm.'",
                  "A blackjack dealer deals a card face down to himself.",
-                 "A blackjack dealer deals a Six of Spades face up to you.",
-                 "A blackjack dealer deals a King of Hearts face up to himself.",
-                 "<3575hp 2174sp 2133st> A blackjack dealer asks, 'Will you hit or stay, Softbuns?'"]:
+                 "A blackjack dealer deals a Queen of Spades face up to you.", "Your current total is: 15",
+                 "A blackjack dealer deals a Seven of Hearts face up to himself.",
+                 "'Will you hit, stay, or double down, Softbuns?' a blackjack dealer asks."]:
         o.feed(line)
-    eq(o.ev("sent[4]"), "say hit", "the other wording answered")
+    eq(o.ev("sent[4]"), "say hit", "15 against 7")
+    eq(o.ev("sbo.bj.hand.bet"), 1000, "the bet, the other wording")
+    for line in ["'Hit' you say.", "A blackjack dealer hits you with an Ace of Spades!", "Your current total is: 16", "",
+                 "A blackjack dealer asks, 'Will you hit or stay, Softbuns?'"]:
+        o.feed(line)
+    eq(o.ev("sent[5]"), "say hit", "16 against 7, the hit card counted")
+    eq(o.ev("sbo.bj ~= nil"), True, "still playing")
+    # a card Oven didn't read: the game's total disagrees - you answer it
+    for line in ["A blackjack dealer hits you with a Two of Clubs!", "Your current total is: 20",
+                 "A blackjack dealer asks, 'Will you hit or stay, Softbuns?'"]:
+        o.feed(line)
+    eq(o.ev("#sent"), 5, "not answered when the count is off")
     o.feed("A blackjack dealer collects the cards from your game and tosses them back into the sack.")
-    o.lua("fire(3)")
-    # no bet taken: out of vouchers - it stops
-    o.lua("fire(6)")
-    eq(o.ev("sbo.bj"), None, "stopped")
-
+    o.feed("'Who is next?' a blackjack dealer asks.")
+    eq(o.ev("sent[6]"), "give voucher dealer", "the third hand")
+    # no voucher left: the game's refusal ends it (chatter in between doesn't)
+    o.feed("Someone chats 'hello all'")
+    eq(o.ev("sbo.bj ~= nil"), True, "chatter ignored")
+    o.feed("You do not have that item.")
+    eq(o.ev("sbo.bj"), None, "stopped on the refusal")
+    src = open(os.path.join(ROOT, "src", "Oven.lua")).read()
+    bj = src[src.index("function M.bjTotalAgrees"):src.index("function M.roamCommand")]
+    eq("tempTimer" in bj, False, "no timers in blackjack")
 
 @test
 def sitting_at_the_recall_list_stands_you_up_and_asks_again():

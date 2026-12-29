@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.400"
+M.version = "1.99.401"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -35287,6 +35287,13 @@ function M.bjDecide(cards, up, canDouble)
   return "hit"
 end
 
+-- (the game's "Your current total is: N" - aces counted high where they fit, or maybe all as one)
+function M.bjTotalAgrees(cards, gameTotal)
+  local hard = 0
+  for _, value in ipairs(cards) do hard = hard + (value == 11 and 1 or value) end
+  return gameTotal == (M.bjTotal(cards)) or gameTotal == hard
+end
+
 function M.bjStart(args)
   if M.bj then return say("blackjack: already playing - sbo stop ends it") end
   local hands = tonumber((args or ""):match("%d+"))
@@ -35302,11 +35309,9 @@ function M.bjNextHand()
   if B.hands and B.played >= B.hands then return M.bjFinish("done") end
   B.hand = { mine = {}, up = nil, bet = nil, paid = 0, gave = now() }
   local hand = B.hand
+  -- (the game's answer to the give says whether a hand starts - M.bjLine reads it)
+  hand.awaitingGive = true
   M.sendOwn("give voucher dealer", true)
-  -- (no bet taken: no voucher, or no dealer here)
-  tempTimer(6, function()
-    if M.bj == B and B.hand == hand and not hand.bet then M.bjFinish("the dealer didn't take a voucher") end
-  end)
 end
 
 function M.bjFinish(why)
@@ -35319,13 +35324,37 @@ end
 
 function M.bjLine(line)
   local B = M.bj
-  if not B or not B.hand then return end
-  local hand = B.hand
+  if not B then return end
   -- (a line straight after a prompt starts with it: "<3575hp 2174sp 2125st> A blackjack dealer deals…")
   local head = M.promptHead(line)
   local t = trim(head and line:sub(#head + 1) or line)
+  -- (the next hand when the dealer calls for it)
+  if not B.hand then
+    if t:find("blackjack dealer", 1, true) and t:find("Who is next?", 1, true) then M.bjNextHand() end
+    return
+  end
+  local hand = B.hand
+  if t == "" then return end
+  -- the answer to "give voucher dealer": taken, or anything else (no voucher, no dealer here) ends the run.
+  -- (chatter quotes someone - a refusal doesn't)
+  if hand.awaitingGive then
+    if t:match("^You give a blackjack voucher") then hand.awaitingGive = nil; return end
+    if t:find("'", 1, true) or t:find('"', 1, true) then return end
+    return M.bjFinish("the dealer didn't take a voucher (" .. t .. ")")
+  end
+  -- (the game says it either way round)
   local bet = t:match("^A blackjack dealer says, 'You have bet ([%d,]+) gold pieces")
+    or t:match("^'You have bet ([%d,]+) gold pieces.-' a blackjack dealer says%.$")
   if bet then hand.bet = tonumber((bet:gsub(",", ""))); return end
+  local hitRank = t:match("^A blackjack dealer hits you with an? (%a+) of %a+!$")
+  if hitRank then
+    local value = M.BJ_RANKS[hitRank:lower()]
+    if value then hand.mine[#hand.mine + 1] = value else hand.missed = true end
+    return
+  end
+  -- (the game's own count: a check that no card was missed)
+  local gameTotal = t:match("^Your current total is: (%d+)$")
+  if gameTotal then hand.gameTotal = tonumber(gameTotal); return end
   local rank, whom = t:match("^A blackjack dealer deals an? (%a+) of %a+ face %a+ to (%a+)%.$")
   if rank then
     local value = M.BJ_RANKS[rank:lower()]
@@ -35337,9 +35366,10 @@ function M.bjLine(line)
   -- and "A blackjack dealer asks, 'Will you hit or stay, Softbuns?'")
   local options = t:match("^'Will you (.-), %a+%?' a blackjack dealer asks%.$")
     or t:match("^A blackjack dealer asks, 'Will you (.-), %a+%?'$")
-  if options and not (hand.up and #hand.mine >= 2) then
-    return say(string.format("blackjack: the dealer asked, but Oven missed the cards (yours: %d, the dealer's: %s) - answer this one yourself",
-      #hand.mine, hand.up and "seen" or "not seen"))
+  if options and (hand.missed or not (hand.up and #hand.mine >= 2)
+      or (hand.gameTotal and not M.bjTotalAgrees(hand.mine, hand.gameTotal))) then
+    return say(string.format("blackjack: the dealer asked, but Oven missed a card (yours: %d%s, the dealer's: %s) - answer this one yourself",
+      #hand.mine, hand.gameTotal and (", the game says " .. hand.gameTotal) or "", hand.up and "seen" or "not seen"))
   end
   if options then
     local move = M.bjDecide(hand.mine, hand.up, options:lower():find("double", 1, true) ~= nil)
@@ -35361,7 +35391,8 @@ function M.bjLine(line)
     -- (the voucher's bet isn't your gold: the net is what the dealer paid, less any gold a double down added)
     B.net = B.net + hand.paid - (hand.doubled and (hand.bet or 0) or 0)
     B.hand = nil
-    tempTimer(3, function() if M.bj == B then M.bjNextHand() end end)
+    if B.hands and B.played >= B.hands then return M.bjFinish("done") end
+    return
   end
 end
 
