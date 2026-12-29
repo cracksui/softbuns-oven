@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.394"
+M.version = "1.99.395"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -17063,6 +17063,7 @@ function M.onLineWork()
   -- It goes on the bar; it's never part of a command's output.
   pcall(M.noteLootContext, line)
   if line:find("You give ", 1, true) then pcall(M.cookGiveNote, line) end
+  if M.rlWait and line:find("You had better stand up first.", 1, true) then pcall(M.recallStandAndAsk) end
   if M.bj then pcall(M.bjLine, line) end
   -- the moment you die: save the fight now, before the walk out of the death maze pushes it
   -- out of memory (the death itself is logged at "restore your soul", where the body is)
@@ -27274,6 +27275,16 @@ function M.recallPointRoom(R, kind)
   end
   return best
 end
+-- "You had better stand up first.": recall list isn't answered sitting or resting - stood up, and asked again
+-- once (the trip stands you up to walk anyway; without the list the plan has no recall in it)
+function M.recallStandAndAsk()
+  local W = M.rlWait
+  if not W or W.stood then return end
+  W.stood = true
+  M.sendOwn("stand", false)
+  M.sendOwn("recall list", false)
+end
+
 -- recall list, then fn (once it's been read, or after a few seconds)
 function M.recallRefresh(fn)
   local W = { fn = fn }

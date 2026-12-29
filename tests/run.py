@@ -10785,6 +10785,21 @@ def blackjack_gives_a_voucher_and_plays_each_hand_by_basic_strategy():
     eq(o.ev("sbo.bj"), None, "stopped")
 
 
+@test
+def sitting_at_the_recall_list_stands_you_up_and_asks_again():
+    o = Oven()
+    o.lua("""sent = {}; sbo.sendOwn = function(c) sent[#sent+1] = c end; sbo.mayAutoSend = function() return true end
+             timers = {}; tempTimer = function(d, f) timers[#timers+1] = f end
+             DONE = 0; sbo.recallRefresh(function() DONE = DONE + 1 end)""")
+    eq(o.ev("sent[1]"), "recall list", "asked")
+    o.feed("[Library][SAFE]<3228hp 2118sp 1705st> You had better stand up first.")
+    eq(o.ev("sent[2]"), "stand", "stood up")
+    eq(o.ev("sent[3]"), "recall list", "asked again")
+    o.feed("You had better stand up first.")
+    eq(o.ev("#sent"), 3, "only once")
+    eq(o.ev("DONE"), 0, "still waiting for the list")
+
+
 def plain(text):
     # (Oven's colour tags taken out: what's read)
     import re
