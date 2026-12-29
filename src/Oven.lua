@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.395"
+M.version = "1.99.396"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -15613,6 +15613,7 @@ function M.resetLogin(connecting)
 end
 
 -- Use the first confirmed playing prompt if login GMCP did not identify the character.
+M.LOGIN_IDENTIFY_TRIES = 3
 function M.identifyLogin(prompt, after)
   local login = M.loginIdentity
   if M.characterName or not login or not M.inGame(prompt) then return false end
@@ -15624,11 +15625,21 @@ function M.identifyLogin(prompt, after)
   login.pending, login.after = true, after
   M.quietly("score", "score", function(lines)
     if M.loginIdentity ~= login then return end
-    M.loginIdentity = nil
     for _, line in ipairs(lines or {}) do
       local name = line:match("^Player Information for:%s*(%S+)")
       if name then M.setCharacterName(name); break end
     end
+    -- (no name back - the game answered "For a list of acceptable commands, type ?." to a score sent during its
+    -- MXP handshake: asked again, a few times. Without the name, recall's landings aren't known and sbo go
+    -- leaves recall out all session)
+    login.tries = (login.tries or 0) + 1
+    if not M.characterName and login.tries < M.LOGIN_IDENTIFY_TRIES then
+      login.pending = nil
+      return tempTimer(2, function()
+        if M.loginIdentity == login and not M.characterName then M.identifyLogin(M.lastStatusPrompt, login.after) end
+      end)
+    end
+    M.loginIdentity = nil
     if login.after then login.after() end
   end)
   return true

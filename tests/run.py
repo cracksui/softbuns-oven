@@ -12127,6 +12127,15 @@ def switching_characters_restores_home_recall_before_planning():
       sbo.lastStatusPrompt = '<100hp>'
       sbo.goToNow(601)
       assert(requested and not ROUTED)
+      -- (the game's answer to a score sent during its MXP handshake: no name - asked again, not routed nameless)
+      requested = false
+      finish({'MXP 1.0 ENABLED', 'For a list of acceptable commands, type ?.'})
+      assert(not ROUTED and not sbo.characterName and sbo.loginIdentity, 'not given up')
+      local retry
+      for id, t in pairs(timers) do if t[1] == 2 then retry = id end end
+      assert(retry, 'asked again shortly')
+      local fire = timers[retry][2]; timers[retry] = nil; fire()
+      assert(requested and not ROUTED)
       finish({'Player Information for: Softbuns the Adventurer'})
       assert(ROUTED == 'softbuns')
       gmcp.room.info = {num='10', flags='indoors'}
