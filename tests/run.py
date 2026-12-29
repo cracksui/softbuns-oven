@@ -10780,6 +10780,17 @@ def blackjack_gives_a_voucher_and_plays_each_hand_by_basic_strategy():
     eq(o.ev("sbo.bj.net"), 10000, "the dealer's pay")
     o.lua("fire(3)")
     eq(o.ev("sent[3]"), "give voucher dealer", "the next hand")
+    # the game also asks it the other way round (no double down after a hit): 10 + 6 against a 10 - hit
+    for line in ["A blackjack dealer says, 'You have bet 5,000 gold pieces, Softbuns.'",
+                 "A blackjack dealer deals a Ten of Clubs face down to you.",
+                 "A blackjack dealer deals a card face down to himself.",
+                 "A blackjack dealer deals a Six of Spades face up to you.",
+                 "A blackjack dealer deals a King of Hearts face up to himself.",
+                 "<3575hp 2174sp 2133st> A blackjack dealer asks, 'Will you hit or stay, Softbuns?'"]:
+        o.feed(line)
+    eq(o.ev("sent[4]"), "say hit", "the other wording answered")
+    o.feed("A blackjack dealer collects the cards from your game and tosses them back into the sack.")
+    o.lua("fire(3)")
     # no bet taken: out of vouchers - it stops
     o.lua("fire(6)")
     eq(o.ev("sbo.bj"), None, "stopped")

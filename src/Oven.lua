@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.399"
+M.version = "1.99.400"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -35333,7 +35333,10 @@ function M.bjLine(line)
     elseif value and whom == "himself" and not hand.up then hand.up = value end
     return
   end
+  -- (the game asks it either way round: "'Will you hit, stay, or double down, Softbuns?' a blackjack dealer asks."
+  -- and "A blackjack dealer asks, 'Will you hit or stay, Softbuns?'")
   local options = t:match("^'Will you (.-), %a+%?' a blackjack dealer asks%.$")
+    or t:match("^A blackjack dealer asks, 'Will you (.-), %a+%?'$")
   if options and not (hand.up and #hand.mine >= 2) then
     return say(string.format("blackjack: the dealer asked, but Oven missed the cards (yours: %d, the dealer's: %s) - answer this one yourself",
       #hand.mine, hand.up and "seen" or "not seen"))
