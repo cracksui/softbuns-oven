@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.396"
+M.version = "1.99.397"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -15613,10 +15613,9 @@ function M.resetLogin(connecting)
 end
 
 -- Use the first confirmed playing prompt if login GMCP did not identify the character.
-M.LOGIN_IDENTIFY_TRIES = 3
 function M.identifyLogin(prompt, after)
   local login = M.loginIdentity
-  if M.characterName or not login or not M.inGame(prompt) then return false end
+  if M.characterName or not login or not M.inGame(prompt) or login.justFailed then return false end
   if login.pending then
     if after then login.after = after end
     return true
@@ -15630,14 +15629,14 @@ function M.identifyLogin(prompt, after)
       if name then M.setCharacterName(name); break end
     end
     -- (no name back - the game answered "For a list of acceptable commands, type ?." to a score sent during its
-    -- MXP handshake: asked again, a few times. Without the name, recall's landings aren't known and sbo go
-    -- leaves recall out all session)
-    login.tries = (login.tries or 0) + 1
-    if not M.characterName and login.tries < M.LOGIN_IDENTIFY_TRIES then
-      login.pending = nil
-      return tempTimer(2, function()
-        if M.loginIdentity == login and not M.characterName then M.identifyLogin(M.lastStatusPrompt, login.after) end
-      end)
+    -- MXP handshake: the next sbo go asks again. Without the name, recall's landings aren't known and sbo go
+    -- would leave recall out all session)
+    if not M.characterName then
+      local after = login.after
+      login.pending, login.failed, login.after = nil, true, nil
+      -- (the trip that asked goes on as it is - it doesn't ask again itself)
+      if after then login.justFailed = true; after(); login.justFailed = nil end
+      return
     end
     M.loginIdentity = nil
     if login.after then login.after() end
@@ -15647,7 +15646,7 @@ end
 
 M.addBlockReader("login_identity", "*", function(b)
   local login = M.loginIdentity
-  if not login or M.characterName or login.pending or not b.prompt then return end
+  if not login or M.characterName or login.pending or login.failed or not b.prompt then return end   -- (failed: sbo go asks)
   local prompt = b.lines[#b.lines]
   if not M.inGame(prompt) then return end
   tempTimer(0, function()

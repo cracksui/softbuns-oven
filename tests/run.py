@@ -12125,17 +12125,26 @@ def switching_characters_restores_home_recall_before_planning():
       sbo.resetLogin(true)
       assert(not sbo.identifyLogin('Password:') and not requested)
       sbo.lastStatusPrompt = '<100hp>'
-      sbo.goToNow(601)
-      assert(requested and not ROUTED)
-      -- (the game's answer to a score sent during its MXP handshake: no name - asked again, not routed nameless)
+      -- (at login: the game's answer to a score sent during its MXP handshake - no name, and nothing asked again
+      -- until sbo go)
+      assert(sbo.identifyLogin('<100hp>') and requested)
       requested = false
+      local before = 0; for _ in pairs(timers) do before = before + 1 end
       finish({'MXP 1.0 ENABLED', 'For a list of acceptable commands, type ?.'})
-      assert(not ROUTED and not sbo.characterName and sbo.loginIdentity, 'not given up')
-      local retry
-      for id, t in pairs(timers) do if t[1] == 2 then retry = id end end
-      assert(retry, 'asked again shortly')
-      local fire = timers[retry][2]; timers[retry] = nil; fire()
-      assert(requested and not ROUTED)
+      assert(not sbo.characterName and sbo.loginIdentity and not requested, 'not given up, not asked again yet')
+      local after = 0; for _ in pairs(timers) do after = after + 1 end
+      assert(after == before, 'no retry timer')
+      sbo.goToNow(601)
+      assert(requested and not ROUTED, 'sbo go asks again')
+      -- (failing again: that trip goes on without asking a third time)
+      requested = false
+      sbo.runRouteJob = function() ROUTED = sbo.characterName or 'nameless' end
+      finish({'For a list of acceptable commands, type ?.'})
+      assert(ROUTED == 'nameless' and not requested, 'planned once, no loop')
+      ROUTED = nil
+      sbo.runRouteJob = function() assert(sbo.characterName); ROUTED = sbo.characterName end
+      sbo.goToNow(601)
+      assert(requested and not ROUTED, 'the next sbo go asks again')
       finish({'Player Information for: Softbuns the Adventurer'})
       assert(ROUTED == 'softbuns')
       gmcp.room.info = {num='10', flags='indoors'}
