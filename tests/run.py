@@ -10758,8 +10758,15 @@ def blackjack_gives_a_voucher_and_plays_each_hand_by_basic_strategy():
         eq(o.ev("sbo.bjDecide(%s, %d, %s)" % (cards, up, "true" if dbl else "false")), want, "%s vs %d" % (cards, up))
     # the recorded hand: 9 + J against the dealer's 8 - stay; won 10,000 on a 5,000 voucher
     o.lua("sbo.bjStart('3')")
-    eq(o.ev("sent[1]"), "give voucher dealer", "the voucher first")
-    for line in ["You give a blackjack voucher notated with a little '5,000' to a blackjack dealer.",
+    eq(o.ev("sent[1]"), "inventory", "the vouchers counted first")
+    o.lua("""local q = sbo.quietNext; sbo.quietNext = nil
+      q.fn({ "You are carrying:", "( 10) a blackjack voucher notated with a little '5,000'",
+             "     a blackjack voucher notated with a little '10,000'", "     a non-existent payroll stub worth 300k" })""")
+    eq(o.ev("sbo.bj.vouchers"), 11, "the stack and the single one")
+    sent_first = o.ev("sent[2]")
+    o.lua("table.remove(sent, 1)")
+    eq(sent_first, "give voucher dealer", "then the voucher")
+    for line in ["<3152hp 2246sp 1311st> ", "You give a blackjack voucher notated with a little '5,000' to a blackjack dealer.",
                  "A blackjack dealer says, 'You have bet 5,000 gold pieces, Softbuns.'",
                  "<3575hp 2174sp 2125st> A blackjack dealer deals a Nine of Hearts face down to you.",
                  "<3575hp 2174sp 2127st> A blackjack dealer deals a card face down to himself.",
@@ -10787,7 +10794,7 @@ def blackjack_gives_a_voucher_and_plays_each_hand_by_basic_strategy():
                  "A blackjack dealer deals a Five of Spades face down to you.", "Your current total is: 5",
                  "A blackjack dealer thinks, 'Hmmmm.'",
                  "A blackjack dealer deals a card face down to himself.",
-                 "A blackjack dealer deals a Queen of Spades face up to you.", "Your current total is: 15",
+                 "A blackjack dealer deals a Queen of Spades face up to you.", "Your current total is: 15", "<3152hp 2246sp 1459st> ",
                  "A blackjack dealer deals a Seven of Hearts face up to himself.",
                  "'Will you hit, stay, or double down, Softbuns?' a blackjack dealer asks."]:
         o.feed(line)
@@ -10811,6 +10818,20 @@ def blackjack_gives_a_voucher_and_plays_each_hand_by_basic_strategy():
     eq(o.ev("sbo.bj ~= nil"), True, "chatter ignored")
     o.feed("You do not have that item.")
     eq(o.ev("sbo.bj"), None, "stopped on the refusal")
+    # the record's end: the last voucher played - it stops rather than give the dealer the payroll stub
+    o.lua("sent = {}; sbo.bjStart('')")
+    o.lua("""local q = sbo.quietNext; sbo.quietNext = nil
+      q.fn({ "You are carrying:", "     a blackjack voucher notated with a little '5,000'", "     a non-existent payroll stub worth 300k" })""")
+    for line in ["You give a blackjack voucher notated with a little '5,000' to a blackjack dealer.",
+                 "A blackjack dealer deals an Ace of Clubs face up to you.", "Your current total is: 15 (soft)",
+                 "A blackjack dealer collects the cards from your game and tosses them back into the sack."]:
+        o.feed(line)
+    eq(o.ev("sbo.bj"), None, "out of vouchers")
+    o.feed("'Who is next?' a blackjack dealer asks.")
+    eq(o.ev("#sent"), 2, "nothing more given")
+    o.lua("sent = {}; sbo.bjStart('')")
+    o.lua("local q = sbo.quietNext; sbo.quietNext = nil; q.fn({ 'You are carrying:', '     a non-existent payroll stub worth 300k' })")
+    eq(o.ev("#sent"), 1, "none at all: nothing given")
     src = open(os.path.join(ROOT, "src", "Oven.lua")).read()
     bj = src[src.index("function M.bjTotalAgrees"):src.index("function M.roamCommand")]
     eq("tempTimer" in bj, False, "no timers in blackjack")

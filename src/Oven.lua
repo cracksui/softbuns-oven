@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.401"
+M.version = "1.99.402"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -35297,16 +35297,45 @@ end
 function M.bjStart(args)
   if M.bj then return say("blackjack: already playing - sbo stop ends it") end
   local hands = tonumber((args or ""):match("%d+"))
-  M.bj = { hands = hands, played = 0, won = 0, lost = 0, pushed = 0, net = 0, started = now() }
-  say("blackjack: playing " .. (hands and (hands .. " hand" .. (hands == 1 and "" or "s")) or "until your vouchers run out")
-    .. " by basic strategy · sbo stop ends it")
-  M.bjNextHand()
+  local B = { hands = hands, played = 0, won = 0, lost = 0, pushed = 0, net = 0, started = now() }
+  M.bj = B
+  -- (your vouchers counted first: "give voucher dealer" with none left gives the dealer whatever else answers to
+  -- "voucher" - the record's payroll stub)
+  M.quietly("inventory", "contents", function(lines)
+    if M.bj ~= B then return end
+    if not lines then
+      M.bj = nil
+      return say("blackjack: Oven couldn't read your inventory - type i, then sbo blackjack again")
+    end
+    B.vouchers = M.bjVoucherCount(lines)
+    if B.vouchers == 0 then
+      M.bj = nil
+      return say("blackjack: no blackjack vouchers in your inventory")
+    end
+    local play = hands and math.min(hands, B.vouchers) or B.vouchers
+    say(string.format("blackjack: playing %d hand%s (%d voucher%s) by basic strategy · sbo stop ends it", play,
+      play == 1 and "" or "s", B.vouchers, B.vouchers == 1 and "" or "s"))
+    M.bjNextHand()
+  end)
+end
+
+-- "( 10) a blackjack voucher notated with a little '5,000'" and the like, added up
+function M.bjVoucherCount(lines)
+  local count = 0
+  for _, line in ipairs(lines or {}) do
+    local plain = trim(line)
+    local stack, rest = plain:match("^%(%s*(%d+)%)%s*(.*)$")
+    if not stack then rest = plain end
+    if rest:match("^an? blackjack voucher") then count = count + (tonumber(stack) or 1) end
+  end
+  return count
 end
 
 function M.bjNextHand()
   local B = M.bj
   if not B then return end
   if B.hands and B.played >= B.hands then return M.bjFinish("done") end
+  if B.vouchers and B.vouchers <= 0 then return M.bjFinish("out of vouchers") end
   B.hand = { mine = {}, up = nil, bet = nil, paid = 0, gave = now() }
   local hand = B.hand
   -- (the game's answer to the give says whether a hand starts - M.bjLine reads it)
@@ -35335,10 +35364,19 @@ function M.bjLine(line)
   end
   local hand = B.hand
   if t == "" then return end
+  -- (a prompt on its own: nothing said)
+  if not head and t:match("^[<%(].*[>%)]$") then
+    local parsed = M.parsePrompt(t)
+    if #parsed.vals > 0 or parsed.ship then return end
+  end
   -- the answer to "give voucher dealer": taken, or anything else (no voucher, no dealer here) ends the run.
   -- (chatter quotes someone - a refusal doesn't)
   if hand.awaitingGive then
-    if t:match("^You give a blackjack voucher") then hand.awaitingGive = nil; return end
+    if t:match("^You give a blackjack voucher") then
+      hand.awaitingGive = nil
+      B.vouchers = B.vouchers and B.vouchers - 1
+      return
+    end
     if t:find("'", 1, true) or t:find('"', 1, true) then return end
     return M.bjFinish("the dealer didn't take a voucher (" .. t .. ")")
   end
@@ -35353,7 +35391,7 @@ function M.bjLine(line)
     return
   end
   -- (the game's own count: a check that no card was missed)
-  local gameTotal = t:match("^Your current total is: (%d+)$")
+  local gameTotal = t:match("^Your current total is: (%d+)$") or t:match("^Your current total is: (%d+) %(soft%)$")
   if gameTotal then hand.gameTotal = tonumber(gameTotal); return end
   local rank, whom = t:match("^A blackjack dealer deals an? (%a+) of %a+ face %a+ to (%a+)%.$")
   if rank then
@@ -35392,6 +35430,7 @@ function M.bjLine(line)
     B.net = B.net + hand.paid - (hand.doubled and (hand.bet or 0) or 0)
     B.hand = nil
     if B.hands and B.played >= B.hands then return M.bjFinish("done") end
+    if B.vouchers and B.vouchers <= 0 then return M.bjFinish("out of vouchers") end
     return
   end
 end
