@@ -345,7 +345,7 @@ sbo map exits add <from> <to> <command>
 sbo map exits remove <from> <command>
 sbo go resume                replan a stopped route from your current room
 sbo loot corpse              inspect a corpse and take one item at a time; sbo stop cancels
-sbo cook [recipe]            the NPCs from help 2688 that can grant a culinary mark: who has had your index card's meal, with go ▸ to the rest
+sbo cook [recipe]            the NPCs from help 2688 that can grant a culinary mark: who has had your index card's meal, with go ▸ to the rest - those whose race likes the meal first (look at the meal, and at each NPC, to learn them)
 sbo blackjack [hands]        give the dealer a voucher and play each hand by basic strategy until the vouchers run out; sbo stop ends it
 sbo limbo                    find down and say yes to the hermit; keeps searching until you leave Limbo
 sbo stop                     cancel Oven’s active actions and show elapsed time and progress

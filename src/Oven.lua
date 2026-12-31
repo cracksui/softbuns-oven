@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.402"
+M.version = "1.99.403"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -12648,6 +12648,7 @@ function M.onGmcpTarget()
   if type(t) ~= "table" then return end
   M.live.target = { name = t.short_descr, race = t.race, vnum = tonumber(t.vnum), pct = tonumber(t.hp_percent), at = now() }
   if t.short_descr and tonumber(t.vnum) then pcall(M.mobConfirm, t.short_descr, tonumber(t.vnum), t.race) end
+  if t.short_descr and type(t.race) == "string" and t.race ~= "" then pcall(M.noteNpcRace, t.short_descr, t.race) end
 end
 
 -- the mob behind "X has been slain!", when it's the one you were fighting
@@ -17074,6 +17075,7 @@ function M.onLineWork()
   -- It goes on the bar; it's never part of a command's output.
   pcall(M.noteLootContext, line)
   if line:find("You give ", 1, true) then pcall(M.cookGiveNote, line) end
+  pcall(M.cookLookNote, line)
   if M.rlWait and line:find("You had better stand up first.", 1, true) then pcall(M.recallStandAndAsk) end
   if M.bj then pcall(M.bjLine, line) end
   -- the moment you die: save the fight now, before the walk out of the death maze pushes it
@@ -35121,6 +35123,85 @@ function M.cookGiveNote(line)
     M.cfg.cookNpcs and string.format(" · %d of the list's NPCs still to feed it (sbo cook)", left) or ""))
 end
 
+-- Which races like a meal, and what race each NPC is - both from looking:
+--   look at a meal:  "You focus your powers of observation on a pot of winterroot soup:" ... "   Favored by: Humans,
+--                    Dwarves, Minotaurs" / "   Disliked by: Elves, Ogres, Fey, Sahuagins"
+--   look at someone: "He is a dracon approximately 5'1\" tall." then "You are 2 distance away from Flam and your…"
+-- (a fight's GMCP target gives a race too)
+function M.noteNpcRace(name, race)
+  name, race = trim(tostring(name or "")):lower(), trim(tostring(race or "")):lower()
+  if name == "" or race == "" then return end
+  M.cfg.npcRaces = M.cfg.npcRaces or {}
+  if M.cfg.npcRaces[name] ~= race then M.cfg.npcRaces[name] = race; M.saveSettings() end
+end
+
+local function raceList(text)
+  local out = {}
+  for race in tostring(text or ""):gmatch("[^,]+") do
+    race = trim(race):lower()
+    if race ~= "" then out[#out + 1] = race end
+  end
+  return out
+end
+
+function M.cookLookNote(line)
+  local head = M.promptHead(line)
+  local t = trim(head and line:sub(#head + 1) or line)
+  if t == "" then return end
+  local looked = t:match("^You focus your powers of observation on (.-):$")
+  if looked then M.cookLooking = { item = looked }; return end
+  local race
+  for _, pronoun in ipairs({ "He", "She", "It" }) do
+    race = race or t:match("^" .. pronoun .. " is an? (.-) approximately .- tall%.$")
+  end
+  if race then M.cookLookRace = race; return end
+  local pendingRace = M.cookLookRace
+  M.cookLookRace = nil
+  if pendingRace then
+    local who = t:match("^You are [%d,]+ distance away from (.-) and your attack range")
+    if who then return M.noteNpcRace(who, pendingRace) end
+  end
+  local looking = M.cookLooking
+  if not looking then return end
+  local favored = t:match("^Favored by: (.*)$")
+  local disliked = t:match("^Disliked by: (.*)$")
+  if not (favored or disliked) then
+    -- (the item's lines run up to its description: past "Disliked by", the look is done)
+    if looking.done then M.cookLooking = nil end
+    return
+  end
+  local recipe = M.cookRecipeOf(looking.item)
+  if not recipe then return end
+  M.cfg.cookLikes = M.cfg.cookLikes or {}
+  local likes = M.cfg.cookLikes[recipe]
+  if not likes or likes.item ~= looking.item or not looking.started then
+    likes = { item = looking.item, favored = {}, disliked = {}, at = os.time() }
+    M.cfg.cookLikes[recipe] = likes
+    looking.started = true
+  end
+  if favored then likes.favored = raceList(favored) end
+  if disliked then likes.disliked = raceList(disliked); looking.done = true end
+  M.saveSettings()
+end
+
+-- is "dracon" one of "Humans, Dracons" - the look's race against the meal's plurals ("dwarf"/"dwarves", "fey"/"fey")
+function M.raceInList(race, list)
+  race = tostring(race or ""):lower()
+  if race == "" then return false end
+  for _, plural in ipairs(list or {}) do
+    if plural == race or plural == race .. "s" or plural == race .. "es" or plural == race:gsub("f$", "ves")
+      or plural == race:gsub("y$", "ies") then return true end
+  end
+  return false
+end
+
+-- an NPC's race, as Oven last saw it: by its whole name ("Urkfet, the bartender"), else the name before the comma
+function M.npcRace(name)
+  local races = M.cfg.npcRaces or {}
+  local low = tostring(name or ""):lower()
+  return races[low] or races[low:match("^(.-),") or ""]
+end
+
 -- where a listed NPC is: the room whose NPC line names them (room_npcs, then room_mobs) in the NPC's own area -
 -- as whole words ("Flam", not "flamboyantly"); the name's own words ("Miller" in "The bartender, Miller, leans…")
 M.COOK_GENERIC_WORDS = { bartender = true, barkeep = true, proprietor = true, hungry = true }
@@ -35203,13 +35284,44 @@ function M.cookStatus(args)
     for _, n in ipairs(npcs) do if fed[n.name:lower() .. "\n" .. rec] then count = count + 1 end end
     out[#out + 1] = { { C.title, "  " .. rec }, { C.dim, string.format("   %d of %d fed", count, #npcs) } }
   end
-  local byArea, areas = {}, {}
+  local nameWidth, raceWidth = 0, 6
   for _, n in ipairs(npcs) do
+    nameWidth = math.max(nameWidth, ulen(n.name))
+    raceWidth = math.max(raceWidth, ulen(M.npcRace(n.name) or ""))
+  end
+  -- one recipe whose meal you've looked at: the ones that like it first (the meal's "Favored by"), the ones
+  -- whose race it doesn't name, the ones Oven hasn't looked at, those that dislike it, and those already fed
+  local likes = #recipes == 1 and (M.cfg.cookLikes or {})[recipes[1]] or nil
+  local sections = { { npcs = npcs } }
+  if likes then
+    local rec = recipes[1]
+    local sectionOf = {
+      { key = "likes", title = "likes it - " .. table.concat(likes.favored, ", "), colour = C.plus, npcs = {} },
+      { key = "neutral", title = "no preference", colour = C.title, npcs = {} },
+      { key = "unknown", title = "race not known - look at them", colour = C.title, npcs = {} },
+      { key = "dislikes", title = "dislikes it - " .. table.concat(likes.disliked, ", "), colour = C.flag, npcs = {} },
+      { key = "fed", title = "already fed", colour = C.dim, npcs = {} },
+    }
+    local index = {}
+    for i, section in ipairs(sectionOf) do index[section.key] = i end
+    for _, n in ipairs(npcs) do
+      local race = M.npcRace(n.name)
+      local key = fed[n.name:lower() .. "\n" .. rec] and "fed" or not race and "unknown"
+        or M.raceInList(race, likes.favored) and "likes" or M.raceInList(race, likes.disliked) and "dislikes" or "neutral"
+      table.insert(sectionOf[index[key]].npcs, n)
+    end
+    sections = {}
+    for _, section in ipairs(sectionOf) do if #section.npcs > 0 then sections[#sections + 1] = section end end
+  elseif #recipes == 1 then
+    out[#out + 1] = { { C.dim, "  look at a cooked " .. recipes[1] .. " to learn which races like it - those NPCs then come first" } }
+  end
+  for _, section in ipairs(sections) do
+  if section.title then out[#out + 1] = { { section.colour, "  " .. section.title } } end
+  local byArea, areas = {}, {}
+  for _, n in ipairs(section.npcs) do
     if not byArea[n.area] then byArea[n.area] = {}; areas[#areas + 1] = n.area end
     table.insert(byArea[n.area], n)
   end
-  local nameWidth = 0
-  for _, n in ipairs(npcs) do nameWidth = math.max(nameWidth, ulen(n.name)) end
   for _, area in ipairs(areas) do
     -- (no blank line between areas: the whole list fits; the area you're in, in green - as roam's "now")
     local here = tonumber(M.mapRoom)
@@ -35218,7 +35330,10 @@ function M.cookStatus(args)
     else out[#out + 1] = { { C.title, "▸ " .. area } } end
     for _, n in ipairs(byArea[area]) do
       local key = n.name:lower()
-      local row = { { C.text, "  " .. n.name .. string.rep(" ", nameWidth - ulen(n.name)) } }
+      local race = M.npcRace(n.name)
+      local row = { { C.text, "  " .. n.name .. string.rep(" ", nameWidth - ulen(n.name)) },
+        race and { C.dim, "  " .. race .. string.rep(" ", raceWidth - ulen(race)) }
+          or { C.dim, "  race ?" .. string.rep(" ", raceWidth - 6), hint = "look at " .. n.name .. " to learn their race" } }
       for _, rec in ipairs(recipes) do
         local had = fed[key .. "\n" .. rec]
         row[#row + 1] = had and { C.plus, "  fed" .. (#recipes > 1 and (" " .. rec) or "") }
@@ -35235,6 +35350,7 @@ function M.cookStatus(args)
       if not room then row[#row + 1] = { C.dim, "  (area)" } end
       out[#out + 1] = row
     end
+  end
   end
   local others = {}
   for _, rec in ipairs(recipes) do
@@ -35653,7 +35769,7 @@ M.CMDS = {
       return M.roamCommand("dinger in Sigil Underground" .. ((r or ""):lower():match("all") and " all" or "")) end },
   { name = "blackjack", min = 2, args = "[{hands}]", desc = "give the dealer a voucher and play by basic strategy, hand after hand, until the vouchers run out (or {hands}); sbo stop ends it",
     run = function(r) return M.bjStart(r) end },
-  { name = "cook", args = "[{recipe}]", desc = "the NPCs that can grant a culinary mark (help 2688): who's had the meal on your index card, and go ▸ to the rest",
+  { name = "cook", args = "[{recipe}]", desc = "the NPCs that can grant a culinary mark (help 2688): who's had the meal on your index card, and go ▸ to the rest - those whose race likes the meal (look at it, and at them) first",
     run = function(r) return M.cookStatus(r) end },
   { name = "loot", args = "corpse", desc = "take a corpse's contents one item at a time (loot history is under log loot)",
     run = function(r) if r:lower() == "corpse" then return M.startCorpseLoot() end; return M.oldCommand("loot", "loot " .. r, r) end },

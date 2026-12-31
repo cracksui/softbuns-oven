@@ -10720,6 +10720,56 @@ def cooking_tracks_which_listed_npcs_have_had_the_index_cards_meal():
 
 
 @test
+def cooking_puts_the_npcs_whose_race_likes_the_meal_first():
+    # the record: a look at the soup says who favours it; a look at Flam says he's a dracon
+    o = Oven()
+    page = ["There are certain NPCs in the world that can possibly grant you a culinary",
+            "mark if you give them a cooked meal.  They are as follows: ", " ",
+            "Flam - Towne of Rune", "Urkfet, the bartender - Tellerium", "Grundel - Templeton", "Shady - Templeton",
+            "Shroom - Towne of Decara", "Finn - A Hill Giant Refuge", "", "SEE ALSO:"]
+    o.L.globals().PAGE = o.L.table_from(page)
+    o.lua("""sbo.noteCookHelp(PAGE)
+             sbo.cfg.carried = { inv = { "an index card containing a recipe for Winterroot soup (new)" }, bags = {} }""")
+    o.feed("You focus your powers of observation on a tender turnip:",
+           "Item 'a tender turnip' is type food, alignment 0, made of organic (in (fresh) condition),[Study][LTB]",
+           "This food has the traits tuber.", "   Favored by: Dwarves, Minotaurs", "   Disliked by: Elves")
+    eq(o.ev("sbo.cfg.cookLikes"), None, "an ingredient isn't the meal")
+    o.feed("You focus your powers of observation on a pot of winterroot soup:",
+           "Item 'a pot of winterroot soup' is type food, alignment 0, made of food (in (fresh) condition),[Study][LTB]",
+           "This food has the traits vegetable prepared tuber.",
+           "   Favored by: Humans, Dwarves, Minotaurs", "   Disliked by: Elves, Ogres, Fey, Sahuagins",
+           "This large pot of soup has just come off the stove and is very hot.  It is a")
+    eq(o.ev("table.concat(sbo.cfg.cookLikes['winterroot soup'].favored, ',')"), "humans,dwarves,minotaurs", "favoured")
+    eq(o.ev("table.concat(sbo.cfg.cookLikes['winterroot soup'].disliked, ',')"), "elves,ogres,fey,sahuagins", "disliked")
+    o.feed("Flam stands behind the bar of Flam's Steak House waiting patiently for your ",
+           "He is a dracon approximately 5'1\" tall.", "You are 2 distance away from Flam and your attack range is 2.",
+           "Flam is in good health.")
+    eq(o.ev("sbo.npcRace('Flam')"), "dracon", "a look tells the race")
+    o.feed("<3152hp 2357sp 2427st> She is a dwarf approximately 4'2\" tall.",
+           "You are 1 distance away from Urkfet, the bartender and your attack range is 2.")
+    o.feed("He is a minotaur approximately 6'9\" tall.", "You are 1 distance away from Grundel and your attack range is 2.")
+    o.feed("He is an ogre approximately 9'1\" tall.", "You are 1 distance away from Shady and your attack range is 2.")
+    o.feed("He is a human approximately 5'9\" tall.", "You are 1 distance away from Finn and your attack range is 2.")
+    o.feed("He is a gnome approximately 4'2\" tall.", "Something else entirely.", "You are 1 distance away from Shroom and your attack range is 2.")
+    eq(o.ev("sbo.npcRace('Shroom')"), None, "only the line straight after")
+    eq(o.ev("sbo.raceInList('dwarf', {'dwarves'})"), True, "dwarf, dwarves")
+    eq(o.ev("sbo.raceInList('fey', {'fey'})"), True, "fey")
+    eq(o.ev("sbo.raceInList('dracon', {'humans', 'dwarves'})"), False, "not named")
+    o.lua("""sbo.cookDbReady(); sbo.mapRoom = 10722
+             sbo.dbx("INSERT INTO cook_fed (who, recipe, item, room, npc, t) VALUES ('finn', 'winterroot soup', 'a pot of winterroot soup', 0, 1, 1)")
+             SHOWN = {}
+             sbo.viewOut = function(out) for _, row in ipairs(out) do local t = {} for _, seg in ipairs(row) do t[#t+1] = tostring(seg[2]) end SHOWN[#SHOWN+1] = table.concat(t) end end
+             sbo.cookStatus("")""")
+    shown = list(o.ev("SHOWN").values())
+    def at(text): return next(i for i, l in enumerate(shown) if text in l)
+    assert at("likes it - humans, dwarves, minotaurs") < at("Urkfet") < at("no preference") < at("Flam ") \
+        < at("race not known") < at("Shroom") < at("dislikes it") < at("Shady") < at("already fed") < at("Finn"), "\n".join(shown)
+    assert at("Grundel") < at("no preference"), "Grundel likes it"
+    assert "dracon" in shown[at("Flam ")], shown[at("Flam ")]
+    assert "race ?" in shown[at("Shroom")], shown[at("Shroom")]
+
+
+@test
 def cooks_go_link_finds_the_npc_by_name_in_its_own_area():
     o = Oven()
     o.lua("""
