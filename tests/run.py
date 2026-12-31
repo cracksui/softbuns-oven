@@ -8803,6 +8803,80 @@ def marks_list_is_read_and_checks_mark_requirements():
 
 
 @test
+def marks_to_work_on_next_by_area():
+    # the record's mark list and mark info: the marks you can still get, grouped by where mark info says they are
+    o = Oven()
+    o.lua("""sbo.characterName = "Softbuns"
+      sbo.cfg.char = { race = "sahuagin", class = "archon", total = 241 }""")
+    G, Y = [0, 255, 0], [255, 255, 0]
+    page = ["[Mark Tutorial Name        ] - Level Range             Pracs  Hint",
+            "[Abstraction                     ] - Levels 110 - 250       200-200 For seeking out an academic advisor with which to continue studying, the Powers have granted thee a Mark.",
+            "[Air                             ] - Levels 180 - 241        35-50  Return a pair of wings to its rightful owner.",
+            "Gift a pair of couatl wings to a nefarious sibling.",
+            "[Alchemy                         ] - Levels   1 - 241        75-99  For finding a local supplier of herbs, the Powers granted thee a Mark. ",
+            "[Orienteering                    ] - Levels   1 - 19                Find your way.",
+            "[Vision                          ] - Levels   1 - 241               Help a faerie treasure hunter find a massive amount of his prized crystals. ",
+            "[Vitality                        ] - Levels  90 - 241               Eliminate a frequent committer of medical malpractice.",
+            "[Yeoman-3                        ] - Levels  61 - 250        75-75  For exploring the experience of a yeoman, the Powers have granted thee a Mark.",
+            "You have 1 of the 7 listed Marks.", "<1hp>"]
+    fg = {i + 1: o.L.table_from(Y) for i in range(len(page))}
+    fg[2] = o.L.table_from(G)
+    o.block(page, cmds=["mark list"], fg=fg)
+    eq(o.ev("sbo.dbRow(\"SELECT hint FROM game_marks WHERE key = 'air'\").hint"),
+       "Return a pair of wings to its rightful owner. Gift a pair of couatl wings to a nefarious sibling.", "a hint over two lines")
+    eq(o.ev("sbo.dbRow(\"SELECT pracs FROM game_marks WHERE key = 'abstraction'\").pracs"), "200-200", "practices")
+    o.lua("""SHOWN = {}
+      sbo.viewOut = function(out) SHOWN = {} for _, row in ipairs(out) do local t = {} for _, seg in ipairs(row) do t[#t+1] = tostring(seg[2]) end SHOWN[#SHOWN+1] = table.concat(t) end end""")
+    def show(args=""):
+        o.lua("sbo.marksShow(%r)" % args)
+        return list(o.ev("SHOWN").values())
+    shown = "\n".join(show())
+    assert "5 marks you can still get (you have 1 of 7)" in shown, shown
+    assert "area not known yet   5 marks" in shown, "no mark info yet"
+    # sbo marks learn: mark info for each, one after the other, each on the last one's answer
+    INFO = {
+      "Air": ["[Air                       ] - Levels 180 - 241", "Return a pair of wings to its rightful owner.",
+              "  Grants 35-50 practices.", "  * Located in 'Towne of Rune', Alyria"],
+      "Alchemy": ["[Alchemy                   ] - Levels   1 - 241", "  * Located in 'Vospire', Alyria",
+                  "  * You must currently be a mage to obtain this mark."],
+      "Vision": ["[Vision                    ] - Levels   1 - 241", "Help a faerie treasure hunter find a massive amount of his prized crystals. ",
+                 "  * Located in 'Towne of Rune', Alyria"],
+      "Vitality": ["[Vitality                  ] - Levels  90 - 241", "  Grants 75-90 practices. Grants 30 Archon Points. Grants 250,000 experience. ",
+                   "  * Located in 'Maldra Keep', Alyria"],
+      "Yeoman-3": ["[Yeoman-3                  ] - Levels  61 - 250", "  * Located in 'Lowangen', Alyria", "", "  Restrictions:", "  Must not be Sahuagin."],
+    }
+    for k, v in INFO.items(): o.L.globals()["INFO_" + k.replace("-", "_")] = o.L.table_from(v)
+    o.lua("""ASKED = {}; sbo.mayAutoSend = function() return true end; sbo.fighting = function() return false end
+      sbo.quietly = function(cmd, kind, fn) ASKED[#ASKED+1] = cmd; PENDING = { cmd = cmd, fn = fn } end""")
+    o.lua("sbo.marksShow('learn')")
+    asked = []
+    while o.ev("PENDING") is not None:
+        cmd = o.ev("PENDING.cmd"); asked.append(cmd)
+        name = cmd.replace("mark info ", "").replace("-", "_")
+        o.lua("local p = PENDING; PENDING = nil; local t = {} for _, l in ipairs(INFO_%s) do t[#t+1] = l end p.fn(t)" % name)
+    eq(asked, ["mark info Air", "mark info Alchemy", "mark info Vision", "mark info Vitality", "mark info Yeoman-3"],
+       "each on the last one's answer, not the one you have or the one below your level")
+    eq(o.ev("sbo.marksLearning"), None, "done")
+    shown = show()
+    text = "\n".join(shown)
+    assert "Alchemy" not in text and "Yeoman-3" not in text, "a mage's, and one sahuagins can't have, left out\n" + text
+    rune = next(i for i, l in enumerate(shown) if l.startswith("▸ Towne of Rune"))
+    keep = next(i for i, l in enumerate(shown) if l.startswith("▸ Maldra Keep"))
+    assert rune < keep and "2 marks" in shown[rune], "the area with the most first\n" + text
+    assert "area not known yet" not in text, text
+    shown = show("towne of rune")
+    rows = [l for l in shown if l.startswith("  Air") or l.startswith("  Vision")]
+    assert rows[0].startswith("  Air") and "pin ▸" in rows[0], "an area's marks, most practices first\n" + "\n".join(shown)
+    shown = show("malpractice")
+    assert any(l.startswith("  Vitality") for l in shown), "a word in the hint\n" + "\n".join(shown)
+    # interrupted: sbo stop ends it, and the next learn reads only what's left
+    o.lua("sbo.dbx(\"UPDATE game_marks SET info_at = NULL WHERE key = 'vision'\"); sbo.marksShow('learn')")
+    eq(o.ev("PENDING.cmd"), "mark info Vision", "only what's left")
+    o.lua("PENDING = nil; sbo.stopAll()")
+    eq(o.ev("sbo.marksLearning"), None, "sbo stop ends it")
+
+
+@test
 def items_you_cant_use():
     # the page's requirements: another race or class, a set place, too little of an attribute - not for you
     o = Oven()

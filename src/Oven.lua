@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.404"
+M.version = "1.99.405"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -212,6 +212,8 @@ local SCHEMA = {
   "CREATE TABLE IF NOT EXISTS room_xy (room INTEGER PRIMARY KEY, map TEXT, x INTEGER, y INTEGER)",
   -- each level gained (and class change): what it gave, attributes raised, skills improved / learned
   "CREATE TABLE IF NOT EXISTS levels (id INTEGER PRIMARY KEY, t INTEGER, kind TEXT, class TEXT, level INTEGER, total INTEGER, hp INTEGER, sp INTEGER, st INTEGER, pracs INTEGER, attrs TEXT, skills TEXT, learned TEXT, maxes TEXT)",
+  -- 1.99.405: every mark - mark list's row (levels, practices, hint), and mark info once read (where, grants, limits)
+  "CREATE TABLE IF NOT EXISTS game_marks (key TEXT PRIMARY KEY, name TEXT, lo INTEGER, hi INTEGER, pracs TEXT, hint TEXT, areas TEXT, grants TEXT, quest TEXT, limits TEXT, info_at INTEGER, list_at INTEGER)",
 }
 
 local SCHEMA_ADD = {
@@ -3891,6 +3893,7 @@ function M.markPin(name)
   M.quietly("mark info " .. name, "markinfo", function(plain)
     local Mk = plain and M.markParse(plain)
     if not Mk then return M.say("the game didn't describe a mark called '" .. name .. "' (mark list shows them)") end
+    pcall(M.markInfoKeep, Mk)
     M.markPinData(Mk)
   end)
 end
@@ -3923,6 +3926,7 @@ end
 function M.markOffer(plain)
   local Mk = M.markParse(plain)
   if not Mk then return end
+  pcall(M.markInfoKeep, Mk)
   M.lastMarkInfo = Mk
   local pinned = (M.cfg.markPins or {})[markKey(Mk.name)]
   pcall(function()
@@ -35693,10 +35697,15 @@ M.addBlockReader("marks_list", "*", function(b)
     local t = trim(l)
     local name = t:match("^%[(.-)%s*%]%s*%-%s*Levels%s+%d+%s*%-%s*%d+")
     if name and name ~= "" and name ~= "Mark Tutorial Name" then
-      pending = pending or { names = {}, listed = {}, n = 0 }
+      pending = pending or { names = {}, listed = {}, n = 0, rows = {} }
       local key = name:lower()
       pending.listed[key] = true
       if isGreen(b.fg and b.fg[i]) then pending.names[key] = true end
+      local row = M.markListRow(t)
+      if row then pending.rows[#pending.rows + 1] = row; pending.last = row end
+    elseif pending and pending.last and t ~= "" and not t:match("^You have %d+ of") and not t:match("^[<%(].*[>%)]$") then
+      -- (a hint that runs onto the next line: "Gift a pair of couatl wings to a nefarious sibling.")
+      pending.last.hint = trim(pending.last.hint .. " " .. t)
     end
     local have, listed = t:match("^You have (%d+) of the (%d+) listed Marks%.$")
     if have and pending then
@@ -35707,6 +35716,7 @@ M.addBlockReader("marks_list", "*", function(b)
       for _ in pairs(got.listed) do count = count + 1 end
       for _ in pairs(got.names) do n = n + 1 end
       got.n = n
+      pcall(M.markRowsKeep, got.rows or {})
       local kept = M.marksHave()
       if kept and kept.complete then
         -- (score mark has been read: it has them all)
@@ -35719,6 +35729,230 @@ M.addBlockReader("marks_list", "*", function(b)
     elseif have then pending = nil end
   end
 end)
+
+-- sbo marks: the marks you don't have yet that your level allows, by the area they're in. From the game:
+-- mark list's rows ("[Air   ] - Levels 180 - 241        35-50  Return a pair of wings to its rightful owner.") and
+-- mark info's (where it is, what it grants, who can't get it) - read as you type them, or all by sbo marks learn
+function M.markListRow(t)
+  local name, lo, hi, rest = t:match("^%[%s*(.-)%s*%]%s*%-%s*Levels%s+(%d+)%s*%-%s*(%d+)%s*(.-)%s*$")
+  if not name or name == "" then return nil end
+  local pracs, hint = rest:match("^(%d+%-%d+)%s+(.*)$")
+  if not pracs then
+    pracs = rest:match("^(%d+%-%d+)$")
+    hint = pracs and "" or rest
+  end
+  return { name = name, lo = tonumber(lo), hi = tonumber(hi), pracs = pracs, hint = trim(hint) }
+end
+
+function M.markRowsKeep(rows)
+  if #rows == 0 or not M.dbOpen() then return end
+  local at = os.time()
+  for _, r in ipairs(rows) do
+    local key = r.name:lower()
+    if M.dbRow("SELECT key FROM game_marks WHERE key = %s", key) then
+      M.dbx("UPDATE game_marks SET name = %s, lo = %s, hi = %s, pracs = %s, hint = %s, list_at = %s WHERE key = %s",
+        r.name, r.lo, r.hi, r.pracs or "", r.hint, at, key)
+    else
+      M.dbx("INSERT INTO game_marks (key, name, lo, hi, pracs, hint, list_at) VALUES (%s, %s, %s, %s, %s, %s, %s)",
+        key, r.name, r.lo, r.hi, r.pracs or "", r.hint, at)
+    end
+  end
+end
+
+-- mark info, parsed (M.markParse): where, grants, the quest, and the lines that say who can't have it
+function M.markInfoKeep(Mk)
+  if not (Mk and Mk.name) or not M.dbOpen() then return end
+  local key = Mk.name:lower()
+  local areas, limits = {}, {}
+  for _, place in ipairs(Mk.located or {}) do areas[#areas + 1] = (place.area or "") .. "\t" .. (place.plane or "") end
+  for _, line in ipairs(Mk.hint or {}) do
+    if line:match("^Your .- must be ") or line:match("^You must ") then limits[#limits + 1] = line end
+  end
+  for _, line in ipairs(Mk.restrict or {}) do limits[#limits + 1] = line end
+  if not M.dbRow("SELECT key FROM game_marks WHERE key = %s", key) then
+    M.dbx("INSERT INTO game_marks (key, name, lo, hi) VALUES (%s, %s, %s, %s)", key, Mk.name, Mk.lo, Mk.hi)
+  end
+  M.dbx("UPDATE game_marks SET areas = %s, grants = %s, quest = %s, limits = %s, info_at = %s WHERE key = %s",
+    table.concat(areas, "\n"), Mk.grants or "", Mk.quest or "", table.concat(limits, "\n"), os.time(), key)
+end
+
+-- a mark's limit that rules you out: your race or class, from score ("Must not be Gnome.", "Your race must be
+-- something other than gnome to obtain this mark.", "You must currently be a mage to obtain this mark.")
+function M.markRuledOut(limits)
+  local c = M.cfg.char or {}
+  local race, class = (c.race or ""):lower(), (c.class or ""):lower()
+  for line in tostring(limits or ""):gmatch("[^\n]+") do
+    local low = line:lower()
+    local notRace = low:match("your race must be something other than (%a+)")
+    if notRace and race == notRace then return line end
+    local isRace = low:match("your race must be equal to (%a+)")
+    if isRace and race ~= "" and race ~= isRace then return line end
+    local mustClass = low:match("you must currently be an? (%a+) to obtain")
+    if mustClass and class ~= "" and class ~= mustClass then return line end
+    local notWhat = low:match("^must not be (%a+)%.?$")
+    if notWhat and (race == notWhat or class == notWhat) then return line end
+  end
+end
+
+local function topPracs(text) local n = 0 for x in tostring(text or ""):gmatch("%d+") do n = math.max(n, tonumber(x)) end return n end
+local function areasOf(row)
+  local out = {}
+  for line in tostring(row.areas or ""):gmatch("[^\n]+") do
+    local area = line:match("^([^\t]*)")
+    if area and area ~= "" then out[#out + 1] = area end
+  end
+  return out
+end
+local function areaKey(area) return tostring(area or ""):lower():gsub("^the ", "") end
+
+-- the marks you can work on: not had, your total level in range, not ruled out - or why Oven can't tell
+function M.marksOpen()
+  if not M.dbOpen() then return nil, "sbo marks needs Oven's database (oven.db)" end
+  local rows = M.dbRows("SELECT * FROM game_marks WHERE list_at IS NOT NULL")
+  if #rows == 0 then return nil, "Oven hasn't read the game's mark list yet - type mark list once, then sbo marks" end
+  local mine = M.marksHave()
+  if not mine then return nil, "Oven doesn't know which marks you have - type score mark, then sbo marks" end
+  local level = tonumber((M.cfg.char or {}).total)
+  if not level then return nil, "Oven doesn't know your total level - type score, then sbo marks" end
+  local out = {}
+  for _, row in ipairs(rows) do
+    local lo, hi = tonumber(row.lo) or 0, tonumber(row.hi) or 9999
+    if not mine.names[row.key] and level >= lo and level <= hi and not M.markRuledOut(row.limits) then
+      row.top = topPracs(row.pracs ~= "" and row.pracs or row.grants)
+      out[#out + 1] = row
+    end
+  end
+  return out, nil, #rows, mine.n
+end
+
+function M.marksShow(args)
+  args = trim(args or "")
+  if args:lower() == "learn" then return M.marksLearn() end
+  local open, why, listed, had = M.marksOpen()
+  if not open then return say(why) end
+  local width = columns("main")
+  local out = { header("marks", "", width, "marks to work on next") }
+  local byArea, areas, unknown = {}, {}, {}
+  for _, row in ipairs(open) do
+    local where = areasOf(row)
+    if #where == 0 then unknown[#unknown + 1] = row end
+    for _, area in ipairs(where) do
+      local key = areaKey(area)
+      if not byArea[key] then byArea[key] = { area = area, rows = {}, top = 0 }; areas[#areas + 1] = byArea[key] end
+      table.insert(byArea[key].rows, row)
+      byArea[key].top = byArea[key].top + row.top
+    end
+  end
+  local function byPracs(a, b) if a.top ~= b.top then return a.top > b.top end return a.name < b.name end
+  for _, group in ipairs(areas) do table.sort(group.rows, byPracs) end
+  table.sort(unknown, byPracs)
+  local function markRow(row)
+    local nameWidth = 22
+    local pracs = row.pracs ~= "" and row.pracs or "-"
+    local left = "  " .. row.name .. string.rep(" ", math.max(1, nameWidth - ulen(row.name))) .. pracs
+      .. string.rep(" ", math.max(1, 9 - ulen(pracs)))
+    local room = math.max(10, width - ulen(left) - 8)
+    local hint = row.hint or ""
+    if ulen(hint) > room then hint = hint:sub(1, room - 1) .. "…" end
+    return { { C.text, left }, { C.dim, hint }, { C.slot, "  pin ▸", action = function() M.markPin(row.name) end,
+      hint = "put the mark of " .. row.name .. " on the quest panel" } }
+  end
+  local function areaRows(group, showMarks)
+    local here = M.areaNow and M.areaNow()
+    local isHere = here and areaKey(here) == areaKey(group.area)
+    out[#out + 1] = { { isHere and C.plus or C.title, "▸ " .. group.area },
+      { C.dim, string.format("   %d mark%s · %d practices", #group.rows, #group.rows == 1 and "" or "s", group.top) },
+      isHere and { C.plus, "  ◂ you're here" } or { C.slot, "  go ▸", action = function() M.command("go " .. group.area) end,
+        hint = "to " .. group.area },
+      not showMarks and { C.slot, "  list ▸", action = function() M.command("marks " .. group.area) end,
+        hint = "the marks in " .. group.area } or nil }
+    if showMarks then for _, row in ipairs(group.rows) do out[#out + 1] = markRow(row) end end
+  end
+  local filter = args:lower()
+  if filter == "here" then
+    filter = M.areaNow and M.areaNow() and areaKey(M.areaNow()) or ""
+    if filter == "" then return say("sbo marks here: Oven doesn't know which area you're in") end
+  end
+  if filter == "" then
+    -- the areas with the most to do first: each a line, list ▸ for its marks
+    table.sort(areas, function(a, b) if #a.rows ~= #b.rows then return #a.rows > #b.rows end return a.area < b.area end)
+    out[#out + 1] = { { C.dim, string.format("  %d marks you can still get (you have %d of %d) · by area, most first",
+      #open, had or 0, listed) } }
+    for _, group in ipairs(areas) do areaRows(group, false) end
+    if #unknown > 0 then
+      out[#out + 1] = { { C.title, "▸ area not known yet" }, { C.dim, string.format("   %d marks · sbo marks learn reads where they are", #unknown) },
+        { C.slot, "  list ▸", action = function() M.command("marks unknown") end, hint = "the marks Oven hasn't read mark info for" } }
+    end
+  else
+    local shown = 0
+    local exact = byArea[areaKey(filter)]
+    if exact then areaRows(exact, true); shown = #exact.rows
+    elseif filter == "unknown" then
+      for _, row in ipairs(unknown) do out[#out + 1] = markRow(row) end
+      shown = #unknown
+    else
+      -- a word: in a mark's name, hint or area
+      local groups = {}
+      for _, group in ipairs(areas) do
+        local rows = {}
+        for _, row in ipairs(group.rows) do
+          if (row.key .. " " .. (row.hint or "")):lower():find(filter, 1, true) or areaKey(group.area):find(filter, 1, true) then rows[#rows + 1] = row end
+        end
+        if #rows > 0 then groups[#groups + 1] = { area = group.area, rows = rows, top = group.top } end
+      end
+      for _, group in ipairs(groups) do areaRows(group, true); shown = shown + #group.rows end
+      local loose = {}
+      for _, row in ipairs(unknown) do if (row.key .. " " .. (row.hint or "")):lower():find(filter, 1, true) then loose[#loose + 1] = row end end
+      if #loose > 0 then
+        out[#out + 1] = { { C.title, "▸ area not known yet" } }
+        for _, row in ipairs(loose) do out[#out + 1] = markRow(row) end
+        shown = shown + #loose
+      end
+    end
+    if shown == 0 then out[#out + 1] = { { C.dim, "  no mark you can still get matches '" .. args .. "'" } } end
+  end
+  out[#out + 1] = {}
+  out[#out + 1] = { { C.dim, "  from mark list and mark info · sbo marks {area|word|here} · pin ▸ puts it on the quest panel · sbo marks learn: where each one is" } }
+  M.viewOut(out, {})
+end
+
+-- sbo marks learn: mark info for each mark you can still get that Oven hasn't read - one at a time, each when the
+-- last one's answer is in; sbo stop ends it, sbo marks learn carries on where it stopped
+function M.marksLearnFinish(why)
+  local L = M.marksLearning
+  if not L then return end
+  M.marksLearning = nil
+  say(string.format("marks learn: %s · %d read, %d still to read · sbo marks", why, L.done, #L.queue - L.done))
+end
+
+function M.marksLearn()
+  if M.marksLearning then return say("marks learn: already reading - sbo stop ends it") end
+  local open, why = M.marksOpen()
+  if not open then return say(why) end
+  local queue = {}
+  for _, row in ipairs(open) do if not row.info_at then queue[#queue + 1] = row.name end end
+  table.sort(queue)
+  if #queue == 0 then return say("marks learn: Oven has mark info for every mark you can still get · sbo marks") end
+  local L = { queue = queue, done = 0 }
+  M.marksLearning = L
+  say(string.format("marks learn: reading mark info for %d marks, one at a time · sbo stop ends it", #queue))
+  local function step()
+    if M.marksLearning ~= L then return end
+    if L.done >= #queue then return M.marksLearnFinish("done") end
+    if M.fighting() then return M.marksLearnFinish("stopped for the fight - sbo marks learn carries on") end
+    local name = queue[L.done + 1]
+    M.quietly("mark info " .. name, "markinfo", function(lines)
+      if M.marksLearning ~= L then return end
+      local Mk = lines and M.markParse(lines)
+      if not Mk then return M.marksLearnFinish("the game didn't answer mark info " .. name .. " - sbo marks learn carries on") end
+      pcall(M.markInfoKeep, Mk)
+      L.done = L.done + 1
+      if L.done % 50 == 0 and L.done < #queue then say(string.format("marks learn: %d of %d read", L.done, #queue)) end
+      step()
+    end)
+  end
+  step()
+end
 end)() end
 
 M.CMDS = {
@@ -35878,6 +36112,8 @@ M.CMDS = {
         say((Q and Q.name or ("#" .. id)) .. " cleared - Oven reads it anew the next time the game shows it")
       end },
   } },
+  { name = "marks", min = 4, args = "[{area}|{word}|here|learn]", desc = "the marks you can still get, by area (from mark list and mark info); learn: read where each one is",
+    run = function(r) return M.marksShow(r) end },
   { name = "map", desc = "the map panel: find rooms, shops, signposts, bookmarks", run = function() return M.mapPanelShow() end,
     rest = function(r)
       -- the old forms (map on, map panel off, map load…) as before; any other words: find it (sbo map vir)
@@ -36548,6 +36784,7 @@ function M.stopAll()
     report("Planner")
   end
   if M.bj then M.bjFinish("stopped"); stopped = true end
+  if M.marksLearning then M.marksLearnFinish("stopped - sbo marks learn carries on"); stopped = true end
   if M.bossStop() then report("BOSS") end
   if M.buffStop and M.buffStop("Stopped") then stopped = true end
   if M.questShopPending then M.questShopPending = nil; report("QUEST SHOP") end
