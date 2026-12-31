@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.403"
+M.version = "1.99.404"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -35316,7 +35316,11 @@ function M.cookStatus(args)
     out[#out + 1] = { { C.dim, "  look at a cooked " .. recipes[1] .. " to learn which races like it - those NPCs then come first" } }
   end
   for _, section in ipairs(sections) do
-  if section.title then out[#out + 1] = { { section.colour, "  " .. section.title } } end
+  -- (a rule, not an indented line: under the last NPC of the section before, it read as that NPC's)
+  if section.title then
+    local title = "── " .. section.title .. " "
+    out[#out + 1] = { { section.colour, title .. string.rep("─", math.max(3, math.min(width, 60) - ulen(title))) } }
+  end
   local byArea, areas = {}, {}
   for _, n in ipairs(section.npcs) do
     if not byArea[n.area] then byArea[n.area] = {}; areas[#areas + 1] = n.area end

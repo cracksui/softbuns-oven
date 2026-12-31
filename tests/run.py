@@ -10767,6 +10767,7 @@ def cooking_puts_the_npcs_whose_race_likes_the_meal_first():
     assert at("Grundel") < at("no preference"), "Grundel likes it"
     assert "dracon" in shown[at("Flam ")], shown[at("Flam ")]
     assert "race ?" in shown[at("Shroom")], shown[at("Shroom")]
+    assert shown[at("already fed")].startswith("── already fed ──"), "a section is a rule, not a row"
 
 
 @test
