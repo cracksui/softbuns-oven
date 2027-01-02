@@ -10924,6 +10924,53 @@ def cooking_puts_the_npcs_whose_race_likes_the_meal_first():
 
 
 @test
+def area_lists_are_by_map_then_nearest_first():
+    o = Oven()
+    o.lua("""
+      local areas = { ["Towne of Rune"] = 1, ["Templeton"] = 2, ["Renn"] = 3, ["Vir"] = 4, ["Faceblight Forest"] = 5, ["Seelie Castle"] = 6, ["A Hill Giant Refuge"] = 7 }
+      -- (Faceblight Forest: two rooms linked to nothing placed; Hill Giant Refuge: never been in, its door to Rune's street)
+      local roomArea = { [10] = 1, [20] = 2, [30] = 3, [40] = 4, [50] = 5, [51] = 5, [60] = 6, [70] = 7, [71] = 7 }
+      local exits = { [50] = { n = 51 }, [51] = { s = 50 }, [70] = { n = 71 }, [71] = { s = 70, out = 10 } }
+      getAreaTable = function() return areas end
+      getRoomArea = function(r) return roomArea[r] end
+      roomExists = function(r) return roomArea[r] ~= nil end
+      getRoomExits = function(r) return exits[r] or {} end
+      getAreaRooms = function(id) local t = {} for r, a in pairs(roomArea) do if a == id then t[#t+1] = r end end table.sort(t) return t end
+      sbo.dbx("INSERT OR REPLACE INTO room_xy (room, map, x, y) VALUES (10, 'Alyria', 100, 100)")
+      sbo.dbx("INSERT OR REPLACE INTO room_xy (room, map, x, y) VALUES (20, 'Alyria', 900, 100)")
+      sbo.dbx("INSERT OR REPLACE INTO room_xy (room, map, x, y) VALUES (30, 'Sigil Underground', 130, 140)")
+      sbo.dbx("INSERT OR REPLACE INTO room_xy (room, map, x, y) VALUES (40, 'Alyrian Underworld', 400, 100)")
+      sbo.dbx("INSERT OR REPLACE INTO room_xy (room, map, x, y) VALUES (60, 'Faerie Plane', 40, 50)")
+      sbo.mapRoom = 20
+    """)
+    got = o.ev("""(function()
+      local items = { { area = "Towne of Rune" }, { area = "Faceblight Forest", plane = "Sigil Underground" }, { area = "Seelie Castle" },
+        { area = "Renn" }, { area = "Discord" }, { area = "Vir" }, { area = "Templeton" }, { area = "A Hill Giant Refuge" } }
+      local r = {}
+      for _, g in ipairs(sbo.areasByWorld(items)) do
+        local names = {}
+        for _, it in ipairs(g.items) do names[#names + 1] = it.area .. "=" .. tostring(it.distance) end
+        r[#r + 1] = g.title .. ": " .. table.concat(names, ", ")
+      end
+      return table.concat(r, " | ")
+    end)()""")
+    eq(got, "Alyria: Templeton=0, Towne of Rune=800, A Hill Giant Refuge=800 | Alyria Underground: Vir=500"
+       " | Sigil Underground: Renn=771, Faceblight Forest=nil | Faerie Plane: Seelie Castle=nil | where Oven can't place: Discord=nil",
+       "the three maps in order, nearest first (the three share coordinates); another map's distance not told from Alyria")
+    # sbo cook: headed by map, nearest first, with how far
+    o.lua("""sbo.cfg.cookNpcs = { { name = "Flam", area = "Towne of Rune" }, { name = "Grundy", area = "Renn" }, { name = "Faltel", area = "Templeton" } }
+      sbo.columns = function() return 120 end; OUT = {}; sbo.viewOut = function(out) OUT = out end
+      sbo.cookStatus("")""")
+    text = o.ev("""(function() local r={} for _,row in ipairs(OUT) do local s='' for _,seg in ipairs(row) do if type(seg)=='table' then s=s..tostring(seg[2]) end end r[#r+1]=s end return table.concat(r, string.char(10)) end)()""")
+    lines = [l for l in text.split("\n") if l.startswith("═") or l.startswith("▸")]
+    eq(lines[0].startswith("═ Alyria "), True, text)
+    eq(lines[1].startswith("▸ Templeton"), True, text)
+    eq("~800 rooms away" in lines[2] and lines[2].startswith("▸ Towne of Rune"), True, text)
+    eq(lines[3].startswith("═ Sigil Underground"), True, text)
+    eq(lines[4].startswith("▸ Renn") and "~771 rooms away" in lines[4], True, text)
+
+
+@test
 def cooks_go_link_finds_the_npc_by_name_in_its_own_area():
     o = Oven()
     o.lua("""

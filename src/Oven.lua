@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.411"
+M.version = "1.99.412"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -35209,6 +35209,146 @@ function M.npcRace(name)
   return races[low] or races[low:match("^(.-),") or ""]
 end
 
+-- the lists of areas (sbo cook, sbo marks): by the map they're on - Alyria, the Alyrian Underground, the Sigil
+-- Underground, then any other - each nearest you first. Nearest as the crow flies on the world map (the three lie one
+-- above another, same coordinates); an area by the room given (an NPC's), else any room of it Oven has placed
+M.AREA_WORLDS = {
+  { map = "Alyria", title = "Alyria" },
+  { map = "Alyrian Underworld", title = "Alyria Underground" },
+  { map = "Sigil Underground", title = "Sigil Underground" },
+}
+-- a map or plane's name ("Alyrian Underworld", "Lasler Wilderness") as the world map's own name: the longest match
+function M.worldNameOf(name)
+  local low = tostring(name or ""):lower()
+  if low == "" then return nil end
+  local best
+  for _, entry in ipairs(M.WORLD_FILES) do
+    if low:find(entry.match, 1, true) and (not best or #entry.match > #best.match) then best = entry end
+  end
+  return best and best.name or name
+end
+
+-- the map's areas by a name: the same name first ("Rune" isn't every area with Rune in it), else as cook finds them
+function M.areaIdsNamed(name)
+  local ids = {}
+  if not getAreaTable then return ids end
+  local wanted = tostring(name or ""):lower():gsub("^the ", "")
+  for areaName, id in pairs(getAreaTable() or {}) do
+    if areaName:lower():gsub("^oven: ", ""):gsub("^the ", "") == wanted then ids[id] = true end
+  end
+  if next(ids) then return ids end
+  return M.cookAreaIds(tostring(name or ""))
+end
+
+-- where an area is on the world map: { map, x, y } or nil
+local function placed(room)
+  local ok, pos = pcall(M.worldPos, room)
+  -- ("_empty": no map - a place GMCP gave no map for)
+  return ok and pos and pos.map ~= "_empty" and pos or nil
+end
+-- an area none of whose rooms is placed (never been in - Kessarian's Dungeon): the nearest placed room the map's
+-- exits lead to from it
+local function placedNear(start)
+  local seen, queue, head = { [start] = true }, { start }, 1
+  while head <= #queue and head <= 5000 do
+    local room = queue[head]
+    head = head + 1
+    local pos = room ~= start and placed(room)
+    if pos then return pos end
+    local exits = {}
+    local okE, ex = pcall(getRoomExits, room)
+    for _, to in pairs(okE and type(ex) == "table" and ex or {}) do exits[#exits + 1] = to end
+    local okS, special = pcall(getSpecialExitsSwap, room)
+    for _, to in pairs(okS and type(special) == "table" and special or {}) do exits[#exits + 1] = to end
+    for _, to in ipairs(exits) do
+      to = tonumber(to)
+      if to and not seen[to] and roomExists(to) then seen[to] = true; queue[#queue + 1] = to end
+    end
+  end
+  return nil
+end
+function M.areaSpot(name, room)
+  local spot = room and placed(room)
+  if spot then return spot end
+  M.areaSpots = M.areaSpots or {}
+  local key = tostring(name or ""):lower()
+  if M.areaSpots[key] then return M.areaSpots[key] end
+  local found = false
+  local okIds, ids = pcall(M.areaIdsNamed, name)
+  for id in pairs(okIds and ids or {}) do
+    local ok, rooms = pcall(getAreaRooms, id)
+    for _, r in pairs(ok and type(rooms) == "table" and rooms or {}) do
+      -- (one room answers for its area: one not placed itself is placed where its area is)
+      local pos = placed(r) or placedNear(r)
+      if pos then found = { map = pos.map, x = pos.x, y = pos.y } end
+      break
+    end
+    if found then break end
+  end
+  -- (only where it was found is kept: an area not placed yet may be once you've been)
+  if found then M.areaSpots[key] = found end
+  return found or nil
+end
+
+-- items { area, room?, plane? } into groups { title, items } - the maps in M.AREA_WORLDS' order, then the others by
+-- name, then those Oven can't place - each item given .distance (rooms, as the crow flies) when it can be told
+function M.areasByWorld(items)
+  local here = (M.mapRoom and placed(M.mapRoom)) or M.worldHere
+  local stacked = {}
+  for _, key in ipairs(M.WORLD_STACK) do stacked[key] = true end
+  local function layered(map)
+    local low = tostring(map or ""):lower()
+    for key in pairs(stacked) do if low:find(key, 1, true) then return true end end
+    return false
+  end
+  local groups, byMap = {}, {}
+  for index, item in ipairs(items) do
+    local spot = M.areaSpot(item.area, item.room)
+    local map = M.worldNameOf(item.plane) or (spot and spot.map)
+    -- (an area that is the whole map - "Alyria" - has no one spot)
+    if spot and M.worldNameOf(item.area) == M.worldNameOf(spot.map) and tostring(item.area):lower() == tostring(spot.map):lower() then spot = nil end
+    item.order, item.distance = index, nil
+    if spot and here and here.x and (spot.map == here.map or (layered(spot.map) and layered(here.map))) then
+      item.distance = math.floor(math.sqrt((spot.x - here.x) ^ 2 + (spot.y - here.y) ^ 2) + 0.5)
+    end
+    local key = map or ""
+    if not byMap[key] then byMap[key] = { map = map, items = {} }; groups[#groups + 1] = byMap[key] end
+    table.insert(byMap[key].items, item)
+  end
+  local rank = {}
+  for i, world in ipairs(M.AREA_WORLDS) do rank[world.map] = i end
+  for _, group in ipairs(groups) do
+    group.title = group.map and (function()
+      for _, world in ipairs(M.AREA_WORLDS) do if world.map == group.map then return world.title end end
+      return group.map
+    end)() or "where Oven can't place"
+    table.sort(group.items, function(a, b)
+      if (a.distance ~= nil) ~= (b.distance ~= nil) then return a.distance ~= nil end
+      if a.distance and a.distance ~= b.distance then return a.distance < b.distance end
+      return a.order < b.order
+    end)
+  end
+  table.sort(groups, function(a, b)
+    if (a.map == nil) ~= (b.map == nil) then return a.map ~= nil end
+    local ra, rb = rank[a.map] or 99, rank[b.map] or 99
+    if ra ~= rb then return ra < rb end
+    return tostring(a.map) < tostring(b.map)
+  end)
+  return groups
+end
+
+-- a map's heading in those lists
+function M.worldHeading(title, width)
+  local text = "═ " .. title .. " "
+  return { { C.title, text .. string.rep("═", math.max(3, math.min(width, 60) - ulen(text))) } }
+end
+-- before the first of a map's areas Oven can't tell the distance to, after those it can: a line saying so
+function M.worldUnplacedNote(world, index)
+  local item, before = world.items[index], world.items[index - 1]
+  if item.distance or not (before and before.distance) then return nil end
+  return { { C.dim, "  how far not known - not linked to anywhere Oven has placed on your map:" } }
+end
+
 -- where a listed NPC is: the room whose NPC line names them (room_npcs, then room_mobs) in the NPC's own area -
 -- as whole words ("Flam", not "flamboyantly"); the name's own words ("Miller" in "The bartender, Miller, leans…")
 M.COOK_GENERIC_WORDS = { bartender = true, barkeep = true, proprietor = true, hungry = true }
@@ -35328,17 +35468,31 @@ function M.cookStatus(args)
     local title = "── " .. section.title .. " "
     out[#out + 1] = { { section.colour, title .. string.rep("─", math.max(3, math.min(width, 60) - ulen(title))) } }
   end
-  local byArea, areas = {}, {}
+  local byArea, areaItems = {}, {}
   for _, n in ipairs(section.npcs) do
-    if not byArea[n.area] then byArea[n.area] = {}; areas[#areas + 1] = n.area end
+    if not byArea[n.area] then byArea[n.area] = {}; areaItems[#areaItems + 1] = { area = n.area } end
     table.insert(byArea[n.area], n)
   end
-  for _, area in ipairs(areas) do
+  -- (an area placed by where one of its NPCs is)
+  for _, item in ipairs(areaItems) do
+    for _, n in ipairs(byArea[item.area]) do
+      local known = rooms[n.name:lower()]
+      local okRoom, seenRoom = pcall(M.cookNpcRoom, n)
+      item.room = (known and roomExists and roomExists(known.room) and known.room) or (okRoom and seenRoom) or nil
+      if item.room then break end
+    end
+  end
+  for _, world in ipairs(M.areasByWorld(areaItems)) do
+  out[#out + 1] = M.worldHeading(world.title, width)
+  for index, item in ipairs(world.items) do
+    local area = item.area
+    local unplaced = M.worldUnplacedNote(world, index)
+    if unplaced then out[#out + 1] = unplaced end
     -- (no blank line between areas: the whole list fits; the area you're in, in green - as roam's "now")
     local here = tonumber(M.mapRoom)
     local inArea = here and getRoomArea and roomExists and roomExists(here) and M.cookAreaIds(area)[getRoomArea(here)]
     if inArea then out[#out + 1] = { { C.plus, "▸ " .. area }, { C.plus, "  ◂ you're here" } }
-    else out[#out + 1] = { { C.title, "▸ " .. area } } end
+    else out[#out + 1] = { { C.title, "▸ " .. area }, item.distance and { C.dim, string.format("  ~%s rooms away", M.commaNum(item.distance)) } or nil } end
     for _, n in ipairs(byArea[area]) do
       local key = n.name:lower()
       local race = M.npcRace(n.name)
@@ -35363,6 +35517,7 @@ function M.cookStatus(args)
     end
   end
   end
+  end
   local others = {}
   for _, rec in ipairs(recipes) do
     local r = M.dbRow("SELECT COUNT(*) AS n FROM cook_fed WHERE npc = 0 AND recipe = %s", rec)
@@ -35371,7 +35526,7 @@ function M.cookStatus(args)
   end
   out[#out + 1] = {}
   if #others > 0 then out[#out + 1] = { { C.dim, "  others fed (players, other NPCs) - " .. table.concat(others, " · ") } } end
-  out[#out + 1] = { { C.dim, "  from help 2688 · a meal you give counts as fed · sbo cook <recipe>: another recipe's" } }
+  out[#out + 1] = { { C.dim, "  from help 2688 · areas by map, nearest first (as the crow flies) · a meal you give counts as fed · sbo cook <recipe>: another recipe's" } }
   M.viewOut(out, {})
 end
 
@@ -36188,7 +36343,8 @@ function M.marksShow(args)
     for _, place in ipairs(where) do
       local area = place.area
       local key = areaKey(area)
-      if not byArea[key] then byArea[key] = { area = area, rows = {}, top = 0, ready = 0 }; areas[#areas + 1] = byArea[key] end
+      if not byArea[key] then byArea[key] = { area = area, plane = place.plane, rows = {}, top = 0, ready = 0 }; areas[#areas + 1] = byArea[key] end
+      byArea[key].plane = byArea[key].plane or place.plane
       table.insert(byArea[key].rows, row)
       -- (a mark that needs something first - greyed - isn't counted as one to do)
       if not row.needs then byArea[key].top, byArea[key].ready = byArea[key].top + row.top, byArea[key].ready + 1 end
@@ -36227,7 +36383,8 @@ function M.marksShow(args)
           local names = {}
           for _, row in ipairs(group.rows) do if not row.needs then names[#names + 1] = row.name end end
           return names
-        end)(), ", ")) or "", group.top, waiting > 0 and string.format(" · %d need something first", waiting) or "") },
+        end)(), ", ")) or "", group.top, waiting > 0 and string.format(" · %d need something first", waiting) or "")
+        .. (not isHere and group.distance and string.format(" · ~%s rooms away", M.commaNum(group.distance)) or "") },
       isHere and { C.plus, "  ◂ you're here" } or { C.slot, "  go ▸", action = function() M.command("go " .. group.area) end,
         hint = "to " .. group.area },
       not showMarks and { C.slot, "  list ▸", action = function() M.command("marks " .. group.area) end,
@@ -36240,15 +36397,23 @@ function M.marksShow(args)
     if filter == "" then return say("sbo marks here: Oven doesn't know which area you're in") end
   end
   if filter == "" then
-    -- the areas with the most to do first: each a line, list ▸ for its marks
+    -- each area a line (list ▸ for its marks): by map, nearest first - the ones with the most to do first where
+    -- Oven can't tell how far
     table.sort(areas, function(a, b)
       if a.ready ~= b.ready then return a.ready > b.ready end
       if #a.rows ~= #b.rows then return #a.rows > #b.rows end
       return a.area < b.area
     end)
-    out[#out + 1] = { { C.dim, string.format("  %d marks you can still get (you have %d of %d)%s · by area, most first",
+    out[#out + 1] = { { C.dim, string.format("  %d marks you can still get (you have %d of %d)%s · by map, nearest area first",
       #open - greyed, had or 0, listed, greyed > 0 and string.format(" · %d more need something first (grey)", greyed) or "") } }
-    for _, group in ipairs(areas) do areaRows(group, false) end
+    for _, world in ipairs(M.areasByWorld(areas)) do
+      out[#out + 1] = M.worldHeading(world.title, width)
+      for index, group in ipairs(world.items) do
+        local unplaced = M.worldUnplacedNote(world, index)
+        if unplaced then out[#out + 1] = unplaced end
+        areaRows(group, false)
+      end
+    end
     if #unknown > 0 then
       out[#out + 1] = { { C.title, "▸ area not known yet" }, { C.dim, string.format("   %d marks · sbo marks learn reads where they are", #unknown) },
         { C.slot, "  list ▸", action = function() M.command("marks unknown") end, hint = "the marks Oven hasn't read mark info for" } }
@@ -36271,10 +36436,13 @@ function M.marksShow(args)
         if #rows > 0 then
           local ready, top = 0, 0
           for _, row in ipairs(rows) do if not row.needs then ready, top = ready + 1, top + row.top end end
-          groups[#groups + 1] = { area = group.area, rows = rows, top = top, ready = ready }
+          groups[#groups + 1] = { area = group.area, plane = group.plane, rows = rows, top = top, ready = ready }
         end
       end
-      for _, group in ipairs(groups) do areaRows(group, true); shown = shown + #group.rows end
+      for _, world in ipairs(M.areasByWorld(groups)) do
+        out[#out + 1] = M.worldHeading(world.title, width)
+        for _, group in ipairs(world.items) do areaRows(group, true); shown = shown + #group.rows end
+      end
       local loose = {}
       for _, row in ipairs(unknown) do if (row.key .. " " .. (row.hint or "")):lower():find(filter, 1, true) then loose[#loose + 1] = row end end
       if #loose > 0 then
@@ -36286,7 +36454,7 @@ function M.marksShow(args)
     if shown == 0 then out[#out + 1] = { { C.dim, "  no mark you can still get matches '" .. args .. "'" } } end
   end
   out[#out + 1] = {}
-  out[#out + 1] = { { C.dim, "  from mark list and mark info · sbo marks {area|word|here} · pin ▸ puts it on the quest panel · sbo marks learn: where each one is" } }
+  out[#out + 1] = { { C.dim, "  from mark list and mark info · nearest as the crow flies · sbo marks {area|word|here} · pin ▸ puts it on the quest panel · sbo marks learn: where each one is" } }
   M.viewOut(out, {})
 end
 

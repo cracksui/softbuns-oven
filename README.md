@@ -345,9 +345,10 @@ sbo map exits add <from> <to> <command>
 sbo map exits remove <from> <command>
 sbo go resume                replan a stopped route from your current room
 sbo loot corpse              inspect a corpse and take one item at a time; sbo stop cancels
-sbo cook [recipe]            the NPCs from help 2688 that can grant a culinary mark: who has had your index card's meal, with go ▸ to the rest - those whose race likes the meal first (look at the meal, and at each NPC, to learn them)
+sbo cook [recipe]            the NPCs from help 2688 that can grant a culinary mark: who has had your index card's meal, with go ▸ to the rest - those whose race likes the meal first (look at the meal, and at each NPC, to learn them); areas by map (Alyria, Alyria Underground, Sigil Underground, others), nearest first
 sbo marks [area|word|here]   the marks you can still get (not had, your level; left out: ones your race, class or a mark you
-                             have rules out), by area - most marks first; an area or word lists them with pin ▸ (to the quest
+                             have rules out), by area - by map (Alyria, Alyria Underground, Sigil Underground, others), nearest
+                             first, as the crow flies; an area or word lists them with pin ▸ (to the quest
                              panel) and go ▸. Grey: needs something first (alignment, a stat, another mark, a past class), with
                              what. From mark list (type it once) and mark info
 sbo marks learn              reads mark info for every mark you can still get, one after another, so each has its area; sbo stop ends it
