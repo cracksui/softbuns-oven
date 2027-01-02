@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.408"
+M.version = "1.99.409"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -35534,31 +35534,75 @@ function M.hangBest(progress, remaining, failed)
   return best, fitting, weightTotal > 0 and bestCount / weightTotal or 0
 end
 
-function M.hangStart()
+-- "( 4) a game of hangman" and the like in your inventory, added up (the one you hold isn't in it)
+function M.hangCardCount(lines)
+  local count = 0
+  for _, line in ipairs(lines or {}) do
+    local plain = trim(line)
+    local stack, rest = plain:match("^%(%s*(%d+)%)%s*(.*)$")
+    if not stack then rest = plain end
+    if rest:match("^an? game of hangman") then count = count + (tonumber(stack) or 1) end
+  end
+  return count
+end
+
+-- sbo hangman [games]: a game, then the next one when it ends, until the games are played - by default one for each
+-- game of hangman you have (in your inventory, and the one you hold); each start is "hangman start", and when the game
+-- won't start one, "hold hangman" (a new one from your inventory) and start again, once
+function M.hangStart(args)
   if M.hang then return say("hangman: already playing - sbo stop ends it") end
   local lists = M.hangWords()
   local words = 0
   for _, list in pairs(lists.byLength) do words = words + #list end
-  M.hang = { guesses = {}, started = now() }
+  local H = { guesses = {}, started = now(), limit = tonumber((args or ""):match("%d+")), played = 0, won = 0, lost = 0 }
+  M.hang = H
   say(string.format("hangman: playing%s · sbo stop ends it", lists.from
     and string.format(" with %s words from %s", M.commaNum(words), lists.from)
     or " without a word list (put one in your profile as oven_words.txt) - by the words the game has shown you"))
-  M.sendOwn("hangman start", true)
+  M.hangNextGame()
+end
+
+function M.hangNextGame()
+  local H = M.hang
+  if not H then return end
+  if H.limit and H.played >= H.limit then return M.hangFinish("done") end
+  -- (your games of hangman counted before each game: a new one is held from them when the game won't start)
+  M.quietly("inventory", "contents", function(lines)
+    if M.hang ~= H then return end
+    if not lines then return M.hangFinish("Oven couldn't read your inventory - type i, then sbo hangman again") end
+    H.spare = M.hangCardCount(lines)
+    H.guesses, H.rehold = {}, nil
+    H.awaiting = "start"
+    M.sendOwn("hangman start", true)
+  end)
 end
 
 function M.hangFinish(why)
   local H = M.hang
   if not H then return end
   M.hang = nil
-  say("hangman: " .. why)
+  say(string.format("hangman: %s · %d game%s · %d won, %d lost", why, H.played, H.played == 1 and "" or "s", H.won, H.lost))
 end
 
--- the game's answer to "hangman start" / "hangman <letter>", whole (up to its prompt)
+-- the game's answer to "hangman start" / "hangman <letter>" / "hold hangman", whole (up to its prompt)
 M.addBlockReader("hangman", "*", function(b)
   local H = M.hang
   if not H then return end
-  local ours = false
-  for _, c in ipairs(b.cmds or {}) do if trim(c):lower():match("^hangman") then ours = true end end
+  local ours, holding = false, false
+  for _, c in ipairs(b.cmds or {}) do
+    local cmd = trim(c):lower()
+    if cmd:match("^hangman") then ours = true end
+    if cmd == "hold hangman" then holding = true end
+  end
+  if holding and H.awaiting == "hold" then
+    for _, line in ipairs(b.lines or {}) do
+      if line:find("You hold a game of hangman", 1, true) then
+        H.awaiting = "start"
+        return M.sendOwn("hangman start", true)
+      end
+    end
+    return M.hangFinish("couldn't hold a new game of hangman")
+  end
   if not ours then return end
   local progress, failed, remaining, record, lostWord, refused
   for _, line in ipairs(b.lines or {}) do
@@ -35569,16 +35613,32 @@ M.addBlockReader("hangman", "*", function(b)
     remaining = t:match("^Letters remaining:%s*(%l*)") or remaining
     lostWord = t:match("^Sorry, you failed! The word was (%a+)") or lostWord
     record = t:match("^(You have won hangman %d+ times and lost hangman %d+ times%.)") or record
-    if t:match("^You have to be holding") or t:match("^You aren't holding") or t:match("^Huh%?") then refused = t end
+    if t ~= "" and not refused and not t:match("^[<%(].*[>%)]$") then refused = t end
   end
   if record then
     local word = lostWord or progress
     if word and not word:find("_", 1, true) then pcall(M.hangKeep, word) end
-    return M.hangFinish((lostWord and ("lost - the word was " .. lostWord) or ("won - " .. tostring(progress))) .. " · " .. record)
+    H.played = H.played + 1
+    if lostWord then H.lost = H.lost + 1 else H.won = H.won + 1 end
+    say(string.format("hangman: %s · %s", lostWord and ("lost - the word was " .. lostWord) or ("won - " .. tostring(progress)), record))
+    return M.hangNextGame()
   end
   if not remaining then
-    return M.hangFinish("the game didn't answer as Oven expected" .. (refused and (" (" .. refused .. ")") or "") .. " - hold a game of hangman")
+    -- the game wouldn't start one: hold a new one, once
+    if H.awaiting == "start" and (H.spare or 0) > 0 and not H.rehold then
+      H.rehold, H.awaiting = true, "hold"
+      return M.sendOwn("hold hangman", true)
+    end
+    return M.hangFinish("the game didn't start one" .. (refused and (" (" .. refused .. ")") or "")
+      .. ((H.spare or 0) == 0 and " - no game of hangman left in your inventory" or ""))
   end
+  if H.awaiting == "start" and not H.limit then
+    -- (the default, set as the first game starts: one game for each you had - your inventory's, and the one in your
+    -- hand unless the game wanted a new one held)
+    H.limit = (H.spare or 0) + (H.rehold and 0 or 1)
+    say(string.format("hangman: %d game%s to play", H.limit, H.limit == 1 and "" or "s"))
+  end
+  H.awaiting = nil
   local letter, fitting, share = M.hangBest(progress, remaining, failed)
   if not letter then return M.hangFinish("no letters left to guess") end
   H.guesses[#H.guesses + 1] = letter
@@ -36320,8 +36380,8 @@ M.CMDS = {
     run = function(r)
       if (r or ""):lower():match("^%s*list") then return M.roamStatus("dinger", "Sigil Underground") end
       return M.roamCommand("dinger in Sigil Underground" .. ((r or ""):lower():match("all") and " all" or "")) end },
-  { name = "hangman", min = 2, desc = "play the game of hangman you're holding, each guess the letter in the most words that still fit; sbo stop ends it",
-    run = function() return M.hangStart() end },
+  { name = "hangman", min = 2, args = "[{games}]", desc = "play hangman game after game - one for each game of hangman you have (or {games}), each guess the letter in the most words that still fit; sbo stop ends it",
+    run = function(r) return M.hangStart(r) end },
   { name = "blackjack", min = 2, args = "[{hands}]", desc = "give the dealer a voucher and play by basic strategy, hand after hand, until the vouchers run out (or {hands}); sbo stop ends it",
     run = function(r) return M.bjStart(r) end },
   { name = "cook", args = "[{recipe}]", desc = "the NPCs that can grant a culinary mark (help 2688): who's had the meal on your index card, and go ▸ to the rest - those whose race likes the meal (look at it, and at them) first",
