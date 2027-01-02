@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.409"
+M.version = "1.99.410"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -35584,27 +35584,13 @@ function M.hangFinish(why)
   say(string.format("hangman: %s · %d game%s · %d won, %d lost", why, H.played, H.played == 1 and "" or "s", H.won, H.lost))
 end
 
--- the game's answer to "hangman start" / "hangman <letter>" / "hold hangman", whole (up to its prompt)
+-- the game's answers, block by block (up to each prompt). Only the game's own lines count, wherever they come: a line
+-- of something else can arrive first and take the command's block ("A feeling of nausea…"), its answer then in the
+-- next one - those are passed over, not taken for a refusal
 M.addBlockReader("hangman", "*", function(b)
   local H = M.hang
   if not H then return end
-  local ours, holding = false, false
-  for _, c in ipairs(b.cmds or {}) do
-    local cmd = trim(c):lower()
-    if cmd:match("^hangman") then ours = true end
-    if cmd == "hold hangman" then holding = true end
-  end
-  if holding and H.awaiting == "hold" then
-    for _, line in ipairs(b.lines or {}) do
-      if line:find("You hold a game of hangman", 1, true) then
-        H.awaiting = "start"
-        return M.sendOwn("hangman start", true)
-      end
-    end
-    return M.hangFinish("couldn't hold a new game of hangman")
-  end
-  if not ours then return end
-  local progress, failed, remaining, record, lostWord, refused
+  local progress, failed, remaining, record, lostWord, invalid, held, game
   for _, line in ipairs(b.lines or {}) do
     local head = M.promptHead(line)
     local t = trim(head and line:sub(#head + 1) or line)
@@ -35613,7 +35599,18 @@ M.addBlockReader("hangman", "*", function(b)
     remaining = t:match("^Letters remaining:%s*(%l*)") or remaining
     lostWord = t:match("^Sorry, you failed! The word was (%a+)") or lostWord
     record = t:match("^(You have won hangman %d+ times and lost hangman %d+ times%.)") or record
-    if t ~= "" and not refused and not t:match("^[<%(].*[>%)]$") then refused = t end
+    if t:match("^The hangman orders you to guess a letter") or t:match("^There are %d+ occurences? of")
+        or t:match("^Sorry, no '") then game = true end
+    -- ("hangman start" with no game of hangman in your hand)
+    if t:match("^Oops, invalid request%.") then invalid = t end
+    if t:find("You hold a game of hangman", 1, true) then held = true end
+  end
+  if H.awaiting == "hold" then
+    if held then
+      H.awaiting = "start"
+      return M.sendOwn("hangman start", true)
+    end
+    return
   end
   if record then
     local word = lostWord or progress
@@ -35623,15 +35620,17 @@ M.addBlockReader("hangman", "*", function(b)
     say(string.format("hangman: %s · %s", lostWord and ("lost - the word was " .. lostWord) or ("won - " .. tostring(progress)), record))
     return M.hangNextGame()
   end
-  if not remaining then
-    -- the game wouldn't start one: hold a new one, once
-    if H.awaiting == "start" and (H.spare or 0) > 0 and not H.rehold then
+  if invalid and H.awaiting == "start" then
+    -- not holding one (each game uses one up): hold a new one, once
+    if (H.spare or 0) > 0 and not H.rehold then
       H.rehold, H.awaiting = true, "hold"
       return M.sendOwn("hold hangman", true)
     end
-    return M.hangFinish("the game didn't start one" .. (refused and (" (" .. refused .. ")") or "")
+    return M.hangFinish("the game didn't start one (" .. invalid .. ")"
       .. ((H.spare or 0) == 0 and " - no game of hangman left in your inventory" or ""))
   end
+  if not remaining then return end
+  if not (game or progress) then return end
   if H.awaiting == "start" and not H.limit then
     -- (the default, set as the first game starts: one game for each you had - your inventory's, and the one in your
     -- hand unless the game wanted a new one held)

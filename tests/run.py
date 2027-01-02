@@ -10991,19 +10991,27 @@ def hangman_guesses_the_letter_in_the_most_words_that_still_fit():
     eq(o.ev("sent[6]"), "inventory", "the next game")
     inventory(2)
     eq(o.ev("sent[7]"), "hangman start", "")
-    o.block(["You aren't holding a game of hangman."], cmds=["hangman start"])
+    o.block(["Oops, invalid request. Type 'commands' for help, or 'socials'."], cmds=["hangman start"])
     eq(o.ev("sent[8]"), "hold hangman", "a new one held")
     o.block(["You hold a game of hangman in your left hand."], cmds=["hold hangman"])
     eq(o.ev("sent[9]"), "hangman start", "and started")
     o.block(["The hangman orders you to guess a letter!", "Letters remaining:abcdefghijklmnopqrstuvwxyz"], cmds=["hangman start"])
     eq(o.ev("sent[10]"), "hangman e", "")
+    # the record: a line of something else took the guess's block, the answer came in the next one
+    o.block(["", "A feeling of nausea and degeneration washes over you."], cmds=["hangman e"])
+    eq(o.ev("sbo.hang ~= nil"), True, "not taken for a refusal")
+    eq(o.ev("#sent"), 10, "nothing sent yet")
+    o.block(["There are 2 occurences of 'e' in the word."] + figure +
+            ["Progress thus far: _e___e_", "Failed letters: ", "Letters remaining:abcdfghijklmnopqrstuvwxyz"], cmds=[])
+    eq(o.ev("#sent"), 11, "the answer in a block of its own: the next guess")
+    o.lua("table.remove(sent, 11)")
     o.block(["Sorry, no 'a'. That's 5 failed guesses."] + figure +
             ["Progress thus far: _____", "Failed letters: r s i o a ", "Letters remaining:bcdfghjklmnpqtuvwxyz",
              "Sorry, you failed! The word was qwzxv.", "You have won hangman 1 times and lost hangman 2 times."], cmds=["hangman a"])
     assert any("lost - the word was qwzxv" in m for m in o.ev("said").values()), list(o.ev("said").values())
     # the third game: none left in your inventory and the game won't start one - stops, says why
     inventory(0)
-    o.block(["You aren't holding a game of hangman."], cmds=["hangman start"])
+    o.block(["Oops, invalid request. Type 'commands' for help, or 'socials'."], cmds=["hangman start"])
     eq(o.ev("sbo.hang"), None, "stopped")
     assert "no game of hangman left" in o.ev("said[#said]") and "2 games · 1 won, 1 lost" in o.ev("said[#said]"), o.ev("said[#said]")
     eq(o.ev("sbo.dbRow(\"SELECT seen FROM hangman_words WHERE word = 'qwzxv'\").seen"), 1, "the game's word kept")
