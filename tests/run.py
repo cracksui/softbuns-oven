@@ -10578,6 +10578,45 @@ def boat_water_is_learned_from_the_mini_map():
 
 
 @test
+def a_water_colour_the_game_refused_is_left_out_everywhere_until_you_stand_in_it():
+    o = Oven()
+    o.lua("""
+      sbo.cfg.world = { offsets = { ["Sigil Underground"] = 0 } }
+      sbo.worldFileFor = function() return { file = "sigilug.bmp" } end
+      sbo.isWildRoom = function() return true end
+      sbo.worldPos = function(id) return { map = "Sigil Underground", x = id % 2300, y = math.floor(id / 2300) } end
+      local function cell(x, y) return y * 2300 + x end
+      -- the lazy river: cyan shallows you wade (stood in), grey-white water between them; another grey-white
+      -- stretch far down the river, not joined to the first
+      sbo.mmLooks[cell(10, 10)] = "~ 0,255,255"
+      sbo.mmLooks[cell(11, 10)] = "~ 218,218,218"
+      sbo.mmLooks[cell(60, 40)] = "~ 218,218,218"
+      sbo.mmLooks[cell(61, 40)] = "~ 218,218,218"
+      sbo.mmLooks[cell(70, 40)] = "~"
+      sbo.mmLooks[cell(80, 40)] = "~ 0,255,255"
+      sbo.mmLoaded = true
+      sbo.dbx("CREATE TABLE IF NOT EXISTS wild_open (room INTEGER PRIMARY KEY, t INTEGER, stood INTEGER)")
+      sbo.dbx("INSERT INTO wild_open (room, t, stood) VALUES (%s, 1, 1)", cell(10, 10))
+      sbo.rockOpenCells = function() return {}, 0, { [cell(10, 10)] = true } end
+      -- refused: east from the shallows into the grey-white
+      sbo.vesselNote(cell(10, 10), "e")
+      REFUSED, FAR, FAR2 = sbo.vesselSet[cell(11, 10)] == true, sbo.vesselSet[cell(60, 40)] == true, sbo.vesselSet[cell(61, 40)] == true
+      SHALLOW, OTHER_SHALLOW, NO_COLOUR = sbo.vesselSet[cell(10, 10)] == true, sbo.vesselSet[cell(80, 40)] == true, sbo.vesselSet[cell(70, 40)] == true
+      -- newly seen on the mini-map: grey-white west of you at 100,100
+      sbo.mmLookNote("Sigil Underground", 100, 100, { { text = "~@~", cols = { { 218, 218, 218 }, { 0, 255, 255 }, { 0, 255, 255 } } },
+        { text = "   ", cols = {} }, { text = "   ", cols = {} } }, 0, 2300)
+      SEEN = sbo.vesselSet[cell(99, 100)] == true
+    """)
+    assert o.ev("REFUSED"), "the cell the game refused"
+    assert o.ev("FAR") and o.ev("FAR2"), "every cell of the refused colour, though not joined to it"
+    assert not o.ev("SHALLOW") and not o.ev("OTHER_SHALLOW"), "the colour you've stood in stays open"
+    assert not o.ev("NO_COLOUR"), "a '~' drawn without a colour could be either: not judged"
+    assert o.ev("SEEN"), "one seen later on the mini-map, of that colour, is left out too"
+    eq(o.ev("sbo.vesselLooks({ [10 * 2300 + 10] = true, [40 * 2300 + 60] = true }, 0)['~ 218,218,218']"), None,
+       "once you've stood in a cell of the colour it isn't sailing water")
+
+
+@test
 def at_a_signpost_a_run_your_way_beats_walking_on():
     o = Oven()
     o.lua("""

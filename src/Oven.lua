@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.412"
+M.version = "1.99.413"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -19067,6 +19067,7 @@ function M.vesselNote(room, dir)
   pcall(M.dbx, "INSERT OR REPLACE INTO wild_vessel (room, t) VALUES (%s, %s)", target, os.time())
   pcall(M.vesselLookLearn, target)
   M.vesselSet[target - offset] = true
+  pcall(M.vesselLookSpread)
   if e and e.file == M.ROCK_BASE then
     M.worldRouteImages[e.file] = nil
     M.gridBlockedCache = nil
@@ -19099,6 +19100,42 @@ function M.vesselImport()
   end
 end
 M.VESSEL_HEX = { 0, 255, 255 }   -- (Annwn's water: r, g, b)
+-- the mini-map's colours of water that needs a vessel: a water colour the game has refused a step into and you've
+-- never stood in. The game draws the water you walk in and the water you sail both "~" - the colour tells them apart
+-- (the Sigil Underground's lazy river: cyan shallows you wade, grey-white water between them you can't), and one
+-- refusal in a colour is every cell of it: without, each trip was refused a cell further along (2027-01-01)
+function M.vesselLooks(stood, offset)
+  local refused, walked, looks = {}, {}, {}
+  if not offset then return looks end
+  local okR, rows = pcall(function()
+    M.dbx("CREATE TABLE IF NOT EXISTS wild_vessel (room INTEGER PRIMARY KEY, t INTEGER)")
+    return M.dbRows("SELECT room FROM wild_vessel")
+  end)
+  for _, row in ipairs(okR and rows or {}) do
+    local look = M.mmLooks[tonumber(row.room)]
+    -- (a colour only: a "~" drawn without one could be either)
+    if look and look:match("^~ %d") then refused[look] = true end
+  end
+  for cell in pairs(stood or {}) do
+    local look = M.mmLooks[offset + cell]
+    if look then walked[look] = true end
+  end
+  for look in pairs(refused) do if not walked[look] then looks[look] = true end end
+  return looks
+end
+-- those colours' cells, into what Oven's own planning leaves out (M.vesselSet) - after a refusal
+function M.vesselLookSpread()
+  local offset = ((M.cfg.world or {}).offsets or {})["Sigil Underground"]
+  if not offset then return end
+  pcall(M.mmLookLoad)
+  local _, _, stood = M.rockOpenCells("Sigil Underground", 2300, 1500)
+  local looks = M.vesselLooks(stood, offset)
+  M.vesselLookSet = looks
+  for room, look in pairs(M.mmLooks) do
+    local cell = room - offset
+    if looks[look] and not stood[cell] then M.vesselSet[cell] = true end
+  end
+end
 function M.vesselCells(mapName, w, h, rock, rockOff, rockRow, stood)
   local cells, n = {}, 0
   local offset = ((M.cfg.world or {}).offsets or {})[mapName]
@@ -19150,6 +19187,15 @@ function M.vesselCells(mapName, w, h, rock, rockOff, rockRow, stood)
       end
     end
   end
+  -- (and every cell of a colour the game refused and you've never stood in: M.vesselLooks)
+  local looks = M.vesselLooks(stood, offset)
+  M.vesselLookSet = looks
+  if next(looks) then
+    for room, look in pairs(M.mmLooks) do
+      local cell = room - offset
+      if looks[look] and cell >= 0 and cell < w * h and not cells[cell] and not stood[cell] then cells[cell], n = true, n + 1 end
+    end
+  end
   return cells, n
 end
 -- the picture routes are planned on: the map's own, but the Sigil Underground's with its rock painted in
@@ -19194,7 +19240,24 @@ function M.rockOpenNote(room, been)
   -- (open from now on in Oven's own planning; the saved map - the Rust planner's - is rebuilt with it next session)
   M.rockOpenSet = M.rockOpenSet or {}
   if rock then M.rockOpenSet[p.y * img.w + p.x] = true end
-  if been then M.vesselSet[p.y * img.w + p.x] = nil end
+  if been then
+    M.vesselSet[p.y * img.w + p.x] = nil
+    -- (a colour taken for sailing water that you've now stood in: it isn't - its cells open again)
+    local look = M.mmLooks[room]
+    if look and M.vesselLookSet and M.vesselLookSet[look] then
+      M.vesselLookSet[look] = nil
+      local offset = ((M.cfg.world or {}).offsets or {})[p.map]
+      -- (the cells the game itself refused stay left out)
+      local refusedRooms = {}
+      for _, row in ipairs(M.dbRows("SELECT room FROM wild_vessel")) do refusedRooms[tonumber(row.room)] = true end
+      for other, otherLook in pairs(M.mmLooks) do
+        if otherLook == look and offset and not refusedRooms[other] then M.vesselSet[other - offset] = nil end
+      end
+      M.worldRouteImages[e.file] = nil
+      M.gridBlockedCache = nil
+      if M.routeSnapshotChanged then pcall(M.routeSnapshotChanged) end
+    end
+  end
 end
 
 -- fetched from the game's GitHub when first needed (only while you look at the world map)
@@ -20810,7 +20873,8 @@ function M.mmLookNote(map, x, y, rows, offset, w)
             n = n + 1
           end
           local cell = py * w + px
-          if ch == "#" then M.roadSet[cell] = true; M.vesselSet[cell] = nil end
+          if ch == "#" then M.roadSet[cell] = true; M.vesselSet[cell] = nil
+          elseif M.vesselLookSet and M.vesselLookSet[look] and not (px == x and py == y) then M.vesselSet[cell] = true end
         end
       end
     end
