@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.406"
+M.version = "1.99.407"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -35796,6 +35796,119 @@ function M.markRuledOut(limits)
   end
 end
 
+-- the races Oven has seen named by the game: yours, score's race table, the NPCs you've looked at
+local function knownRaces()
+  local races = {}
+  local c = M.cfg.char or {}
+  if c.race then races[c.race:lower()] = true end
+  for race in pairs(M.cfg.raceStats or {}) do races[tostring(race):lower()] = true end
+  for _, race in pairs(M.cfg.npcRaces or {}) do races[tostring(race):lower()] = true end
+  return races
+end
+
+-- your alignment: GMCP char.status, else score's ("211 (+kind)")
+local function alignmentNow()
+  local gmcpAlign = tonumber(((M.gmcpGet and M.gmcpGet("char.status")) or {}).align)
+  if gmcpAlign then return gmcpAlign end
+  return tonumber(tostring((M.cfg.char or {}).planAlignment or ""):match("^%s*(%-?%d+)"))
+end
+
+-- a mark's limits against you: never (a reason: your race, or a mark you have that rules it out - marks aren't lost),
+-- or needs (a reason: something you could still change - alignment, a stat, a mark to get first, a class). What
+-- Oven can't tell (religion, a place, the time, the moons) is neither: the mark stays in the list as it is
+function M.markNeeds(limits)
+  local c = M.cfg.char or {}
+  local race, class = (c.race or ""):lower(), (c.class or ""):lower()
+  local classes = {}
+  for _, cl in ipairs(c.path or {}) do classes[tostring(cl):lower()] = true end
+  if class ~= "" then classes[class] = true end
+  local mine = M.marksHave()
+  local races = knownRaces()
+  local align = alignmentNow()
+  local never, needs = nil, {}
+  local function need(why) needs[#needs + 1] = why end
+  local SIGN = { ["equal to"] = "=", ["something other than"] = "≠", ["less than or equal to"] = "≤",
+    ["greater than or equal to"] = "≥", ["less than"] = "<", ["greater than"] = ">" }
+  local function compare(have, op, n)
+    if op == "equal to" then return have == n
+    elseif op == "something other than" then return have ~= n
+    elseif op == "less than or equal to" then return have <= n
+    elseif op == "greater than or equal to" then return have >= n
+    elseif op == "less than" then return have < n
+    elseif op == "greater than" then return have > n end
+  end
+  local function hasMark(name) return mine and mine.names[name:lower()] end
+  for line in tostring(limits or ""):gmatch("[^\n]+") do
+    local low = trim(line:lower():gsub("%(enforced%)", ""))
+    for sentence in (low .. ". "):gmatch("(.-)%.%s+") do
+      local text = trim(sentence):gsub("%s+", " "):gsub("[%.%s]+$", ""):gsub(" to obtain this mark$", ""):gsub("^your ", "")
+      -- "must not have (the) mark of X" / "must have (the) mark of X"
+      local notMark = text:match("^must not have the mark of (%S+)$") or text:match("^must not have mark of (%S+)$")
+      local wantMark = text:match("^must have the mark of (%S+)$") or text:match("^must have mark of (%S+)$")
+      -- "(your) mark of X must be equal to true|false"
+      local markName, markVal = text:match("^mark of (%S+) must be equal to (%a+)$")
+      if markVal == "false" then notMark = markName elseif markVal == "true" then wantMark = markName end
+      local what, op, val
+      for _, o in ipairs({ "something other than", "less than or equal to", "greater than or equal to", "equal to",
+          "less than", "greater than" }) do
+        if not what then what, val = text:match("^(.-) must be " .. o .. " (.+)$"); if what then op = o end end
+      end
+      local archonAtLeast = text:match("^archon level must be level (%d+) or greater$")
+      if archonAtLeast then what, op, val = "archon level", "greater than or equal to", archonAtLeast end
+      local beWhat = not what and (text:match("^must be an? (.+)$") or text:match("^must be (.+)$"))
+      local notBe = text:match("^must not be (.+)$") or text:match("^cannot be (.+)$")
+      local pastClass = text:match("^must be, or once have been, an? (%a+)$") or text:match("^must be, or have been, an? (%a+)$")
+      if notMark then
+        if hasMark(notMark) then never = never or ("not with the Mark of " .. notMark:gsub("^%l", string.upper)) end
+      elseif wantMark then
+        if mine and mine.complete and not hasMark(wantMark) then need("the Mark of " .. wantMark:gsub("^%l", string.upper) .. " first") end
+      elseif pastClass then
+        if next(classes) and not classes[pastClass] then need("a " .. pastClass .. " in your past") end
+      elseif what == "race" then
+        if race ~= "" and not compare(race, op, val) then never = never or line end
+      elseif what == "class" then
+        -- (any class you have been, as items' "Requires class equal to" are read)
+        if next(classes) and op == "equal to" and not classes[val] then need("a " .. val .. " in your past") end
+        if next(classes) and op == "something other than" and classes[val] then never = never or line end
+      elseif what == "alignment" then
+        local n = tonumber(val)
+        if align and n and not compare(align, op, n) then need("alignment " .. SIGN[op] .. " " .. val) end
+      elseif what == "archon level" then
+        local n, have = tonumber(val), class == "archon" and tonumber(c.level) or nil
+        if n and have and have < n then need("archon level " .. n) end
+      elseif what and ((c.stats or {})[what]) then
+        local n, have = tonumber(val), tonumber(c.stats[what].cur)
+        if n and have and not compare(have, op, n) then need(what .. " " .. SIGN[op] .. " " .. val) end
+      elseif notBe then
+        for word in (notBe .. " or "):gmatch("(.-) or ") do
+          word = trim(word)
+          if races[word] and word == race then never = never or line end
+          if word == "evil" or word == "evilly aligned" then
+            -- (evil is below 0 at least: how far below, the game doesn't say)
+            if align and align < 0 then need("not evil") end
+          end
+        end
+      elseif beWhat then
+        -- "must be drow", "must be fey or sidhe", "must be positively aligned", "must be evil"
+        local anyRace, raceOk = false, false
+        for word in (beWhat .. " or "):gmatch("(.-) or ") do
+          word = trim(word)
+          if races[word] then anyRace = true; raceOk = raceOk or word == race end
+        end
+        if anyRace and race ~= "" and not raceOk and not beWhat:find("align", 1, true) then never = never or line
+        elseif align and (beWhat == "positively aligned") and align <= 0 then need("positive alignment")
+        elseif align and (beWhat == "of negative alignment" or beWhat == "evil" or beWhat == "evilly aligned") and align >= 0 then
+          need("evil alignment")
+        end
+      end
+    end
+  end
+  -- (the older checks: "you must currently be a mage to obtain this mark" - your class now)
+  local old = M.markRuledOut(limits)
+  if old and not never then never = old end
+  return never, #needs > 0 and table.concat(needs, " · ") or nil
+end
+
 local function topPracs(text) local n = 0 for x in tostring(text or ""):gmatch("%d+") do n = math.max(n, tonumber(x)) end return n end
 -- a mark's places: { area, plane } (no plane when the game gives none: "* Located in 'Discord'" - rows kept by
 -- 1.99.405 still have the quotes round such a name)
@@ -35822,9 +35935,13 @@ function M.marksOpen()
   local out = {}
   for _, row in ipairs(rows) do
     local lo, hi = tonumber(row.lo) or 0, tonumber(row.hi) or 9999
-    if not mine.names[row.key] and level >= lo and level <= hi and not M.markRuledOut(row.limits) then
-      row.top = topPracs(row.pracs ~= "" and row.pracs or row.grants)
-      out[#out + 1] = row
+    if not mine.names[row.key] and level >= lo and level <= hi then
+      local never, needs = M.markNeeds(row.limits)
+      if not never then
+        row.top = topPracs(row.pracs ~= "" and row.pracs or row.grants)
+        row.needs = needs
+        out[#out + 1] = row
+      end
     end
   end
   return out, nil, #rows, mine.n
@@ -35844,12 +35961,20 @@ function M.marksShow(args)
     for _, place in ipairs(where) do
       local area = place.area
       local key = areaKey(area)
-      if not byArea[key] then byArea[key] = { area = area, rows = {}, top = 0 }; areas[#areas + 1] = byArea[key] end
+      if not byArea[key] then byArea[key] = { area = area, rows = {}, top = 0, ready = 0 }; areas[#areas + 1] = byArea[key] end
       table.insert(byArea[key].rows, row)
-      byArea[key].top = byArea[key].top + row.top
+      -- (a mark that needs something first - greyed - isn't counted as one to do)
+      if not row.needs then byArea[key].top, byArea[key].ready = byArea[key].top + row.top, byArea[key].ready + 1 end
     end
   end
-  local function byPracs(a, b) if a.top ~= b.top then return a.top > b.top end return a.name < b.name end
+  local greyed = 0
+  for _, row in ipairs(open) do if row.needs then greyed = greyed + 1 end end
+  -- (the ones you can get now first, then the greyed; each most practices first)
+  local function byPracs(a, b)
+    if (a.needs == nil) ~= (b.needs == nil) then return a.needs == nil end
+    if a.top ~= b.top then return a.top > b.top end
+    return a.name < b.name
+  end
   for _, group in ipairs(areas) do table.sort(group.rows, byPracs) end
   table.sort(unknown, byPracs)
   local function markRow(row)
@@ -35858,22 +35983,24 @@ function M.marksShow(args)
     local left = "  " .. row.name .. string.rep(" ", math.max(1, nameWidth - ulen(row.name))) .. pracs
       .. string.rep(" ", math.max(1, 9 - ulen(pracs)))
     local room = math.max(10, width - ulen(left) - 8)
-    local hint = row.hint or ""
+    -- (greyed: what it needs first in place of the hint)
+    local hint = row.needs and ("needs " .. row.needs) or row.hint or ""
     if ulen(hint) > room then hint = hint:sub(1, room - 1) .. "…" end
-    return { { C.text, left }, { C.dim, hint }, { C.slot, "  pin ▸", action = function() M.markPin(row.name) end,
+    return { { row.needs and C.dim or C.text, left }, { row.needs and C.flag or C.dim, hint }, { C.slot, "  pin ▸", action = function() M.markPin(row.name) end,
       hint = "put the mark of " .. row.name .. " on the quest panel" } }
   end
   local function areaRows(group, showMarks)
     local here = M.areaNow and M.areaNow()
     local isHere = here and areaKey(here) == areaKey(group.area)
-    out[#out + 1] = { { isHere and C.plus or C.title, "▸ " .. group.area },
-      { C.dim, string.format("   %d mark%s%s · %d practices", #group.rows, #group.rows == 1 and "" or "s",
+    local waiting = #group.rows - group.ready
+    out[#out + 1] = { { isHere and C.plus or (group.ready == 0 and C.dim) or C.title, "▸ " .. group.area },
+      { C.dim, string.format("   %d mark%s%s · %d practices%s", group.ready, group.ready == 1 and "" or "s",
         -- (a few: their names, so an area isn't taken for a mark of the same name - "Discord" holds Documentation)
-        (not showMarks and #group.rows <= 3) and (": " .. table.concat((function()
+        (not showMarks and group.ready > 0 and group.ready <= 3) and (": " .. table.concat((function()
           local names = {}
-          for _, row in ipairs(group.rows) do names[#names + 1] = row.name end
+          for _, row in ipairs(group.rows) do if not row.needs then names[#names + 1] = row.name end end
           return names
-        end)(), ", ")) or "", group.top) },
+        end)(), ", ")) or "", group.top, waiting > 0 and string.format(" · %d need something first", waiting) or "") },
       isHere and { C.plus, "  ◂ you're here" } or { C.slot, "  go ▸", action = function() M.command("go " .. group.area) end,
         hint = "to " .. group.area },
       not showMarks and { C.slot, "  list ▸", action = function() M.command("marks " .. group.area) end,
@@ -35887,9 +36014,13 @@ function M.marksShow(args)
   end
   if filter == "" then
     -- the areas with the most to do first: each a line, list ▸ for its marks
-    table.sort(areas, function(a, b) if #a.rows ~= #b.rows then return #a.rows > #b.rows end return a.area < b.area end)
-    out[#out + 1] = { { C.dim, string.format("  %d marks you can still get (you have %d of %d) · by area, most first",
-      #open, had or 0, listed) } }
+    table.sort(areas, function(a, b)
+      if a.ready ~= b.ready then return a.ready > b.ready end
+      if #a.rows ~= #b.rows then return #a.rows > #b.rows end
+      return a.area < b.area
+    end)
+    out[#out + 1] = { { C.dim, string.format("  %d marks you can still get (you have %d of %d)%s · by area, most first",
+      #open - greyed, had or 0, listed, greyed > 0 and string.format(" · %d more need something first (grey)", greyed) or "") } }
     for _, group in ipairs(areas) do areaRows(group, false) end
     if #unknown > 0 then
       out[#out + 1] = { { C.title, "▸ area not known yet" }, { C.dim, string.format("   %d marks · sbo marks learn reads where they are", #unknown) },
@@ -35910,7 +36041,11 @@ function M.marksShow(args)
         for _, row in ipairs(group.rows) do
           if (row.key .. " " .. (row.hint or "")):lower():find(filter, 1, true) or areaKey(group.area):find(filter, 1, true) then rows[#rows + 1] = row end
         end
-        if #rows > 0 then groups[#groups + 1] = { area = group.area, rows = rows, top = group.top } end
+        if #rows > 0 then
+          local ready, top = 0, 0
+          for _, row in ipairs(rows) do if not row.needs then ready, top = ready + 1, top + row.top end end
+          groups[#groups + 1] = { area = group.area, rows = rows, top = top, ready = ready }
+        end
       end
       for _, group in ipairs(groups) do areaRows(group, true); shown = shown + #group.rows end
       local loose = {}

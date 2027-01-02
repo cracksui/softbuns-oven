@@ -8886,6 +8886,76 @@ def marks_to_work_on_next_by_area():
 
 
 @test
+def marks_you_cant_get_are_left_out_and_ones_that_need_something_first_greyed():
+    # the real limits mark info gives: your race or a mark you have rules one out for good (left out); alignment, a
+    # stat, a mark to get first, a past class, archon level are things you could change (greyed, with what)
+    o = Oven()
+    o.lua("""sbo.characterName = "Softbuns"
+      sbo.cfg.char = { race = "sahuagin", class = "archon", level = 84, total = 241, planAlignment = "211 (+kind)",
+        path = { "monk", "barbarian", "rogue", "knave" }, stats = { courage = { cur = 21, max = 18 }, wisdom = { cur = 21, max = 18 } } }
+      sbo.cfg.raceStats = { drow = {}, sidhe = {}, sahuagin = {} }
+      sbo.cfg.npcRaces = { Flam = "dracon" }
+      sbo.cfg.marksHave = { Softbuns = { names = { courage = true, cruelty = true, fear = true }, n = 3, complete = true } }""")
+    def needs(limits):
+        never, need = o.lua("local a, b = sbo.markNeeds(%r) return a, b" % limits)
+        return ("never" if never else None), need
+    cases = {
+      "Must be a Sidhe.": ("never", None),
+      "Must be Drow.": ("never", None),
+      "Must be Dracon.": ("never", None),                              # a race learnt from an NPC you looked at
+      "Must be fey or sidhe.": ("never", None),
+      "Cannot be Fey.  Cannot be Sidhe": (None, None),
+      "Must not be Sahuagin.": ("never", None),
+      "Your race must be something other than gnome to obtain this mark. (Enforced)": (None, None),
+      "Must not have the Mark of Cruelty.": ("never", None),           # a mark you have: never lost
+      "Must not have Mark of Barrier.": (None, None),
+      "Your Mark of Fear must be equal to False to obtain this mark. (Enforced)": ("never", None),
+      "Must have Mark of Fear.": (None, None),
+      "Must have Mark of Kindness.": (None, "the Mark of Kindness first"),
+      "Alignment must be equal to -1000.  Must have Mark of Chaos.": (None, "alignment = -1000 · the Mark of Chaos first"),
+      "Your alignment must be greater than or equal to 350 to obtain this mark. (Enforced)": (None, "alignment ≥ 350"),
+      "Must be positively aligned.": (None, None),
+      "Must be evil.": (None, "evil alignment"),
+      "Must be of negative alignment.": (None, "evil alignment"),
+      "Cannot be evilly aligned.": (None, None),
+      "Your courage must be less than or equal to 18 to obtain this mark. (Enforced)": (None, "courage ≤ 18"),
+      "Wisdom must be greater than 18.": (None, None),
+      "Must be, or once have been, a barbarian.": (None, None),
+      "Must be, or have been, a Valkyrie.": (None, "a valkyrie in your past"),
+      "Your class must be equal to knave to obtain this mark.": (None, None),   # a class you've been
+      "Your archon level must be greater than or equal to 90.": (None, "archon level 90"),
+      "Your archon level must be level 70 or greater.": (None, None),
+      "Must currently be a mage, hero or archon.": (None, None),
+      # what Oven can't tell stays as it is
+      "Must be neutrally aligned.": (None, None), "Must be daytime.": (None, None),
+      "Your religion must be equal to Death, the Releaser of Life and Ender of All Things to obtain this mark.": (None, None),
+      "Both Moons must be Full. Must have the Mark of Passion.": (None, "the Mark of Passion first"),
+    }
+    for limits, want in cases.items(): eq(needs(limits), want, limits)
+    # in sbo marks: the one you can't get isn't there, the one that needs something is grey, after the rest, not counted
+    o.lua("""SHOWN = {} COLOURS = {}
+      sbo.viewOut = function(out) SHOWN = {} for _, row in ipairs(out) do local t = {} for _, seg in ipairs(row) do t[#t+1] = tostring(seg[2]) end SHOWN[#SHOWN+1] = table.concat(t); COLOURS[#SHOWN] = row[1] and row[1][1] end end
+      sbo.dbOpen()
+      for _, m in ipairs({ { "vicarship", "Vicarship", "Your alignment must be greater than or equal to 350 to obtain this mark. (Enforced)", "90-90" },
+          { "anguish", "Anguish", "Must be a Sidhe.", "80-80" }, { "vision", "Vision", "", "10-10" } }) do
+        sbo.dbx("INSERT INTO game_marks (key, name, lo, hi, pracs, hint, areas, limits, list_at) VALUES (%s, %s, 1, 241, %s, 'a hint', %s, %s, 1)",
+          m[1], m[2], m[4], "Towne of Rune" .. string.char(9) .. "Alyria", m[3])
+      end
+      sbo.marksShow("")""")
+    shown = list(o.ev("SHOWN").values())
+    text = "\n".join(shown)
+    assert "1 marks you can still get (you have 3 of 3) · 1 more need something first (grey)" in text, text
+    rune = next(l for l in shown if l.startswith("▸ Towne of Rune"))
+    assert "1 mark: Vision · 10 practices · 1 need something first" in rune, rune
+    o.lua("sbo.marksShow('towne of rune')")
+    shown = list(o.ev("SHOWN").values())
+    rows = [i for i, l in enumerate(shown, 1) if l.startswith("  Vision") or l.startswith("  Vicarship") or l.startswith("  Anguish")]
+    eq([shown[i - 1].split()[0] for i in rows], ["Vision", "Vicarship"], "the one you can't get left out; the greyed last")
+    assert "needs alignment ≥ 350" in shown[rows[1] - 1], shown[rows[1] - 1]
+    assert o.ev("COLOURS[%d]" % rows[1]) != o.ev("COLOURS[%d]" % rows[0]), "greyed: not the colour of the one you can get"
+
+
+@test
 def items_you_cant_use():
     # the page's requirements: another race or class, a set place, too little of an attribute - not for you
     o = Oven()

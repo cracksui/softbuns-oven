@@ -346,9 +346,10 @@ sbo map exits remove <from> <command>
 sbo go resume                replan a stopped route from your current room
 sbo loot corpse              inspect a corpse and take one item at a time; sbo stop cancels
 sbo cook [recipe]            the NPCs from help 2688 that can grant a culinary mark: who has had your index card's meal, with go ▸ to the rest - those whose race likes the meal first (look at the meal, and at each NPC, to learn them)
-sbo marks [area|word|here]   the marks you can still get (not had, your level, not ruled out for your race or class), by area -
-                             most marks first; an area or word lists them with pin ▸ (to the quest panel) and go ▸. From mark list
-                             (type it once) and mark info
+sbo marks [area|word|here]   the marks you can still get (not had, your level; left out: ones your race, class or a mark you
+                             have rules out), by area - most marks first; an area or word lists them with pin ▸ (to the quest
+                             panel) and go ▸. Grey: needs something first (alignment, a stat, another mark, a past class), with
+                             what. From mark list (type it once) and mark info
 sbo marks learn              reads mark info for every mark you can still get, one after another, so each has its area; sbo stop ends it
 sbo blackjack [hands]        give the dealer a voucher and play each hand by basic strategy until the vouchers run out; sbo stop ends it
 sbo limbo                    find down and say yes to the hermit; keeps searching until you leave Limbo
