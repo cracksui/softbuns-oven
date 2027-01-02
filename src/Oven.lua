@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.405"
+M.version = "1.99.406"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -3875,8 +3875,10 @@ function M.markParse(lines)
     elseif inRestr then Mk.restrict[#Mk.restrict + 1] = t
     elseif t:match("^Grants ") then Mk.grants = t
     elseif t:match("^%* Located in ") then
+      -- ("* Located in 'Maldra Keep', Alyria"; or no plane: "* Located in 'Discord'", "* Located in 'Alyria'")
       local area, where = t:match("^%* Located in '(.-)',%s*(.-)%s*$")
-      Mk.located[#Mk.located + 1] = { area = area or t:gsub("^%* Located in ", ""), plane = where }
+      if not area then area = t:match("^%* Located in '(.-)'%s*$") end
+      Mk.located[#Mk.located + 1] = { area = area or (t:gsub("^%* Located in ", "")), plane = where ~= "" and where or nil }
     elseif t:match("^%* Granted by quest #%d+") then Mk.quest = t:match("#(%d+)")
     elseif t:match("^%* ") then Mk.hint[#Mk.hint + 1] = t:gsub("^%* ", "")
     else Mk.hint[#Mk.hint + 1] = t end
@@ -35795,11 +35797,14 @@ function M.markRuledOut(limits)
 end
 
 local function topPracs(text) local n = 0 for x in tostring(text or ""):gmatch("%d+") do n = math.max(n, tonumber(x)) end return n end
+-- a mark's places: { area, plane } (no plane when the game gives none: "* Located in 'Discord'" - rows kept by
+-- 1.99.405 still have the quotes round such a name)
 local function areasOf(row)
   local out = {}
   for line in tostring(row.areas or ""):gmatch("[^\n]+") do
-    local area = line:match("^([^\t]*)")
-    if area and area ~= "" then out[#out + 1] = area end
+    local area, plane = line:match("^([^\t]*)\t?(.*)$")
+    area = area and area:gsub("^'(.*)'$", "%1")
+    if area and area ~= "" then out[#out + 1] = { area = area, plane = plane ~= "" and plane or nil } end
   end
   return out
 end
@@ -35836,7 +35841,8 @@ function M.marksShow(args)
   for _, row in ipairs(open) do
     local where = areasOf(row)
     if #where == 0 then unknown[#unknown + 1] = row end
-    for _, area in ipairs(where) do
+    for _, place in ipairs(where) do
+      local area = place.area
       local key = areaKey(area)
       if not byArea[key] then byArea[key] = { area = area, rows = {}, top = 0 }; areas[#areas + 1] = byArea[key] end
       table.insert(byArea[key].rows, row)
@@ -35861,7 +35867,13 @@ function M.marksShow(args)
     local here = M.areaNow and M.areaNow()
     local isHere = here and areaKey(here) == areaKey(group.area)
     out[#out + 1] = { { isHere and C.plus or C.title, "▸ " .. group.area },
-      { C.dim, string.format("   %d mark%s · %d practices", #group.rows, #group.rows == 1 and "" or "s", group.top) },
+      { C.dim, string.format("   %d mark%s%s · %d practices", #group.rows, #group.rows == 1 and "" or "s",
+        -- (a few: their names, so an area isn't taken for a mark of the same name - "Discord" holds Documentation)
+        (not showMarks and #group.rows <= 3) and (": " .. table.concat((function()
+          local names = {}
+          for _, row in ipairs(group.rows) do names[#names + 1] = row.name end
+          return names
+        end)(), ", ")) or "", group.top) },
       isHere and { C.plus, "  ◂ you're here" } or { C.slot, "  go ▸", action = function() M.command("go " .. group.area) end,
         hint = "to " .. group.area },
       not showMarks and { C.slot, "  list ▸", action = function() M.command("marks " .. group.area) end,

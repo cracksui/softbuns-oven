@@ -8873,6 +8873,15 @@ def marks_to_work_on_next_by_area():
     o.lua("sbo.dbx(\"UPDATE game_marks SET info_at = NULL WHERE key = 'vision'\"); sbo.marksShow('learn')")
     eq(o.ev("PENDING.cmd"), "mark info Vision", "only what's left")
     o.lua("PENDING = nil; sbo.stopAll()")
+    # a place the game gives no plane for ("* Located in 'Discord'" - not the Mark of Discord): its name without the
+    # quotes; a row kept by 1.99.405 with the quotes still in reads the same
+    Mk = o.lua("return sbo.markParse({\"[Documentation             ] - Levels   1 - 250\", \"  * Located in 'Discord'\"})")
+    eq((Mk.located[1].area, Mk.located[1].plane), ("Discord", None), "the name, no plane")
+    o.lua("sbo.dbx(\"UPDATE game_marks SET areas = '''Discord''' || char(9), info_at = 1 WHERE key = 'vision'\")")
+    shown = show()
+    line = next((l for l in shown if "Discord" in l), "")
+    assert line.startswith("▸ Discord ") and "1 mark: Vision" in line and "'" not in line and "go ▸" in line, "\n".join(shown)
+    assert any(l.startswith("▸ Towne of Rune") and "go ▸" in l for l in shown), "\n".join(shown)
     eq(o.ev("sbo.marksLearning"), None, "sbo stop ends it")
 
 
