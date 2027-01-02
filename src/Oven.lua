@@ -15,7 +15,7 @@ sbo = sbo or oven or {}
 oven = sbo           -- old name, kept so older links/commands still work
 local M = sbo
 
-M.version = "1.99.407"
+M.version = "1.99.408"
 M.settingsFile = getMudletHomeDir() .. "/oven_settings.lua"
 M.samplesFile  = getMudletHomeDir() .. "/oven_samples.txt"
 
@@ -213,6 +213,7 @@ local SCHEMA = {
   -- each level gained (and class change): what it gave, attributes raised, skills improved / learned
   "CREATE TABLE IF NOT EXISTS levels (id INTEGER PRIMARY KEY, t INTEGER, kind TEXT, class TEXT, level INTEGER, total INTEGER, hp INTEGER, sp INTEGER, st INTEGER, pracs INTEGER, attrs TEXT, skills TEXT, learned TEXT, maxes TEXT)",
   -- 1.99.405: every mark - mark list's row (levels, practices, hint), and mark info once read (where, grants, limits)
+  "CREATE TABLE IF NOT EXISTS hangman_words (word TEXT PRIMARY KEY, seen INTEGER, at INTEGER)",
   "CREATE TABLE IF NOT EXISTS game_marks (key TEXT PRIMARY KEY, name TEXT, lo INTEGER, hi INTEGER, pracs TEXT, hint TEXT, areas TEXT, grants TEXT, quest TEXT, limits TEXT, info_at INTEGER, list_at INTEGER)",
 }
 
@@ -35420,6 +35421,173 @@ function M.bjTotalAgrees(cards, gameTotal)
   return gameTotal == (M.bjTotal(cards)) or gameTotal == hard
 end
 
+-- sbo hangman: a game of hangman (the item, held) played to the end - "hangman start", then "hangman <letter>", each
+-- guess on the game's answer to the last one. The letter guessed is the one in the most words that still fit (the
+-- length, the letters found where they are, none of the failed ones); the words from a word list on this computer
+-- and every word the game has shown you (kept - the game's own words count for more)
+local HANG_LISTS = { "/usr/share/dict/words", "/usr/dict/words" }
+function M.hangWords()
+  if M.hangList then return M.hangList end
+  local byLength, from = {}, nil
+  local paths = { getMudletHomeDir() .. "/oven_words.txt" }
+  for _, path in ipairs(HANG_LISTS) do paths[#paths + 1] = path end
+  for _, path in ipairs(paths) do
+    local file = io.open(path, "r")
+    if file then
+      for line in file:lines() do
+        local word = trim(line)
+        -- (plain lowercase words: not names, not "don't")
+        if word:match("^%l+$") then
+          local list = byLength[#word] or {}
+          byLength[#word] = list
+          list[#list + 1] = word
+        end
+      end
+      file:close()
+      from = path
+      break
+    end
+  end
+  M.hangList = { byLength = byLength, from = from }
+  return M.hangList
+end
+
+function M.hangLearned()
+  local learned = {}
+  if M.dbOpen() then
+    for _, row in ipairs(M.dbRows("SELECT word FROM hangman_words")) do learned[row.word] = true end
+  end
+  return learned
+end
+
+function M.hangKeep(word)
+  word = tostring(word or ""):lower()
+  if not word:match("^%l+$") or not M.dbOpen() then return end
+  local known = M.dbRow("SELECT seen FROM hangman_words WHERE word = %s", word)
+  if known then M.dbx("UPDATE hangman_words SET seen = %s, at = %s WHERE word = %s", (tonumber(known.seen) or 0) + 1, os.time(), word)
+  else M.dbx("INSERT INTO hangman_words (word, seen, at) VALUES (%s, 1, %s)", word, os.time()) end
+end
+
+-- the best next letter: progress ("e____", or nil before the first answer - the length not shown yet), the letters
+-- still allowed ("Letters remaining:"), the failed ones. Returns the letter, how many words fit, in how many it is
+function M.hangBest(progress, remaining, failed)
+  local lists = M.hangWords()
+  local learned = M.hangLearned()
+  local allowed = {}
+  for letter in tostring(remaining or ""):gmatch("%l") do allowed[letter] = true end
+  local bad = {}
+  for letter in tostring(failed or ""):gmatch("%l") do bad[letter] = true end
+  local shown = {}
+  if progress then for letter in progress:gmatch("%l") do shown[letter] = true end end
+  local function fits(word)
+    if not progress then return true end
+    if #word ~= #progress then return false end
+    for i = 1, #word do
+      local want, have = progress:sub(i, i), word:sub(i, i)
+      if want == "_" then
+        -- (a blank is none of the letters found - the game shows every place a letter is - nor a failed one)
+        if shown[have] or bad[have] then return false end
+      elseif want ~= have then return false end
+    end
+    return true
+  end
+  local counts, fitting, weightTotal = {}, 0, 0
+  local seen = {}
+  local function count(word, weight)
+    if seen[word] or not fits(word) then return end
+    seen[word] = true
+    fitting = fitting + 1
+    weightTotal = weightTotal + weight
+    local inWord = {}
+    for letter in word:gmatch("%l") do
+      if allowed[letter] and not inWord[letter] then
+        inWord[letter] = true
+        counts[letter] = (counts[letter] or 0) + weight
+      end
+    end
+  end
+  -- (the game's own words weigh as much as a hundred from the list)
+  for word in pairs(learned) do count(word, 100) end
+  if progress then
+    for _, word in ipairs(lists.byLength[#progress] or {}) do count(word, 1) end
+  else
+    for _, list in pairs(lists.byLength) do for _, word in ipairs(list) do count(word, 1) end end
+  end
+  local best, bestCount = nil, -1
+  for letter in pairs(allowed) do
+    local n = counts[letter] or 0
+    if n > bestCount or (n == bestCount and best and letter < best) then best, bestCount = letter, n end
+  end
+  if bestCount <= 0 then
+    -- (no word fits: the letters of the words that long, then any allowed letter)
+    local freq = {}
+    for _, word in ipairs(progress and lists.byLength[#progress] or {}) do
+      for letter in word:gmatch("%l") do if allowed[letter] then freq[letter] = (freq[letter] or 0) + 1 end end
+    end
+    best, bestCount = nil, -1
+    for letter in pairs(allowed) do
+      local n = freq[letter] or 0
+      if n > bestCount or (n == bestCount and best and letter < best) then best, bestCount = letter, n end
+    end
+    return best, 0, 0
+  end
+  return best, fitting, weightTotal > 0 and bestCount / weightTotal or 0
+end
+
+function M.hangStart()
+  if M.hang then return say("hangman: already playing - sbo stop ends it") end
+  local lists = M.hangWords()
+  local words = 0
+  for _, list in pairs(lists.byLength) do words = words + #list end
+  M.hang = { guesses = {}, started = now() }
+  say(string.format("hangman: playing%s · sbo stop ends it", lists.from
+    and string.format(" with %s words from %s", M.commaNum(words), lists.from)
+    or " without a word list (put one in your profile as oven_words.txt) - by the words the game has shown you"))
+  M.sendOwn("hangman start", true)
+end
+
+function M.hangFinish(why)
+  local H = M.hang
+  if not H then return end
+  M.hang = nil
+  say("hangman: " .. why)
+end
+
+-- the game's answer to "hangman start" / "hangman <letter>", whole (up to its prompt)
+M.addBlockReader("hangman", "*", function(b)
+  local H = M.hang
+  if not H then return end
+  local ours = false
+  for _, c in ipairs(b.cmds or {}) do if trim(c):lower():match("^hangman") then ours = true end end
+  if not ours then return end
+  local progress, failed, remaining, record, lostWord, refused
+  for _, line in ipairs(b.lines or {}) do
+    local head = M.promptHead(line)
+    local t = trim(head and line:sub(#head + 1) or line)
+    progress = t:match("^Progress thus far:%s*([%l_]+)") or progress
+    failed = t:match("^Failed letters:%s*(.*)$") or failed
+    remaining = t:match("^Letters remaining:%s*(%l*)") or remaining
+    lostWord = t:match("^Sorry, you failed! The word was (%a+)") or lostWord
+    record = t:match("^(You have won hangman %d+ times and lost hangman %d+ times%.)") or record
+    if t:match("^You have to be holding") or t:match("^You aren't holding") or t:match("^Huh%?") then refused = t end
+  end
+  if record then
+    local word = lostWord or progress
+    if word and not word:find("_", 1, true) then pcall(M.hangKeep, word) end
+    return M.hangFinish((lostWord and ("lost - the word was " .. lostWord) or ("won - " .. tostring(progress))) .. " · " .. record)
+  end
+  if not remaining then
+    return M.hangFinish("the game didn't answer as Oven expected" .. (refused and (" (" .. refused .. ")") or "") .. " - hold a game of hangman")
+  end
+  local letter, fitting, share = M.hangBest(progress, remaining, failed)
+  if not letter then return M.hangFinish("no letters left to guess") end
+  H.guesses[#H.guesses + 1] = letter
+  say(string.format("hangman: %s · %s · guessing %s%s", progress or "the length shows after the first guess",
+    fitting > 0 and (M.commaNum(fitting) .. " word" .. (fitting == 1 and "" or "s") .. " fit") or "no word known fits",
+    letter, fitting > 0 and string.format(" (in %d%% of them)", math.floor(share * 100 + 0.5)) or ""))
+  M.sendOwn("hangman " .. letter, true)
+end)
+
 function M.bjStart(args)
   if M.bj then return say("blackjack: already playing - sbo stop ends it") end
   local hands = tonumber((args or ""):match("%d+"))
@@ -36152,6 +36320,8 @@ M.CMDS = {
     run = function(r)
       if (r or ""):lower():match("^%s*list") then return M.roamStatus("dinger", "Sigil Underground") end
       return M.roamCommand("dinger in Sigil Underground" .. ((r or ""):lower():match("all") and " all" or "")) end },
+  { name = "hangman", min = 2, desc = "play the game of hangman you're holding, each guess the letter in the most words that still fit; sbo stop ends it",
+    run = function() return M.hangStart() end },
   { name = "blackjack", min = 2, args = "[{hands}]", desc = "give the dealer a voucher and play by basic strategy, hand after hand, until the vouchers run out (or {hands}); sbo stop ends it",
     run = function(r) return M.bjStart(r) end },
   { name = "cook", args = "[{recipe}]", desc = "the NPCs that can grant a culinary mark (help 2688): who's had the meal on your index card, and go ▸ to the rest - those whose race likes the meal (look at it, and at them) first",
@@ -36931,6 +37101,7 @@ function M.stopAll()
     report("Planner")
   end
   if M.bj then M.bjFinish("stopped"); stopped = true end
+  if M.hang then M.hangFinish("stopped"); stopped = true end
   if M.marksLearning then M.marksLearnFinish("stopped - sbo marks learn carries on"); stopped = true end
   if M.bossStop() then report("BOSS") end
   if M.buffStop and M.buffStop("Stopped") then stopped = true end

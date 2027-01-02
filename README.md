@@ -352,6 +352,8 @@ sbo marks [area|word|here]   the marks you can still get (not had, your level; l
                              what. From mark list (type it once) and mark info
 sbo marks learn              reads mark info for every mark you can still get, one after another, so each has its area; sbo stop ends it
 sbo blackjack [hands]        give the dealer a voucher and play each hand by basic strategy until the vouchers run out; sbo stop ends it
+sbo hangman                  play the game of hangman you hold: each guess is the letter in the most words that still fit
+                             (your computer's word list, or oven_words.txt in the profile, plus every word the game shows you)
 sbo limbo                    find down and say yes to the hermit; keeps searching until you leave Limbo
 sbo stop                     cancel Oven’s active actions and show elapsed time and progress
 sbo item {text}              find an item: what you have (and in which bag), what you've

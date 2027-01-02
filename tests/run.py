@@ -10949,6 +10949,60 @@ def cooks_go_link_finds_the_npc_by_name_in_its_own_area():
 
 
 @test
+def hangman_guesses_the_letter_in_the_most_words_that_still_fit():
+    # the record's game (lost: "empty", 5 failed guesses), played by Oven with a word list in the profile
+    o = Oven()
+    words = ["empty", "ended", "eerie", "elbow", "enemy", "entry", "cat", "dog", "tree", "apple", "zebra", "Empty", "don't"]
+    open(os.path.join(o.home, "oven_words.txt"), "w").write("\n".join(words) + "\n")
+    o.lua("""sent = {}; said = {}; sbo.sendOwn = function(c) sent[#sent+1] = c end; sbo.mayAutoSend = function() return true end
+      sbo.log = function(m) said[#said+1] = m end""")
+    o.lua("sbo.dbOpen(); sbo.hangStart()")
+    eq(o.ev("sent[1]"), "hangman start", "starts the game")
+    o.block(["The hangman orders you to guess a letter!", "Letters remaining:abcdefghijklmnopqrstuvwxyz"], cmds=["hangman start"])
+    eq(o.ev("sent[2]"), "hangman e", "no length yet: the letter in the most words of all")
+    figure = ["  ___", "  | |", "  | o", "  | | ", "  | ^ ", "__|__"]
+    o.block(["There are 1 occurences of 'e' in the word."] + figure +
+            ["Progress thus far: e____", "Failed letters: ", "Letters remaining:abcdfghijklmnopqrstuvwxyz"], cmds=["hangman e"])
+    # e____ with one e: empty, elbow, entry (not ended, eerie, enemy - another e in a blank)
+    last = o.ev("said[#said]")
+    assert "e____" in last and "3 words fit" in last, last
+    eq(o.ev("sent[3]"), "hangman t", "t is in empty and entry - 2 of 3 (y too; the first of a tie)")
+    o.block(["There are 1 occurences of 't' in the word."] + figure +
+            ["Progress thus far: e__t_", "Failed letters: ", "Letters remaining:abcdfghijklmnopqrsuvwxyz"], cmds=["hangman t"])
+    eq(o.ev("sent[4]"), "hangman m", "empty or entry: m/p or n/r - m first")
+    o.block(["There are 1 occurences of 'm' in the word."] + figure +
+            ["Progress thus far: em_t_", "Failed letters: ", "Letters remaining:abcdfghijklnopqrsuvwxyz"], cmds=["hangman m"])
+    eq(o.ev("sent[5]"), "hangman p", "only empty fits")
+    # a chat line between guesses isn't the game's answer
+    o.block(["[ALLIED 110] Someone: 'sup'"], cmds=[])
+    eq(o.ev("#sent"), 5, "nothing sent on chatter")
+    o.block(["There are 1 occurences of 'p' in the word."] + figure +
+            ["Progress thus far: empty", "Failed letters: ", "Letters remaining:abcdfghijklnoqrsuvwxyz",
+             "You have won hangman 1 times and lost hangman 1 times."], cmds=["hangman p"])
+    eq(o.ev("sbo.hang"), None, "the game is over")
+    assert "won - empty" in o.ev("said[#said]"), o.ev("said[#said]")
+    eq(o.ev("#sent"), 5, "no guess after the end")
+    # a lost game: the word kept, and counted first next time
+    o.lua("sbo.hangStart()")
+    o.block(["Sorry, no 'a'. That's 5 failed guesses."] + figure +
+            ["Progress thus far: _____", "Failed letters: r s i o a ", "Letters remaining:bcdfghjklmnpqtuvwxyz",
+             "Sorry, you failed! The word was qwzxv.", "You have won hangman 1 times and lost hangman 2 times."], cmds=["hangman a"])
+    assert "lost - the word was qwzxv" in o.ev("said[#said]"), o.ev("said[#said]")
+    eq(o.ev("sbo.dbRow(\"SELECT seen FROM hangman_words WHERE word = 'qwzxv'\").seen"), 1, "the game's word kept")
+    letter, fitting = o.lua("local l, n = sbo.hangBest('qw___', 'bcdfghjklmnptuvxyz', 'r s i o a') return l, n")
+    eq((letter, fitting), ("v", 1), "a word the game has shown you fits, though the list has none")
+    # no answer from the game (not holding one): stops, says what to do
+    o.lua("sbo.hangStart()")
+    o.block(["Huh?"], cmds=["hangman start"])
+    eq(o.ev("sbo.hang"), None, "stopped")
+    assert "hold a game of hangman" in o.ev("said[#said]"), o.ev("said[#said]")
+    # sbo stop ends it
+    o.lua("sbo.hangStart(); sbo.stopAll()")
+    eq(o.ev("sbo.hang"), None, "sbo stop")
+    assert "tempTimer" not in SRC[SRC.index("function M.hangWords"):SRC.index("function M.bjStart")], "no timers"
+
+
+@test
 def blackjack_gives_a_voucher_and_plays_each_hand_by_basic_strategy():
     o = Oven()
     o.lua("""sent = {}; sbo.sendOwn = function(c) sent[#sent+1] = c end; sbo.mayAutoSend = function() return true end""")
