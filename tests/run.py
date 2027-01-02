@@ -10961,8 +10961,10 @@ def hangman_guesses_the_letter_in_the_most_words_that_still_fit():
     o.lua("sbo.dbOpen(); sbo.hangStart()")
     eq(o.ev("sent[1]"), "inventory", "your games of hangman counted first")
     inventory(2)
-    eq(o.ev("sent[2]"), "hangman start", "starts the game")
-    o.lua("table.remove(sent, 1)")
+    eq(o.ev("sent[2]"), "hold hangman", "a new one held first (each game uses up the one you hold)")
+    o.block(["You stop using Yourban's horn.", "You hold a game of hangman in your left hand."], cmds=["hold hangman"])
+    eq(o.ev("sent[3]"), "hangman start", "then the game")
+    o.lua("table.remove(sent, 1); table.remove(sent, 1)")
     o.block(["The hangman orders you to guess a letter!", "Letters remaining:abcdefghijklmnopqrstuvwxyz"], cmds=["hangman start"])
     eq(o.ev("sent[2]"), "hangman e", "no length yet: the letter in the most words of all")
     figure = ["  ___", "  | |", "  | o", "  | | ", "  | ^ ", "__|__"]
@@ -10985,16 +10987,15 @@ def hangman_guesses_the_letter_in_the_most_words_that_still_fit():
             ["Progress thus far: empty", "Failed letters: ", "Letters remaining:abcdfghijklnoqrsuvwxyz",
              "You have won hangman 1 times and lost hangman 1 times."], cmds=["hangman p"])
     assert any("won - empty" in m for m in o.ev("said").values()), list(o.ev("said").values())
-    eq(o.ev("sbo.hang.limit"), 3, "a game for each you had: 2 in your inventory and the one you held")
-    # the next game, on the last one's end: the inventory again, then start - the game won't (that one's used up),
-    # so a new one is held and started
+    # the next game, on the last one's end: the inventory again, a new one held (a line of something else first), start
     eq(o.ev("sent[6]"), "inventory", "the next game")
-    inventory(2)
-    eq(o.ev("sent[7]"), "hangman start", "")
-    o.block(["Oops, invalid request. Type 'commands' for help, or 'socials'."], cmds=["hangman start"])
-    eq(o.ev("sent[8]"), "hold hangman", "a new one held")
-    o.block(["You hold a game of hangman in your left hand."], cmds=["hold hangman"])
-    eq(o.ev("sent[9]"), "hangman start", "and started")
+    inventory(1)
+    eq(o.ev("sent[7]"), "hold hangman", "a new one held")
+    o.block(["", "A feeling of nausea and degeneration washes over you."], cmds=["hold hangman"])
+    eq(o.ev("#sent"), 7, "waits for the hold")
+    o.block(["You hold a game of hangman in your left hand."], cmds=[])
+    eq(o.ev("sent[8]"), "hangman start", "and started")
+    o.lua("table.insert(sent, 8, 'x')")
     o.block(["The hangman orders you to guess a letter!", "Letters remaining:abcdefghijklmnopqrstuvwxyz"], cmds=["hangman start"])
     eq(o.ev("sent[10]"), "hangman e", "")
     # the record: a line of something else took the guess's block, the answer came in the next one
@@ -11009,16 +11010,24 @@ def hangman_guesses_the_letter_in_the_most_words_that_still_fit():
             ["Progress thus far: _____", "Failed letters: r s i o a ", "Letters remaining:bcdfghjklmnpqtuvwxyz",
              "Sorry, you failed! The word was qwzxv.", "You have won hangman 1 times and lost hangman 2 times."], cmds=["hangman a"])
     assert any("lost - the word was qwzxv" in m for m in o.ev("said").values()), list(o.ev("said").values())
-    # the third game: none left in your inventory and the game won't start one - stops, says why
+    # the third game: none left in your inventory - done, nothing sent
+    n = o.ev("#sent")
     inventory(0)
-    o.block(["Oops, invalid request. Type 'commands' for help, or 'socials'."], cmds=["hangman start"])
     eq(o.ev("sbo.hang"), None, "stopped")
+    eq(o.ev("#sent"), n, "no start with none left")
     assert "no game of hangman left" in o.ev("said[#said]") and "2 games · 1 won, 1 lost" in o.ev("said[#said]"), o.ev("said[#said]")
+    # none in the inventory at the start: the one in your hand is tried; the game's "don't understand" (it varies) ends it
+    o.lua("sbo.hangStart()"); inventory(0)
+    eq(o.ev("sent[#sent]"), "hangman start", "the one in your hand")
+    o.block(["You need to reword your request - type 'commands' for a full list."], cmds=["hangman start"])
+    eq(o.ev("sbo.hang"), None, "stopped")
+    assert "no game of hangman in your hand or your inventory" in o.ev("said[#said]"), o.ev("said[#said]")
     eq(o.ev("sbo.dbRow(\"SELECT seen FROM hangman_words WHERE word = 'qwzxv'\").seen"), 1, "the game's word kept")
     letter, fitting = o.lua("local l, n = sbo.hangBest('qw___', 'bcdfghjklmnptuvxyz', 'r s i o a') return l, n")
     eq((letter, fitting), ("v", 1), "a word the game has shown you fits, though the list has none")
     # sbo hangman 1: one game
     o.lua("sbo.hangStart('1')"); inventory(5)
+    o.block(["You stop using Yourban's horn.", "You hold a game of hangman in your left hand."], cmds=["hold hangman"])
     o.block(["The hangman orders you to guess a letter!", "Letters remaining:abcdefghijklmnopqrstuvwxyz"], cmds=["hangman start"])
     o.block(["Sorry, you failed! The word was zzz.", "You have won hangman 1 times and lost hangman 3 times."], cmds=["hangman e"])
     eq(o.ev("sbo.hang"), None, "one game")
